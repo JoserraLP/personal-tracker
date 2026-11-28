@@ -13,6 +13,7 @@
   <link rel="stylesheet" href="./css/movies.css">
   <link rel="stylesheet" href="./css/series.css">
   <link rel="stylesheet" href="./css/games.css">
+  <link rel="stylesheet" href="./css/books.css">
 </head>
 <body>
   <main class="shell">
@@ -60,6 +61,11 @@
              `#games-section` de forma excluyente con `#movies-section` y
              `#series-section` y mantiene `aria-expanded` al día (T-G12). -->
         <button id="nav-games" class="app-nav__item" type="button" aria-expanded="false" aria-controls="games-section">Videojuegos</button>
+        <!-- Cuarta categoría (REQ-D2 MOD, UI-B01). El botón alterna
+             `#books-section` de forma excluyente con `#movies-section`,
+             `#series-section` y `#games-section` y mantiene `aria-expanded`
+             al día (T-B13). -->
+        <button id="nav-books" class="app-nav__item" type="button" aria-expanded="false" aria-controls="books-section">Libros</button>
       </nav>
 
       <div id="app-main" class="app-main">
@@ -1556,6 +1562,566 @@
                 <!-- Renombrar también permite editar la descripción (UI-G09). -->
                 <button id="games-collection-rename" class="btn btn--secondary" type="button" data-game-role="collection-rename">Renombrar</button>
                 <button id="games-collection-delete" class="btn btn--danger" type="button" data-game-role="collection-delete">Eliminar</button>
+              </div>
+            </li>
+          </template>
+        </section>
+
+        <!-- =============================================================
+             Sección de libros (UI-B01..UI-B10).
+             Esqueleto en HTML: los datos los inyecta `js/books/booksView.js`.
+             Todos los ids de la tabla de UI-B01..UI-B10 son estables
+             (REQ-C2) y no deben renombrarse. La sección arranca oculta:
+             la alterna `#nav-books` (REQ-D2 MOD, T-B13).
+             ============================================================= -->
+        <section id="books-section" class="books-section" hidden aria-labelledby="books-heading">
+          <header class="books-section__header">
+            <h2 id="books-heading" class="books-section__title">Libros</h2>
+            <!-- Alta manual (UI-B10, REQ-B01): operativa sin red. -->
+            <button id="books-manual-open" class="btn btn--secondary" type="button">Añadir manualmente</button>
+          </header>
+
+          <!-- Avisos generales de la sección (UI-B10, ALG-B05). -->
+          <p id="books-error" class="books-message books-message--error" role="alert" hidden></p>
+
+          <!-- UI-B02: barra de estadísticas, siempre visible sobre las pestañas. -->
+          <section id="books-stats" class="books-stats" aria-labelledby="books-stats-heading">
+            <h3 id="books-stats-heading" class="sr-only">Estadísticas de libros</h3>
+            <dl class="books-stats__list">
+              <div class="books-stats__item">
+                <dt class="books-stats__label">Leídos</dt>
+                <dd id="books-stats-read" class="books-stats__value">—</dd>
+              </div>
+              <div class="books-stats__item">
+                <dt class="books-stats__label">En lectura</dt>
+                <dd id="books-stats-reading" class="books-stats__value">—</dd>
+              </div>
+              <div class="books-stats__item">
+                <dt class="books-stats__label">En propiedad</dt>
+                <dd id="books-stats-owned" class="books-stats__value">—</dd>
+              </div>
+              <div class="books-stats__item">
+                <dt class="books-stats__label">Páginas leídas</dt>
+                <dd id="books-stats-pages" class="books-stats__value">—</dd>
+              </div>
+              <div class="books-stats__item">
+                <dt class="books-stats__label">Mi nota media</dt>
+                <dd id="books-stats-avg-user" class="books-stats__value">—</dd>
+              </div>
+              <!-- La nota externa es la de Open Library / Google Books (0-10). -->
+              <div class="books-stats__item">
+                <dt class="books-stats__label" title="Media de Open Library / Google Books, en escala 0–10">Nota media externa</dt>
+                <dd id="books-stats-avg-external" class="books-stats__value" title="Media de Open Library / Google Books, en escala 0–10">—</dd>
+              </div>
+            </dl>
+          </section>
+
+          <!-- UI-B01: pestañas de la sección. -->
+          <div class="books-tabs" role="tablist" aria-label="Secciones de libros">
+            <button id="books-tab-catalog" class="books-tab" type="button" role="tab" aria-selected="true" aria-controls="books-panel-catalog">Explorar catálogo</button>
+            <button id="books-tab-library" class="books-tab" type="button" role="tab" aria-selected="false" aria-controls="books-panel-library" tabindex="-1">Mi Biblioteca</button>
+            <button id="books-tab-collections" class="books-tab" type="button" role="tab" aria-selected="false" aria-controls="books-panel-collections" tabindex="-1">Mis Estanterías</button>
+          </div>
+
+          <!-- UI-B03: explorar catálogo (búsqueda instantánea + temáticas). -->
+          <section id="books-panel-catalog" class="books-panel" role="tabpanel" aria-labelledby="books-tab-catalog" tabindex="0">
+            <div class="books-search">
+              <label class="books-label" for="books-catalog-search">Buscar en el catálogo</label>
+              <input id="books-catalog-search" class="books-input" type="search" name="catalogQuery" placeholder="Busca por título, autor o ISBN (mínimo 2 caracteres)" autocomplete="off" minlength="2">
+            </div>
+
+            <!-- Aviso informativo: Google Books es un enriquecimiento opcional. -->
+            <p id="books-gb-warning" class="books-message books-message--warning" role="status" hidden>Google Books no está configurado: se usa solo Open Library.</p>
+
+            <p id="books-catalog-error" class="books-message books-message--error" role="alert" hidden></p>
+
+            <!-- Con búsqueda activa se muestran los resultados y se ocultan las temáticas. -->
+            <div id="books-catalog-results" class="books-panel__results" hidden>
+              <h3 class="books-panel__subtitle">Resultados de la búsqueda</h3>
+              <div id="books-catalog-grid" class="books-grid"></div>
+              <p id="books-catalog-empty" class="books-empty" hidden>Sin resultados para «X».</p>
+            </div>
+
+            <!-- Temáticas populares: se ocultan con una búsqueda activa (AC-B03). -->
+            <div id="books-catalog-genres" class="books-genres">
+              <h3 class="books-panel__subtitle">Explorar por temática</h3>
+              <ul class="books-genres__list">
+                <li><button class="books-chip" type="button" data-book-role="chip" data-subject-id="science-fiction" data-subject="Science fiction">Ciencia ficción</button></li>
+                <li><button class="books-chip" type="button" data-book-role="chip" data-subject-id="fantasy" data-subject="Fantasy">Fantasía</button></li>
+                <li><button class="books-chip" type="button" data-book-role="chip" data-subject-id="mystery" data-subject="Mystery and detective stories">Misterio</button></li>
+                <li><button class="books-chip" type="button" data-book-role="chip" data-subject-id="romance" data-subject="Romance">Romance</button></li>
+                <li><button class="books-chip" type="button" data-book-role="chip" data-subject-id="history" data-subject="History">Historia</button></li>
+                <li><button class="books-chip" type="button" data-book-role="chip" data-subject-id="biography" data-subject="Biography">Biografía</button></li>
+                <li><button class="books-chip" type="button" data-book-role="chip" data-subject-id="horror" data-subject="Horror tales">Terror</button></li>
+                <li><button class="books-chip" type="button" data-book-role="chip" data-subject-id="poetry" data-subject="Poetry">Poesía</button></li>
+                <li><button class="books-chip" type="button" data-book-role="chip" data-subject-id="philosophy" data-subject="Philosophy">Filosofía</button></li>
+                <li><button class="books-chip" type="button" data-book-role="chip" data-subject-id="comics" data-subject="Comics and graphic novels">Cómics</button></li>
+                <li><button class="books-chip" type="button" data-book-role="chip" data-subject-id="young-adult" data-subject="Young adult fiction">Young adult</button></li>
+                <li><button class="books-chip" type="button" data-book-role="chip" data-subject-id="cooking" data-subject="Cooking">Cocina</button></li>
+                <li><button class="books-chip" type="button" data-book-role="chip" data-subject-id="travel" data-subject="Travel">Viajes</button></li>
+                <li><button class="books-chip" type="button" data-book-role="chip" data-subject-id="art" data-subject="Art">Arte</button></li>
+                <li><button class="books-chip" type="button" data-book-role="chip" data-subject-id="science" data-subject="Science">Ciencia</button></li>
+              </ul>
+            </div>
+          </section>
+
+          <!-- UI-B05: mi biblioteca (buscador, filtros combinables y orden). -->
+          <section id="books-panel-library" class="books-panel" role="tabpanel" aria-labelledby="books-tab-library" tabindex="0" hidden>
+            <div class="books-filters" role="group" aria-label="Filtros de la biblioteca">
+              <div class="books-field">
+                <label class="books-label" for="books-library-search">Buscar en mi biblioteca</label>
+                <input id="books-library-search" class="books-input" type="search" name="libraryQuery" placeholder="Busca por título, autor, saga o ISBN" autocomplete="off">
+              </div>
+              <div class="books-field">
+                <label class="books-label" for="books-library-status">Estado</label>
+                <!-- «Todos» = sin filtro de estado (seudofiltro «all» de ALG-B02);
+                     «Favoritos» = pseudofiltro `isFavorite == true`. -->
+                <select id="books-library-status" class="books-input" name="status">
+                  <option value="" selected>Todos</option>
+                  <option value="to_read">Pendiente</option>
+                  <option value="reading">Leyendo</option>
+                  <option value="read">Leído</option>
+                  <option value="abandoned">Abandonado</option>
+                  <option value="wishlist">Lista de deseos</option>
+                  <option value="favorites">Favoritos</option>
+                </select>
+              </div>
+              <div class="books-field">
+                <label class="books-label" for="books-library-format">Formato</label>
+                <!-- «Todos» + las etiquetas de `FORMAT_LABELS` (UI-B11). -->
+                <select id="books-library-format" class="books-input" name="format">
+                  <option value="" selected>Todos</option>
+                  <option value="physical">Físico</option>
+                  <option value="ebook">Digital / Ebook</option>
+                  <option value="audiobook">Audiolibro</option>
+                </select>
+              </div>
+              <div class="books-field">
+                <label class="books-label" for="books-library-owned">Propiedad</label>
+                <select id="books-library-owned" class="books-input" name="owned">
+                  <option value="" selected>Todos</option>
+                  <option value="owned">En propiedad</option>
+                  <option value="not-owned">Sin propiedad</option>
+                </select>
+              </div>
+              <div class="books-field">
+                <label class="books-label" for="books-library-genre">Género</label>
+                <!-- «Todos» + los géneros presentes, con las etiquetas de
+                     `BOOK_GENRE_LABELS_ES` (js/books/booksState.js, UI-B11). -->
+                <select id="books-library-genre" class="books-input" name="genre">
+                  <option value="">Todos</option>
+                </select>
+              </div>
+              <div class="books-field">
+                <label class="books-label" for="books-library-collection">Estantería</label>
+                <!-- «Todas» + los nombres de las estanterías del usuario (DB-B03). -->
+                <select id="books-library-collection" class="books-input" name="collection">
+                  <option value="">Todas</option>
+                </select>
+              </div>
+              <div class="books-field">
+                <label class="books-label" for="books-library-sort">Ordenar por</label>
+                <!-- Las 8 claves de ALG-B02, con «Fecha de añadido» por defecto. -->
+                <select id="books-library-sort" class="books-input" name="sort">
+                  <option value="addedAt" selected>Fecha de añadido</option>
+                  <option value="finishedAt">Fecha de finalizado</option>
+                  <option value="progress">Progreso (%)</option>
+                  <option value="userRating">Mi puntuación</option>
+                  <option value="externalRating">Nota externa</option>
+                  <option value="publishYear">Año de publicación</option>
+                  <option value="author">Autor</option>
+                  <option value="title">Título (A-Z)</option>
+                </select>
+              </div>
+              <div class="books-field books-field--actions">
+                <button id="books-library-clear" class="btn btn--secondary" type="button">Limpiar filtros</button>
+              </div>
+            </div>
+
+            <p id="books-library-count" class="books-count">0 libros</p>
+            <p id="books-library-error" class="books-message books-message--error" role="alert" hidden></p>
+            <div id="books-library-grid" class="books-grid"></div>
+            <p id="books-library-empty" class="books-empty" hidden>No hay libros que coincidan con los filtros.</p>
+          </section>
+
+          <!-- UI-B09: mis estanterías. -->
+          <section id="books-panel-collections" class="books-panel" role="tabpanel" aria-labelledby="books-tab-collections" tabindex="0" hidden>
+            <form id="books-collections-form" class="books-form">
+              <h3 class="books-panel__subtitle">Nueva estantería</h3>
+              <div class="books-field">
+                <label class="books-label" for="books-collection-name">Nombre</label>
+                <input id="books-collection-name" class="books-input" type="text" name="name" maxlength="60" required>
+              </div>
+              <div class="books-field">
+                <label class="books-label" for="books-collection-description">Descripción</label>
+                <textarea id="books-collection-description" class="books-input" name="description" rows="2" maxlength="300"></textarea>
+              </div>
+              <div class="books-field books-field--actions">
+                <button id="books-collection-submit" class="btn" type="submit">Crear estantería</button>
+              </div>
+            </form>
+
+            <p id="books-collections-empty" class="books-empty">Aún no tienes estanterías.</p>
+            <ul id="books-collections-list" class="books-collections"></ul>
+          </section>
+
+          <!-- UI-B10: alta manual de libros (sin conexión o sin resultados). -->
+          <form id="books-manual-form" class="books-form books-form--manual" hidden>
+            <h3 class="books-panel__subtitle">Añadir libro manualmente</h3>
+            <div class="books-field">
+              <label class="books-label" for="books-manual-title">Título (obligatorio)</label>
+              <input id="books-manual-title" class="books-input" type="text" name="title" maxlength="300" required>
+            </div>
+            <div class="books-field">
+              <label class="books-label" for="books-manual-author">Autor (opcional)</label>
+              <input id="books-manual-author" class="books-input" type="text" name="authors" maxlength="300">
+            </div>
+            <div class="books-field">
+              <label class="books-label" for="books-manual-isbn">ISBN (opcional)</label>
+              <input id="books-manual-isbn" class="books-input" type="text" name="isbn" placeholder="978…" inputmode="numeric" autocomplete="off">
+            </div>
+            <div class="books-field">
+              <label class="books-label" for="books-manual-pages">Páginas (opcional)</label>
+              <input id="books-manual-pages" class="books-input" type="number" name="totalPages" min="1" max="10000" step="1" inputmode="numeric">
+            </div>
+            <div class="books-field">
+              <label class="books-label" for="books-manual-year">Año de publicación (opcional)</label>
+              <input id="books-manual-year" class="books-input" type="number" name="publishYear" min="0" max="2100" step="1" inputmode="numeric">
+            </div>
+            <div class="books-field">
+              <label class="books-label" for="books-manual-status">Estado</label>
+              <!-- Los 5 estados internos con su etiqueta en español (UI-B11). -->
+              <select id="books-manual-status" class="books-input" name="status">
+                <option value="to_read" selected>Pendiente</option>
+                <option value="reading">Leyendo</option>
+                <option value="read">Leído</option>
+                <option value="abandoned">Abandonado</option>
+                <option value="wishlist">Lista de deseos</option>
+              </select>
+            </div>
+            <div class="books-field">
+              <label class="books-label" for="books-manual-format">Formato</label>
+              <!-- «Sin especificar» = `format: null` (UI-B11, D-B13). -->
+              <select id="books-manual-format" class="books-input" name="format">
+                <option value="" selected>Sin especificar</option>
+                <option value="physical">Físico</option>
+                <option value="ebook">Digital / Ebook</option>
+                <option value="audiobook">Audiolibro</option>
+              </select>
+            </div>
+            <!-- Aviso de ISBN no encontrado (ALG-B05): la alta manual sigue operativa. -->
+            <p id="books-isbn-error" class="books-message books-message--error" role="alert" hidden>No encontramos ningún libro con ese ISBN. Puedes añadirlo manualmente.</p>
+            <p id="books-manual-error" class="books-message books-message--error" role="alert" hidden></p>
+            <div class="books-field books-field--actions">
+              <button id="books-manual-submit" class="btn" type="submit">Guardar libro</button>
+            </div>
+          </form>
+
+          <!-- =============================================================
+               UI-B06: ficha de libro en un `<dialog>` nativo. El diálogo
+               gestiona ESC y la capa modal; el foco inicial va al título
+               (`#book-detail-title`, `tabindex="-1"`). El bloque de notas
+               y citas (UI-B07) vive dentro de la ficha.
+               ============================================================= -->
+          <dialog id="book-detail" class="book-detail" aria-labelledby="book-detail-title">
+            <div class="book-detail__header">
+              <div class="book-detail__headline">
+                <img id="book-detail-cover" class="book-detail__cover" alt="" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" hidden>
+                <div class="book-detail__headline-text">
+                  <h2 id="book-detail-title" class="book-detail__title" tabindex="-1">Cargando…</h2>
+                  <p id="book-detail-subtitle" class="book-detail__subtitle"></p>
+                  <p id="book-detail-authors" class="book-detail__authors"></p>
+                  <p class="book-detail__facts">
+                    <span id="book-detail-year" class="book-detail__year"></span>
+                    <span id="book-detail-publisher" class="book-detail__publisher"></span>
+                    <span id="book-detail-pages" class="book-detail__pages"></span>
+                    <span id="book-detail-language" class="book-detail__language"></span>
+                  </p>
+                  <!-- «ISBN-13: … · ISBN-10: …» (oculto si no hay ISBN). -->
+                  <p id="book-detail-isbn" class="book-detail__isbn" hidden></p>
+                  <!-- «Saga {name} · Libro {n}»: se oculta si no hay saga. -->
+                  <p id="book-detail-series" class="book-detail__series" hidden></p>
+                  <p id="book-detail-genres" class="book-detail__genres"></p>
+                  <p id="book-detail-external-rating" class="book-detail__external-rating">—</p>
+                </div>
+              </div>
+              <button id="book-detail-close" class="btn btn--secondary" type="button">Cerrar</button>
+            </div>
+
+            <div class="book-detail__body">
+              <!-- Bloque «catálogo»: metadatos de Open Library / Google Books. -->
+              <section class="book-detail__block" aria-labelledby="book-detail-info-heading">
+                <h3 id="book-detail-info-heading" class="sr-only">Datos del libro</h3>
+                <p id="book-detail-description" class="book-detail__description"></p>
+                <p class="book-detail__links">
+                  <!-- El enlace se oculta si no hay `catalogUrl` (AC-B04). -->
+                  <a id="book-detail-ol-link" class="btn btn--secondary" href="#" target="_blank" rel="noopener noreferrer" hidden>Ver en Open Library</a>
+                </p>
+              </section>
+
+              <!-- Bloque «seguimiento»: estado, favorito, propiedad, formato, progreso y relecturas. -->
+              <section class="book-detail__block" aria-labelledby="book-detail-tracking-heading">
+                <h3 id="book-detail-tracking-heading" class="book-detail__subtitle">Seguimiento</h3>
+
+                <div class="book-detail__row">
+                  <div class="books-field">
+                    <label class="books-label" for="book-detail-status">Estado</label>
+                    <select id="book-detail-status" class="books-input" name="status">
+                      <option value="to_read">Pendiente</option>
+                      <option value="reading">Leyendo</option>
+                      <option value="read">Leído</option>
+                      <option value="abandoned">Abandonado</option>
+                      <option value="wishlist">Lista de deseos</option>
+                    </select>
+                  </div>
+                  <div class="books-field">
+                    <span class="books-label" id="book-detail-favorite-label">Favorito</span>
+                    <button id="book-detail-favorite" class="btn btn--secondary" type="button" aria-pressed="false" aria-labelledby="book-detail-favorite-label">
+                      <span aria-hidden="true">★</span>
+                      <span data-book-role="favorite-label">Marcar como favorito</span>
+                    </button>
+                  </div>
+                  <div class="books-field">
+                    <label class="books-checkbox">
+                      <input id="book-detail-owned" type="checkbox" name="owned">
+                      Lo tengo
+                    </label>
+                  </div>
+                  <div class="books-field">
+                    <label class="books-label" for="book-detail-format">Formato</label>
+                    <select id="book-detail-format" class="books-input" name="format">
+                      <option value="">Sin especificar</option>
+                      <option value="physical">Físico</option>
+                      <option value="ebook">Digital / Ebook</option>
+                      <option value="audiobook">Audiolibro</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="book-detail__row">
+                  <div class="books-field books-field--progress">
+                    <span class="books-label" id="book-detail-progress-label">Progreso</span>
+                    <div id="book-detail-progress" class="book-detail__progress" role="progressbar" aria-labelledby="book-detail-progress-label" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                      <span class="book-detail__progress-fill" data-book-role="progress-fill"></span>
+                    </div>
+                    <span class="book-detail__progress-text" data-book-role="progress-text">0 %</span>
+                  </div>
+                  <div class="books-field">
+                    <label class="books-label" for="book-detail-current-page">Página actual</label>
+                    <input id="book-detail-current-page" class="books-input" type="number" name="currentPage" min="0" step="1" inputmode="numeric">
+                  </div>
+                  <div class="books-field">
+                    <label class="books-label" for="book-detail-total-pages">Páginas totales</label>
+                    <input id="book-detail-total-pages" class="books-input" type="number" name="totalPages" min="0" step="1" inputmode="numeric">
+                  </div>
+                  <div class="books-field books-field--actions">
+                    <button id="book-detail-page-apply" class="btn btn--secondary" type="button">Actualizar página</button>
+                  </div>
+                </div>
+
+                <div class="book-detail__row">
+                  <div class="books-field">
+                    <span class="books-label">Relecturas</span>
+                    <span id="book-detail-reread-count" class="book-detail__reread-count">0 relecturas</span>
+                  </div>
+                  <div class="books-field books-field--actions">
+                    <button id="book-detail-reread-inc" class="btn btn--secondary" type="button">+1 relectura</button>
+                  </div>
+                  <div class="books-field">
+                    <label class="books-label" for="book-detail-started">Fecha de inicio</label>
+                    <input id="book-detail-started" class="books-input" type="date" name="startedAt">
+                  </div>
+                  <div class="books-field">
+                    <label class="books-label" for="book-detail-finished">Fecha de finalización</label>
+                    <input id="book-detail-finished" class="books-input" type="date" name="finishedAt">
+                  </div>
+                </div>
+
+                <div class="books-field">
+                  <label class="books-label" for="book-detail-user-rating">Mi nota (0-10, medios puntos)</label>
+                  <!-- Admite «7,5» y «7.5»; la vista valida el rango (ALG-B04). -->
+                  <input id="book-detail-user-rating" class="books-input" type="text" name="userRating" inputmode="decimal" placeholder="Sin nota" pattern="[0-9]{1,2}([.,][0-9]{1,2})?" data-min="0" data-max="10" data-step="0.5">
+                </div>
+
+                <div class="books-field">
+                  <label class="books-label" for="book-detail-review">Mi reseña</label>
+                  <textarea id="book-detail-review" class="books-input" name="userReview" rows="4" maxlength="2000"></textarea>
+                  <label class="books-checkbox">
+                    <input id="book-detail-spoilers" type="checkbox" name="hasSpoilers">
+                    Mi reseña contiene spoilers
+                  </label>
+                  <div id="book-detail-spoiler-warning" class="book-detail__warning" hidden>
+                    <p class="book-detail__warning-text">Contiene spoilers</p>
+                    <button id="book-detail-spoiler-reveal" class="btn btn--secondary" type="button" data-book-role="spoiler-reveal">Mostrar reseña</button>
+                  </div>
+                </div>
+
+                <div class="books-field">
+                  <label class="books-label" for="book-detail-tags">Etiquetas (separadas por comas)</label>
+                  <input id="book-detail-tags" class="books-input" type="text" name="tags" maxlength="600">
+                </div>
+
+                <fieldset class="book-detail__collections">
+                  <legend class="books-label">Estanterías</legend>
+                  <!-- Un checkbox por estantería del usuario (DB-B03). -->
+                  <div id="book-detail-collections" class="book-detail__collections-list"></div>
+                </fieldset>
+
+                <!-- Aviso de cambios pendientes: visible solo con cambios sin guardar (AC-B35). -->
+                <p id="book-detail-dirty-warning" class="book-detail__warning" hidden>Cambios sin guardar</p>
+
+                <div class="book-detail__actions">
+                  <button id="book-detail-save" class="btn" type="button">Guardar</button>
+                  <button id="book-detail-refresh" class="btn btn--secondary" type="button">Actualizar datos</button>
+                  <!-- El borrado pide confirmación con «¿Eliminar este libro de tu biblioteca?» (AC-B35). -->
+                  <button id="book-detail-delete" class="btn btn--danger" type="button">Eliminar</button>
+                </div>
+              </section>
+
+              <!-- =========================================================
+                   UI-B07: bloque «Notas y Citas» dentro de la ficha.
+                   Las notas se cargan de forma perezosa al abrir la ficha
+                   (ALG-B08, AC-B39).
+                   ========================================================= -->
+              <section id="book-detail-notes" class="book-detail__block book-detail__block--notes" aria-labelledby="book-detail-notes-heading">
+                <div class="book-detail__row book-detail__row--actions">
+                  <h3 id="book-detail-notes-heading" class="book-detail__subtitle">Notas y Citas</h3>
+                  <p id="book-detail-notes-count" class="book-detail__notes-count">0 notas</p>
+                </div>
+
+                <div class="books-field">
+                  <label class="books-label" for="book-detail-notes-filter">Filtrar notas</label>
+                  <select id="book-detail-notes-filter" class="books-input" name="notesFilter">
+                    <option value="all" selected>Todas</option>
+                    <option value="favorites">Citas favoritas</option>
+                  </select>
+                </div>
+
+                <p id="book-detail-notes-error" class="books-message books-message--error" role="alert" hidden>No se pudieron cargar las notas. Inténtalo de nuevo.</p>
+                <p id="book-detail-notes-empty" class="books-empty" hidden>Todavía no hay notas ni citas en este libro.</p>
+                <p id="book-detail-notes-filter-empty" class="books-empty" hidden>No hay citas favoritas todavía.</p>
+
+                <!-- Filas `<article class="note-row">` (UI-B08). -->
+                <div id="book-detail-notes-list" class="books-notes"></div>
+
+                <form id="book-detail-note-form" class="books-form books-form--note">
+                  <h4 class="book-detail__subtitle">Añadir nota o cita</h4>
+                  <div class="books-field">
+                    <label class="books-label" for="book-detail-note-page">Página (opcional)</label>
+                    <input id="book-detail-note-page" class="books-input" type="number" name="pageNumber" min="1" step="1" inputmode="numeric" placeholder="Página">
+                  </div>
+                  <div class="books-field">
+                    <label class="books-label" for="book-detail-note-chapter">Capítulo o sección (opcional)</label>
+                    <input id="book-detail-note-chapter" class="books-input" type="text" name="chapter" maxlength="120" placeholder="Capítulo o sección">
+                  </div>
+                  <div class="books-field">
+                    <label class="books-label" for="book-detail-note-quote">Cita textual</label>
+                    <textarea id="book-detail-note-quote" class="books-input" name="quote" rows="3" maxlength="2000" placeholder="Cita textual"></textarea>
+                  </div>
+                  <div class="books-field">
+                    <label class="books-label" for="book-detail-note-comment">Comentario personal</label>
+                    <textarea id="book-detail-note-comment" class="books-input" name="comment" rows="3" maxlength="2000" placeholder="Comentario personal"></textarea>
+                  </div>
+                  <p id="book-detail-note-error" class="books-message books-message--error" role="alert" hidden>Escribe una cita o un comentario.</p>
+                  <div class="books-field books-field--actions">
+                    <button id="book-detail-note-submit" class="btn" type="submit">Guardar nota</button>
+                  </div>
+                </form>
+              </section>
+            </div>
+          </dialog>
+
+          <!-- =============================================================
+               Plantilla de la tarjeta de libro (UI-B04), compartida por
+               catálogo y biblioteca. Al clonarla, la vista da a cada
+               instancia ids únicos (p. ej. `book-card-open-<bookId>`)
+               para no duplicar ids y localiza los elementos por los
+               atributos `data-book-role`.
+               ============================================================= -->
+          <template id="book-card-template">
+            <article class="book-card" data-book-role="card">
+              <button id="book-card-open" class="book-card__open" type="button" data-book-role="open">
+                <img class="book-card__cover" data-book-role="cover" alt="" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" loading="lazy" decoding="async">
+                <span class="book-card__title" data-book-role="title"></span>
+                <span class="book-card__author" data-book-role="author"></span>
+                <span class="book-card__year" data-book-role="year"></span>
+                <!-- «★ 4,3 (1.205)»: solo si hay valoración externa (AC-B42). -->
+                <span class="book-card__rating" data-book-role="rating" hidden></span>
+              </button>
+              <p class="book-card__meta">
+                <!-- Badge de estado en español (UI-B11). -->
+                <span class="book-card__status" data-book-role="status"></span>
+                <span id="book-card-owned" class="book-card__owned" data-book-role="owned" hidden>En propiedad</span>
+              </p>
+              <!-- Barra de progreso: se oculta si no se conocen las páginas (AC-B12). -->
+              <div id="book-card-progress" class="book-card__progress" data-book-role="progress" hidden>
+                <span class="book-card__progress-bar" data-book-role="progress-bar" role="progressbar" aria-label="Progreso de lectura" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                  <span class="book-card__progress-fill" data-book-role="progress-fill"></span>
+                </span>
+                <span class="book-card__progress-text" data-book-role="progress-text">0 %</span>
+              </div>
+              <div class="book-card__actions">
+                <!-- Solo catálogo: alta inmediata con `status:"to_read"`; si el
+                     libro ya está en la biblioteca, la vista desactiva el
+                     botón y cambia su etiqueta a «En biblioteca» (AC-B38). -->
+                <button id="book-card-add" class="btn btn--secondary" type="button" data-book-role="add">Añadir</button>
+                <!-- Solo biblioteca: alterna `isFavorite` (AC-B18). -->
+                <button id="book-card-favorite" class="btn btn--secondary" type="button" aria-pressed="false" data-book-role="favorite" hidden>
+                  <span aria-hidden="true">★</span>
+                  <span data-book-role="favorite-label">Favorito</span>
+                </button>
+                <!-- Solo biblioteca: actualización rápida de página (AC-B40). -->
+                <div class="book-card__page" data-book-role="page-field" hidden>
+                  <label class="books-label" for="book-card-page">Página actual</label>
+                  <input id="book-card-page" class="books-input books-input--page" type="number" name="currentPage" min="0" step="1" inputmode="numeric" placeholder="Página" data-book-role="page">
+                  <button class="btn btn--secondary" type="button" aria-label="Guardar la página actual" data-book-role="page-apply">Guardar página</button>
+                </div>
+              </div>
+            </article>
+          </template>
+
+          <!-- =============================================================
+               Plantilla de la fila de nota/cita (UI-B08). Al clonarla, la
+               vista da a cada instancia ids únicos (p. ej.
+               `note-row-favorite-<noteId>`) y localiza los elementos por
+               los atributos `data-book-role`.
+               ============================================================= -->
+          <template id="book-note-row-template">
+            <article class="note-row" data-book-role="note">
+              <p class="note-row__head">
+                <span id="note-row-page" class="note-row__page" data-book-role="page">Sin página</span>
+                <span id="note-row-chapter" class="note-row__chapter" data-book-role="chapter"></span>
+              </p>
+              <p id="note-row-quote" class="note-row__quote" data-book-role="quote"></p>
+              <p id="note-row-comment" class="note-row__comment" data-book-role="comment"></p>
+              <div class="note-row__actions">
+                <button id="note-row-favorite" class="btn btn--secondary" type="button" aria-pressed="false" aria-label="Marcar la cita como favorita" data-book-role="favorite">
+                  <span aria-hidden="true">★</span>
+                </button>
+                <button id="note-row-delete" class="btn btn--danger" type="button" data-book-role="delete">Eliminar</button>
+              </div>
+            </article>
+          </template>
+
+          <!-- =============================================================
+               Plantilla de una estantería (UI-B09): nombre, recuento y
+               acciones. Al clonarla, la vista da a cada instancia ids
+               únicos (p. ej. `books-collection-open-<collectionId>`) para
+               no duplicar ids y localiza los elementos por los atributos
+               `data-book-role`.
+               ============================================================= -->
+          <template id="book-collection-item-template">
+            <li id="books-collection-item" class="books-collection" data-book-role="collection-item">
+              <div class="books-collection__data">
+                <p class="books-collection__name" data-book-role="collection-name"></p>
+                <p class="books-collection__count" data-book-role="collection-count">0 libros</p>
+                <p class="books-collection__description" data-book-role="collection-description"></p>
+              </div>
+              <div class="books-collection__actions">
+                <button id="books-collection-open" class="btn btn--secondary" type="button" data-book-role="collection-open">Ver libros</button>
+                <!-- Renombrar también permite editar la descripción (UI-B09). -->
+                <button id="books-collection-rename" class="btn btn--secondary" type="button" data-book-role="collection-rename">Renombrar</button>
+                <button id="books-collection-delete" class="btn btn--danger" type="button" data-book-role="collection-delete">Eliminar</button>
               </div>
             </li>
           </template>

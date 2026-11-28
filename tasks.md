@@ -377,11 +377,33 @@ cambio de repositorio es el export nuevo `syncSteamPlaytime`.
 - Delta `openspec/changes/books/` aprobado: T-B01..T-B20 añadidas a este
   fichero (estado `todo`) y en GitHub Issues con etiqueta `ready` para las
   tareas sin dependencias (T-B01, T-B02, T-B03, T-B05, T-B14) y `blocked`
-  para las dependientes. Mapa de issues (cambio `books`): T-B01=#146,
-  T-B02=#147, T-B03=#148, T-B04=#149, T-B05=#150, T-B06=#151, T-B07=#152,
+  para las dependientes. Mapa de issues (cambio `books`): T-B02=#146,
+  T-B03=#147, T-B04=#148, T-B01=#149, T-B05=#150, T-B06=#151, T-B07=#152,
   T-B08=#153, T-B09=#154, T-B10=#155, T-B11=#156, T-B12=#157, T-B13=#158,
   T-B14=#159, T-B16=#160, T-B15=#161, T-B17=#162, T-B18=#163, T-B19=#164,
   T-B20=#165. Las issues bloqueadas se liberan cerrando su dependencia.
+- T-B02 (#146) completada: verificación de `GOOGLE_BOOKS_API_KEY` en
+  `js/config.js` (valor intacto); comentario revisado con origen (Google Cloud
+  Console → Credentials), restricción por referrer y degradación con clave
+  vacía; 1 ronda de fixes (1 MINOR: línea obsoleta «It works the same without
+  a key…» eliminada). code-reviewer APPROVED; UTF-8 sin BOM. Cerrada;
+  liberada #160 (T-B16, junto con T-B01).
+- T-B01 (#149) completada: `js/books/booksApiClient.js` con el contrato exacto
+  de specs-delta (10 exports + `BooksApiError`), enriquecimiento Google dentro
+  de `searchBooks`/`lookupIsbn`, `catalogUrl` interno (API-B08), `fields` de
+  API-B01/B02, portadas `?default=false`, 404 de edición ⇒ `null`, clave vacía
+  ⇒ `NO_API_KEY` sin red a googleapis.com, timeout 10 s y caché ≤50.
+  1 ronda de fixes (2 MINOR: campo `coverId` del summary API-B01 y escape de
+  comillas en `subject:"…"` API-B02). Re-review APPROVED; `node --check` OK;
+  UTF-8 sin BOM. Cerrada; liberada #160 (T-B16, junto con T-B02).
+- T-B03 (#147) completada: `#nav-books` en `#app-nav` y esqueleto de
+  `#books-section` con todos los IDs estables de UI-B01..UI-B10 (stats, 3
+  pestañas, 15 chips de temáticas, filtros, alta manual, `<dialog
+  id="book-detail">` con bloque «Notas y Citas» y 3 plantillas) + link a
+  `css/books.css`; secciones previas y `#app-empty` intactos; 0 IDs
+  duplicados; texto es-ES. `css/books.css` queda pendiente de T-B04 y el
+  cableado de `#nav-books` de T-B13 (waivers de la revisión). Cerrada;
+  liberada #148 (T-B04).
 
 ## Cambio «dlc-rawg-resolve» (DLCs por título) — delta en curso
 
@@ -417,9 +439,9 @@ de directorio).
 
 | Task | Owner | Files | Spec refs | Depends | Done when (resumen BDD) | Status |
 |---|---|---|---|---|---|---|
-| T-B01 | dev-backend | `js/books/booksApiClient.js` | API-B01..B09, ALG-B05, ALG-B07, NFR-B04, REQ-B01..B03 | — | Cliente ESM Open Library (sin clave) + Google Books opcional con el contrato exacto de specs-delta (`isOpenLibraryConfigured`, `isGoogleBooksConfigured`, `openLibraryCoverUrl`, `searchBooks`, `browseBooksBySubject`, `lookupIsbn`, `fetchOpenLibraryWorkDetail`, `fetchOpenLibraryEdition` 404⇒null, `fetchGoogleBooksVolume`, `clearBooksCache`); enriquecimiento Google dentro de `searchBooks`/`lookupIsbn` y `catalogUrl` derivado internamente (API-B08, sin export propio); `fields` de API-B01/B02, portadas con `?default=false` (API-B07); errores `NETWORK`/`HTTP_429`/`HTTP_404`/`PARSE`/`NO_API_KEY` como `BooksApiError` con `code`; 404 de edición ⇒ payload tolerante (AC-B04); clave vacía ⇒ `NO_API_KEY` sin red a `googleapis.com` (AC-B01, AC-B42); errores de Google ignorados (ALG-B05); timeout 10 s con `AbortController`; caché de sesión ≤50 (ALG-B07); AC-B02, AC-B03, AC-B05..AC-B07 | todo |
-| T-B02 | tech-lead | `js/config.js` | D-B01, REQ-B01 | — | Verificación sin cambios de lógica: `GOOGLE_BOOKS_API_KEY` ya existe en `js/config.js:47`; solo comentario de origen (Google Cloud Console) y de restricción por referrer junto a la degradación; `TMDB_API_KEY`, `RAWG_API_KEY`, `STEAM_PROXY_URL`, `IGDB_PROXY_URL`, `firebaseConfig` y `APP_VERSION` intactos; UTF-8 sin BOM; AC-B01 (constante) | todo |
-| T-B03 | dev-frontend | `index.html` | UI-B01..B10, REQ-D2 (MOD), REQ-D3 (MOD) | — | `#nav-books` en `#app-nav` y esqueleto completo de `#books-section` (barra de stats, 3 pestañas con paneles, buscador de catálogo con chips de temáticas, filtros, grids, formulario de alta manual, `<dialog id="book-detail">` con bloque «Notas y Citas») con IDs estables + `<link rel="stylesheet" href="./css/books.css">`; `#movies-section`, `#series-section`, `#games-section` y `#app-empty` intactos; `<meta charset>` primera etiqueta; UTF-8 sin BOM; AC-B24, AC-B25 | todo |
+| T-B01 | dev-backend | `js/books/booksApiClient.js` | API-B01..B09, ALG-B05, ALG-B07, NFR-B04, REQ-B01..B03 | — | Cliente ESM Open Library (sin clave) + Google Books opcional con el contrato exacto de specs-delta (`isOpenLibraryConfigured`, `isGoogleBooksConfigured`, `openLibraryCoverUrl`, `searchBooks`, `browseBooksBySubject`, `lookupIsbn`, `fetchOpenLibraryWorkDetail`, `fetchOpenLibraryEdition` 404⇒null, `fetchGoogleBooksVolume`, `clearBooksCache`); enriquecimiento Google dentro de `searchBooks`/`lookupIsbn` y `catalogUrl` derivado internamente (API-B08, sin export propio); `fields` de API-B01/B02, portadas con `?default=false` (API-B07); errores `NETWORK`/`HTTP_429`/`HTTP_404`/`PARSE`/`NO_API_KEY` como `BooksApiError` con `code`; 404 de edición ⇒ payload tolerante (AC-B04); clave vacía ⇒ `NO_API_KEY` sin red a `googleapis.com` (AC-B01, AC-B42); errores de Google ignorados (ALG-B05); timeout 10 s con `AbortController`; caché de sesión ≤50 (ALG-B07); AC-B02, AC-B03, AC-B05..AC-B07 | done |
+| T-B02 | tech-lead | `js/config.js` | D-B01, REQ-B01 | — | Verificación sin cambios de lógica: `GOOGLE_BOOKS_API_KEY` ya existe (valor intacto); comentario revisado con origen (Google Cloud Console → Credentials), restricción por referrer y degradación con clave vacía (línea obsoleta «It works the same without a key…» eliminada); resto de constantes intactas; UTF-8 sin BOM; AC-B01 (constante) | done |
+| T-B03 | dev-frontend | `index.html` | UI-B01..B10, REQ-D2 (MOD), REQ-D3 (MOD) | — | `#nav-books` en `#app-nav` y esqueleto completo de `#books-section` (barra de stats, 3 pestañas con paneles, buscador de catálogo con 15 chips de temáticas, filtros, grids, formulario de alta manual, `<dialog id="book-detail">` con bloque «Notas y Citas» y plantillas) con IDs estables + `<link rel="stylesheet" href="./css/books.css">`; `#movies-section`, `#series-section`, `#games-section` y `#app-empty` intactos; `<meta charset>` primera etiqueta; sin IDs duplicados; UTF-8 sin BOM; AC-B24, AC-B25 | done |
 | T-B04 | dev-frontend | `css/books.css` | UI-B12, NFR-B02, NFR-B03 | T-B03 | Estilos de sección, pestañas, stats, tarjetas con placeholder de portada, grids responsivos, filas `note-row`, estados vacío/error y diálogo con foco visible; contraste AA ≥4,5:1 texto normal / ≥3:1 texto grande; reglas previas de `css/*.css` sin romper el shell; UTF-8 sin BOM; AC-B33, AC-B34 | todo |
 | T-B05 | tech-lead | `js/books/booksState.js` | ALG-B01..B04, ALG-B10, ALG-B11, UI-B11, REQ-B17 | — | Funciones puras `computeBooksStats`, `filterBooks`, `sortBooks`, `computeProgressPercent`, `setCurrentPage`, `setStatus`, `incrementReread`, `parseUserRating`, `parsePageNumber`, `findDuplicateBook`, `normalizeBookDoc` y mapas `STATUS_LABELS`, `FORMAT_LABELS`, `OWNED_LABELS`, `BOOK_GENRE_LABELS_ES`, `SORT_OPTIONS`, `CATALOG_SUBJECTS`; transición a `read` idempotente (AC-B13); `totalPages` desconocido ⇒ `progressPercent:null` (AC-B14); nulls al final y collación `es-ES` en 8 órdenes (AC-B28); stats con media externa ×2 (AC-B29) y «—» en biblioteca vacía (AC-B41); `normalizeBookDoc` sin escribir en Firestore (AC-B36); AC-B11, AC-B12, AC-B16, AC-B19, AC-B26, AC-B27, AC-B40 | todo |
 | T-B06 | dev-backend | `js/books/booksRepository.js` | DB-B01..B04, SEC-B03, ALG-B06, ALG-B08, ALG-B09, ALG-B12, NFR-B06, REQ-B04, REQ-B17 | T-B01, T-B05 | CRUD de `users/{uid}/books`, `…/notes` y `book_collections` vía `auth.currentUser`; `addFromCatalog` con `findDuplicateBook` ⇒ merge sin tocar lo personal y doc `ol-…`/`gb-…` (AC-B38); `addManual` sin red con `source:"manual"` (AC-B08); escrituras inmediatas de estado/favorito/propiedad/formato/página/relecturas/estanterías vs «Guardar» (ALG-B12); `addNote` con ALG-B04 (AC-B20); `toggleNoteFavorite`/`deleteNote` fuera de «Guardar» (AC-B21); `loadNotes` perezoso (AC-B39); estanterías con dedup y limpieza en `writeBatch` ≤400 (AC-B22, AC-B23); caché `metadataCachedAt` y «Actualizar datos» forzado (AC-B32); backfill de docs heredados (DB-B04, AC-B36); cascada de borrado (NFR-B06); `SESSION_EXPIRED` sin sesión; UTF-8 sin BOM | todo |

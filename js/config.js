@@ -40,10 +40,12 @@ export const TMDB_API_KEY = "f23a198de513705e5970b196de181edb";
 // while Steam sync and manual entry keep working.
 export const RAWG_API_KEY = "91fe3e3720524e4c873839065722c917";
 
-// Google Books API key (optional).
-// It works the same without a key, with a lower request limit.
-// If you use it, restrict it by HTTP referrer to your GitHub Pages domain
-// from Google Cloud Console → Credentials.
+// Google Books API key (optional). Get it from
+// Google Cloud Console → Credentials, and restrict it by HTTP referrer
+// to your GitHub Pages domain.
+// With no value (""), Google Books enrichment is disabled (NO_API_KEY),
+// no request is sent to googleapis.com, an informative warning is shown,
+// and the catalog stays fully functional with Open Library + manual entry.
 export const GOOGLE_BOOKS_API_KEY = "AIzaSyAQ0NCW84ldhfmUboMo3ErylgkqexygYZM";
 
 // Public URL of your Cloudflare Worker, IGDB (Twitch) proxy.
