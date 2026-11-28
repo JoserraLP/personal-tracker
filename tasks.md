@@ -101,7 +101,7 @@ T-G15 se lista antes que las suites y la auditoría porque la validan
 | T-G07 | dev-frontend | `js/games/gamesView.js` | UI-G01, UI-G02, UI-G03, UI-G04, ALG-G01, ALG-G05, REQ-G12, REQ-G14 | T-G03, T-G05 | `mountGames()`: 3 pestañas con `aria-selected`, stats en español (AC-G28), catálogo con búsqueda instantánea (debounce 300 ms, ≥2 chars) y avisos ALG-G05 (AC-G01, AC-G06), tarjetas (AC-G05), estados error/vacío (AC-G03) | done |
 | T-G08 | dev-frontend | `js/games/gamesView.js` | UI-G05, ALG-G02, ALG-G04, REQ-G13, D-G06, D-G07 | T-G07 | Mi biblioteca: filtros combinables, 7 órdenes, contador, Steam sync con validación SteamID64 (AC-G12) y resumen (AC-G10, AC-G36), aviso sin red (AC-G13), favorito (AC-G14), filtros visibles (AC-G26, AC-G27) | done |
 | T-G09 | dev-frontend | `js/games/gamesView.js` | UI-G06, ALG-G03, ALG-G06, ALG-G09, D-G13, REQ-G03, REQ-G05, REQ-G06, REQ-G07, REQ-G08 | T-G08 | Ficha `<dialog>`: metadatos (AC-G04), notas separadas, enlaces tienda/RAWG ocultos si null, guardado inmediato, horas con coma (AC-G16), partidas ±1 (AC-G15), fechas, nota 0–10 medios puntos (AC-G17), reseña spoiler (AC-G18), colecciones (AC-G19), caché 30 días (AC-G31), alta manual (AC-G08), aviso sin guardar (AC-G33) | done |
-| T-G10 | dev-frontend | `js/games/gamesView.js` | UI-G07, UI-G08, ALG-G08, REQ-G09, REQ-G10, D-G04, D-G11 | T-G09 | Bloque DLCs: carga perezosa con `dlcsSyncedAt` y reintento si falla (AC-G20), contador «N de M» (AC-G21), filtros (AC-G22), fila completa, alta manual con notas → `userReview` (AC-G23), estados es | todo |
+| T-G10 | dev-frontend | `js/games/gamesView.js` | UI-G07, UI-G08, ALG-G08, REQ-G09, REQ-G10, D-G04, D-G11 | T-G09 | Bloque DLCs: carga perezosa con `dlcsSyncedAt` y reintento si falla (AC-G20), contador «N de M» (AC-G21), filtros (AC-G22), fila completa, alta manual con notas → `userReview` (AC-G23), estados es | done |
 | T-G11 | dev-frontend | `js/games/gamesView.js` | UI-G09, UI-G10, DB-G03, REQ-G02, REQ-G11 | T-G10 | Colecciones: crear/renombrar/describir/eliminar, recuento, filtrado; alta manual con validación es (AC-G08); AC-G19 | todo |
 | T-G12 | dev-frontend | `js/app.js` | UI-G01, REQ-D2 (MOD), REQ-D3 (MOD) | T-G11 | `#nav-games` alterna `#games-section` excluyente con películas y series, `aria-expanded`, `#app-empty` conservado; AC-G25 | todo |
 | T-G13 | devops | `firestore.rules` | SEC-G01, SEC-G02, SEC-G03, REQ-F2 (MOD) | — | `match /games/{document=**}` y `/game_collections` owner-only sin `isValid*`; resto intacto; dry-run sin errores; AC-G29, AC-G30 | done |
@@ -274,6 +274,18 @@ T-G15 se lista antes que las suites y la auditoría porque la validan
   lastPlayedAt de solo lectura (el repositorio no expone escritor de fechas,
   sin cambios de API). 1 ronda de fixes (2 LOW: `tabindex="-1"` del título,
   `renderSpoilerState()` tras guardar; 1 MEDIUM descartado: `setPlaytime` ya
-  parsea comas en el repositorio). Review APPROVED; qa: 9/9 AC PASS con nueva
-  suite `tests/games/gamesView.test.mjs` (54/54 en verde). Cerrada; liberada
-  #125 (T-G10).
+   parsea comas en el repositorio). Review APPROVED; qa: 9/9 AC PASS con nueva
+   suite `tests/games/gamesView.test.mjs` (54/54 en verde). Cerrada; liberada
+   #125 (T-G10).
+- T-G10 (#125) completada: bloque DLCs en `js/games/gamesView.js` (el trabajo
+  existía sin commitear en el árbol; auditado, corregido y verificado):
+  carga perezosa con `dlcsSyncedAt` (0 peticiones al reabrir, AC-G20) con
+  reintento «Buscar expansiones» y lista preservada en fallo, contador
+  «N de M DLCs en propiedad» (AC-G21), filtros todos/en propiedad/pendientes
+  de compra (AC-G22), filas con interruptor «owned», estado vía
+  `DLC_STATUS_LABELS` (AC-G24), favorito, nota, comentario plegable y alta
+  manual con notas → `userReview` (AC-G23); errores de toggle en el área del
+  bloque (D-G04) y estados busy con etiquetas es + `aria-busy`. 1 ronda de
+  fixes (1 MEDIUM + 2 LOW de code-reviewer: catch sin limpiar lista, error
+  D-G04, busy distinguible). Re-review APPROVED; `node --check` OK; UTF-8 sin
+  BOM; suites `tests/games/` 54/54 en verde. Cerrada; liberada #126 (T-G11).

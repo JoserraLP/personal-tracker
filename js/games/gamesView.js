@@ -35,6 +35,9 @@ import {
   PLAYTIME_ERROR_MESSAGE,
   USER_RATING_ERROR_MESSAGE,
   STATUS_LABELS,
+  DLC_STATUS_LABELS,
+  DLC_STATUS_OPTIONS,
+  OWNED_LABELS,
   SORT_OPTIONS,
   DEFAULT_SORT_KEY,
   LIBRARY_STATUS_OPTIONS,
@@ -62,6 +65,15 @@ import {
   deleteGame,
   syncSteamLibrary,
   listCollections,
+  listDlcs,
+  ensureDlcsLoaded,
+  importAdditions,
+  addDlcManual,
+  setDlcOwned,
+  setDlcStatus,
+  setDlcFavorite,
+  updateDlcPersonal,
+  deleteDlc,
   STORE_VALUES,
 } from './gamesRepository.js';
 
@@ -178,6 +190,49 @@ const MANUAL_ERROR_MESSAGE = 'No se pudo añadir el juego a tu biblioteca.';
 const MANUAL_MIN_YEAR = 1970;
 /** Año máximo del alta manual. */
 const MANUAL_MAX_YEAR = 2100;
+
+/* ------------------------------------------------------------------ */
+/* DLC block constants (UI-G07, UI-G08, ALG-G08, D-G04, D-G11)          */
+/* ------------------------------------------------------------------ */
+
+/** Error mostrado cuando los DLCs no se pueden cargar (AC-G20). */
+const DLC_LOAD_ERROR_MESSAGE =
+  'No se pudieron cargar los DLCs. Inténtalo de nuevo.';
+/** Estado vacío cuando el juego no tiene ningún DLC. */
+const DLC_EMPTY_MESSAGE = 'Este juego no tiene DLCs registrados.';
+/** Estado vacío cuando el filtro activo oculta todos los DLCs (AC-G22). */
+const DLC_EMPTY_FILTER_MESSAGE = 'No hay DLCs que coincidan con el filtro.';
+/** Error genérico de una acción sobre un DLC. */
+const DLC_ACTION_ERROR_MESSAGE = 'No se pudo actualizar el DLC.';
+/** Error al eliminar un DLC. */
+const DLC_DELETE_ERROR_MESSAGE = 'No se pudo eliminar el DLC.';
+/** Confirmación antes de eliminar un DLC. */
+const DLC_DELETE_CONFIRM_MESSAGE = '¿Eliminar este DLC?';
+/** Error del alta manual cuando falta el título (AC-G23). */
+const DLC_TITLE_ERROR_MESSAGE = 'El título del DLC es obligatorio.';
+/** Error del alta manual de un DLC (AC-G23). */
+const DLC_ADD_ERROR_MESSAGE = 'No se pudo añadir el DLC.';
+/** Aviso de alta manual correcta (AC-G23). */
+const DLC_ADD_SUCCESS_MESSAGE = 'DLC añadido a la lista.';
+/** Aviso de DLC actualizado. */
+const DLC_UPDATED_MESSAGE = 'DLC actualizado.';
+/** Aviso tras importar las expansiones de RAWG. */
+const DLC_IMPORT_SUCCESS_MESSAGE = 'Expansiones importadas.';
+/** Etiqueta del botón «Buscar expansiones» mientras se importan (ALG-G08). */
+const DLC_BUSY_IMPORT_LABEL = 'Buscando expansiones…';
+/** Etiqueta de los botones de escritura mientras guardan (ALG-G08). */
+const DLC_BUSY_SAVE_LABEL = 'Guardando…';
+/** Modo «importando expansiones» del bloque de DLCs. */
+const DLC_BUSY_IMPORT = 'import';
+/** Modo «guardando cambios» del bloque de DLCs. */
+const DLC_BUSY_SAVE = 'save';
+
+/** Filtro «Todos» de `game-detail-dlcs-filter` (AC-G22). */
+const DLC_FILTER_ALL = 'all';
+/** Filtro «En propiedad» de `game-detail-dlcs-filter` (AC-G22). */
+const DLC_FILTER_OWNED = 'owned';
+/** Filtro «Pendientes de comprar» (AC-G22). */
+const DLC_FILTER_MISSING = 'missing';
 
 /* ------------------------------------------------------------------ */
 /* Module state                                                       */
@@ -753,6 +808,22 @@ function cacheElements() {
   els.detailDirtyWarning = byId('game-detail-dirty-warning');
   els.detailError = byId('game-detail-error');
   els.detailNotice = byId('game-detail-notice');
+
+  // Bloque de DLCs (UI-G07).
+  els.detailDlcs = byId('game-detail-dlcs');
+  els.detailDlcsCount = byId('game-detail-dlcs-count');
+  els.detailDlcsFilter = byId('game-detail-dlcs-filter');
+  els.detailDlcsRefresh = byId('game-detail-dlcs-refresh');
+  els.detailDlcsList = byId('game-detail-dlcs-list');
+  els.detailDlcsEmpty = byId('game-detail-dlcs-empty');
+  els.detailDlcsError = byId('game-detail-dlcs-error');
+  els.detailDlcAdd = byId('game-detail-dlc-add');
+  els.detailDlcForm = byId('game-detail-dlc-form');
+  els.detailDlcTitle = byId('game-detail-dlc-title');
+  els.detailDlcRelease = byId('game-detail-dlc-release');
+  els.detailDlcNotes = byId('game-detail-dlc-notes');
+  els.detailDlcSubmit = byId('game-detail-dlc-submit');
+  els.detailDlcError = byId('game-detail-dlc-error');
 }
 
 /* ------------------------------------------------------------------ */
@@ -2308,6 +2379,8 @@ function updateDetailControls() {
   if (els.detailRefresh) {
     els.detailRefresh.disabled = detail.busy || !detail.inLibrary;
   }
+
+  updateDlcControls();
 }
 
 /**
@@ -2415,6 +2488,7 @@ async function openGameDetail(doc, mode, trigger) {
 
   renderDetailSkeleton();
   clearDetailMessages();
+  resetDlcBlock();
 
   if (!dialog.open) {
     try {
@@ -2438,6 +2512,10 @@ async function openGameDetail(doc, mode, trigger) {
 
   if (docId !== '') {
     await loadDetail(docId, false);
+    // Carga perezosa de los DLCs (ALG-G08, AC-G20): el repositorio solo
+    // llama a RAWG si la subcolección está vacía y `dlcsSyncedAt` no
+    // está escrito, así que reabrir la ficha no cuesta peticiones.
+    await loadDlcs();
     return;
   }
 
@@ -2867,6 +2945,7 @@ function closeGameDetail() {
 function onDetailDialogClose() {
   const trigger = detail.trigger;
   detail = createDetailState();
+  resetDlcBlock();
   clearDetailMessages();
   if (trigger && trigger.isConnected && typeof trigger.focus === 'function') {
     trigger.focus();
@@ -2926,6 +3005,10 @@ function setupGameDetail() {
 
   appendMissingOptions(els.detailPlatform, optionEntries(PLATFORM_OPTIONS));
   appendMissingOptions(els.detailStorefront, optionEntries(STORE_VALUES));
+
+  // Bloque de DLCs (UI-G07): filtro, reintento de la importación y alta
+  // manual.
+  setupDlcBlock();
 
   if (els.detailClose) {
     on(els.detailClose, 'click', () => closeGameDetail());
@@ -3007,6 +3090,757 @@ function setupGameDetail() {
   }
   if (els.detail) {
     on(els.detail, 'close', onDetailDialogClose);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* DLC block (UI-G07, UI-G08, ALG-G08, REQ-G09, REQ-G10, D-G04, D-G11)  */
+/* ------------------------------------------------------------------ */
+
+/**
+ * @typedef {Object} DlcState
+ * @property {string} filter Active filter (`all`, `owned`, `missing`).
+ * @property {object[]} list Known DLC documents.
+ * @property {boolean} busy A DLC write is in progress.
+ * @property {string} busyMode Reason of the busy state (`import` or `save`).
+ * @property {HTMLElement|null} busyTarget Element that triggered the action.
+ * @property {boolean} loading The lazy load is in progress.
+ * @property {boolean} loaded The lazy load already finished.
+ * @property {string} error Pending error message.
+ */
+
+/**
+ * Creates the initial state of the DLC block.
+ * @returns {DlcState}
+ */
+function createDlcState() {
+  return {
+    filter: DLC_FILTER_ALL,
+    list: [],
+    busy: false,
+    busyMode: '',
+    busyTarget: null,
+    loading: false,
+    loaded: false,
+    error: '',
+  };
+}
+
+/** @type {DlcState} */
+let dlcState = createDlcState();
+
+/** @type {Array<() => void>} Listeners of the rendered rows. */
+let dlcRowCleanups = [];
+
+/**
+ * Removes the listeners of the rendered rows and empties the list.
+ */
+function clearDlcRows() {
+  while (dlcRowCleanups.length > 0) {
+    const cleanup = dlcRowCleanups.pop();
+    try {
+      cleanup();
+    } catch (error) {
+      // Un listener que falla nunca impide limpiar el resto.
+    }
+  }
+  clearNode(els.detailDlcsList);
+}
+
+/**
+ * Registers a listener of a DLC row (removed when the list is repainted).
+ * @param {EventTarget|null} target
+ * @param {string} type
+ * @param {EventListener} handler
+ */
+function onDlcRow(target, type, handler) {
+  if (!target) return;
+  target.addEventListener(type, handler);
+  dlcRowCleanups.push(() => target.removeEventListener(type, handler));
+}
+
+/**
+ * DLCs that match the active filter (AC-G22).
+ * @returns {object[]}
+ */
+function filteredDlcs() {
+  const list = Array.isArray(dlcState.list) ? dlcState.list : [];
+  if (dlcState.filter === DLC_FILTER_OWNED) {
+    return list.filter((dlc) => dlc?.owned === true);
+  }
+  if (dlcState.filter === DLC_FILTER_MISSING) {
+    return list.filter((dlc) => dlc?.owned !== true);
+  }
+  return list.slice();
+}
+
+/**
+ * Counter of the block: «2 de 4 DLCs en propiedad» (AC-G21, D-G11).
+ * @returns {string}
+ */
+function dlcCountText() {
+  const list = Array.isArray(dlcState.list) ? dlcState.list : [];
+  const owned = list.filter((dlc) => dlc?.owned === true).length;
+  return `${owned} de ${list.length} DLCs en propiedad`;
+}
+
+/**
+ * Cover of the parent game, used when a DLC has no cover of its own
+ * (UI-G08, DB-G02).
+ * @returns {string}
+ */
+function parentCoverUrl() {
+  const cover = /** @type {Record<string, unknown>} */ (detail.game ?? {}).coverUrl;
+  return typeof cover === 'string' ? cover : '';
+}
+
+/**
+ * Year of a DLC from its release date («2024» or «—»).
+ * @param {Record<string, unknown>} source
+ * @returns {string}
+ */
+function dlcYearText(source) {
+  const releaseDate = typeof source.releaseDate === 'string' ? source.releaseDate : '';
+  if (releaseDate !== '') return releaseDate.slice(0, 4);
+  return DETAIL_EMPTY_VALUE;
+}
+
+/**
+ * Label of the ownership switch: «Lo tengo» / «No lo tengo» (UI-G11).
+ * @param {boolean} owned
+ * @returns {string}
+ */
+function dlcOwnedText(owned) {
+  return owned === true ? OWNED_LABELS.true : OWNED_LABELS.false;
+}
+
+/**
+ * Enables or disables the controls of the DLC block.
+ */
+function updateDlcControls() {
+  const editable = detail.inLibrary && !dlcState.busy;
+  const controls = [
+    els.detailDlcsFilter,
+    els.detailDlcsRefresh,
+    els.detailDlcAdd,
+    els.detailDlcTitle,
+    els.detailDlcRelease,
+    els.detailDlcNotes,
+    els.detailDlcSubmit,
+  ];
+  for (const control of controls) {
+    if (control) control.disabled = !editable;
+  }
+
+  const rowControls = els.detailDlcsList?.querySelectorAll(
+    'button, input, select, textarea'
+  );
+  for (const control of Array.from(rowControls ?? [])) {
+    if (control instanceof HTMLElement) control.disabled = !editable;
+  }
+
+  applyDlcBusyState();
+}
+
+/**
+ * Writes the label of a button of the block and remembers the original one
+ * so it can be restored when the block stops being busy.
+ * @param {HTMLElement|null} button
+ * @param {string|null} label `null` restores the original label.
+ */
+function setDlcButtonLabel(button, label) {
+  if (!button) return;
+  const stored = button.dataset.dlcDefaultLabel ?? '';
+  if (stored === '') {
+    const current = (button.textContent ?? '').trim();
+    if (current !== '') button.dataset.dlcDefaultLabel = current;
+  }
+  const fallback = button.dataset.dlcDefaultLabel ?? '';
+  setText(button, label === null ? fallback : label);
+}
+
+/**
+ * Paints the busy state of the block: «Buscando expansiones…» while the
+ * expansions are imported and «Guardando…» while a write is in progress.
+ * The labels and the `aria-busy` attributes are restored when the block
+ * stops being busy (completion or error).
+ */
+function applyDlcBusyState() {
+  const busy = dlcState.busy === true;
+  const importing = busy && dlcState.busyMode === DLC_BUSY_IMPORT;
+  const saving = busy && dlcState.busyMode === DLC_BUSY_SAVE;
+
+  setDlcButtonLabel(
+    els.detailDlcsRefresh,
+    importing ? DLC_BUSY_IMPORT_LABEL : null
+  );
+  setDlcButtonLabel(
+    els.detailDlcSubmit,
+    saving ? DLC_BUSY_SAVE_LABEL : null
+  );
+
+  for (const button of [els.detailDlcsRefresh, els.detailDlcSubmit]) {
+    if (!button) continue;
+    if (busy) button.setAttribute('aria-busy', 'true');
+    else button.removeAttribute('aria-busy');
+  }
+
+  if (els.detailDlcs) {
+    if (busy) els.detailDlcs.setAttribute('aria-busy', 'true');
+    else els.detailDlcs.removeAttribute('aria-busy');
+  }
+
+  const target = dlcState.busyTarget;
+  if (target) target.setAttribute('aria-busy', 'true');
+}
+
+/**
+ * Marks the DLC block as busy while a write is in progress.
+ * @param {boolean} busy
+ * @param {string} [mode] `DLC_BUSY_IMPORT` (import) or `DLC_BUSY_SAVE` (write).
+ * @param {HTMLElement|null} [target] Element that triggered the action.
+ */
+function setDlcBusy(busy, mode = '', target = null) {
+  const previous = dlcState.busyTarget;
+  dlcState.busy = busy === true;
+  dlcState.busyMode = dlcState.busy ? mode : '';
+  dlcState.busyTarget = dlcState.busy ? target : null;
+  if (!dlcState.busy && previous && previous !== target) {
+    previous.removeAttribute('aria-busy');
+  }
+  updateDlcControls();
+}
+
+/**
+ * Paints the counter, the list and the empty state of the block
+ * (UI-G07, AC-G21, AC-G22).
+ */
+function renderDlcList() {
+  const visible = filteredDlcs();
+  const total = Array.isArray(dlcState.list) ? dlcState.list.length : 0;
+
+  clearDlcRows();
+  for (const dlc of visible) {
+    const row = createDlcRow(dlc);
+    if (row && els.detailDlcsList) els.detailDlcsList.appendChild(row);
+  }
+
+  setText(els.detailDlcsCount, dlcCountText());
+  setText(
+    els.detailDlcsEmpty,
+    total === 0 ? DLC_EMPTY_MESSAGE : DLC_EMPTY_FILTER_MESSAGE
+  );
+  setVisible(
+    els.detailDlcsEmpty,
+    visible.length === 0 && !dlcState.loading && dlcState.error === ''
+  );
+  setVisible(els.detailDlcs, detail.inLibrary);
+  updateDlcControls();
+}
+
+/**
+ * Builds the row of a DLC (UI-G08).
+ * @param {object} dlc
+ * @returns {HTMLElement|null}
+ */
+function createDlcRow(dlc) {
+  const root = cloneTemplate('game-dlc-row-template');
+  if (!root) return null;
+
+  const source = /** @type {Record<string, unknown>} */ (dlc ?? {});
+  const dlcId =
+    typeof source.id === 'string' && source.id !== ''
+      ? source.id
+      : typeof source.dlcId === 'string'
+        ? source.dlcId
+        : '';
+  if (dlcId === '') return null;
+
+  const row = findRole(root, 'dlc') || root;
+  row.dataset.dlcId = dlcId;
+
+  const title = typeof source.title === 'string' && source.title !== '' ? source.title : 'Sin título';
+  const owned = source.owned === true;
+  const status = typeof source.status === 'string' ? source.status : 'pending';
+
+  // Título y año de lanzamiento.
+  const titleElement = findRole(root, 'title');
+  if (titleElement) {
+    setText(titleElement, title);
+    titleElement.id = `dlc-row-title-${dlcId}`;
+  }
+
+  const yearElement = findRole(root, 'year');
+  if (yearElement) {
+    setText(yearElement, dlcYearText(source));
+    yearElement.id = `dlc-row-year-${dlcId}`;
+  }
+
+  // Miniatura: la del DLC o, si no tiene, la portada del padre (UI-G08).
+  const coverElement = findRole(root, 'cover');
+  if (coverElement) {
+    coverElement.id = `dlc-row-cover-${dlcId}`;
+    const cover =
+      typeof source.coverUrl === 'string' && source.coverUrl !== ''
+        ? source.coverUrl
+        : parentCoverUrl();
+    if (coverElement.tagName === 'IMG') {
+      if (cover !== '') {
+        coverElement.setAttribute('src', cover);
+        coverElement.setAttribute('alt', `Portada de ${title}`);
+      } else {
+        coverElement.setAttribute('alt', 'Sin imagen');
+      }
+    }
+  }
+
+  // Interruptor «Lo tengo» / «No lo tengo» (AC-G21).
+  const ownedElement = findRole(root, 'owned');
+  const ownedText = findRole(root, 'owned-label');
+  if (ownedElement) {
+    ownedElement.id = `dlc-row-owned-${dlcId}`;
+    ownedElement.setAttribute('aria-pressed', owned ? 'true' : 'false');
+    ownedElement.setAttribute(
+      'aria-label',
+      owned ? 'Marcar como no lo tengo' : 'Marcar como Lo tengo'
+    );
+    setText(ownedText, dlcOwnedText(owned));
+    onDlcRow(ownedElement, 'click', () => {
+      void handleDlcOwnedToggle(dlcId, ownedElement);
+    });
+  }
+
+  // Selector de estado (D-G04, AC-G24).
+  const statusElement = findRole(root, 'status');
+  if (statusElement) {
+    statusElement.id = `dlc-row-status-${dlcId}`;
+    appendMissingOptions(statusElement, optionEntries(DLC_STATUS_OPTIONS));
+    statusElement.value = hasOptionValue(statusElement, status) ? status : 'pending';
+    onDlcRow(statusElement, 'change', () => {
+      void handleDlcStatusChange(dlcId, statusElement);
+    });
+  }
+
+  // Favorito (UI-G08).
+  const favoriteElement = findRole(root, 'favorite');
+  if (favoriteElement) {
+    favoriteElement.id = `dlc-row-favorite-${dlcId}`;
+    favoriteElement.setAttribute(
+      'aria-pressed',
+      source.isFavorite === true ? 'true' : 'false'
+    );
+    onDlcRow(favoriteElement, 'click', () => {
+      void handleDlcFavoriteToggle(dlcId, favoriteElement);
+    });
+  }
+
+  // Nota personal (0-10, medios puntos).
+  const ratingElement = findRole(root, 'rating');
+  if (ratingElement) {
+    ratingElement.id = `dlc-row-rating-${dlcId}`;
+    const rating = toNumber(source.userRating);
+    ratingElement.value = rating === null ? '' : formatDecimalEs(rating);
+    onDlcRow(ratingElement, 'change', () => {
+      void handleDlcRatingChange(dlcId, ratingElement);
+    });
+  }
+
+  // Comentario desplegable: en un DLC manual guarda las notas del alta
+  // (D-G04).
+  const reviewButton = findRole(root, 'review-btn');
+  const reviewBox = findRole(root, 'review');
+  const reviewText = findRole(root, 'review-text');
+  const reviewSave = findRole(root, 'review-save');
+  if (reviewText) {
+    reviewText.id = `dlc-row-review-${dlcId}`;
+    reviewText.value = typeof source.userReview === 'string' ? source.userReview : '';
+    const reviewLabel = reviewBox?.querySelector('label');
+    if (reviewLabel) reviewLabel.setAttribute('for', reviewText.id);
+  }
+  if (reviewButton) {
+    reviewButton.id = `dlc-row-review-btn-${dlcId}`;
+    onDlcRow(reviewButton, 'click', () => {
+      if (!reviewBox) return;
+      const open = reviewBox.hidden;
+      reviewBox.hidden = !open;
+      if (open && reviewText && typeof reviewText.focus === 'function') {
+        reviewText.focus();
+      }
+    });
+  }
+  if (reviewSave) {
+    reviewSave.id = `dlc-row-review-save-${dlcId}`;
+    onDlcRow(reviewSave, 'click', () => {
+      void handleDlcReviewSave(dlcId, reviewText);
+    });
+  }
+
+  // Borrado.
+  const deleteElement = findRole(root, 'delete');
+  if (deleteElement) {
+    deleteElement.id = `dlc-row-delete-${dlcId}`;
+    onDlcRow(deleteElement, 'click', () => {
+      void handleDlcDelete(dlcId);
+    });
+  }
+
+  // La fecha completa queda como ayuda (tooltip) de la fila.
+  const releaseDate = typeof source.releaseDate === 'string' ? source.releaseDate : '';
+  if (releaseDate !== '') {
+    row.setAttribute('title', `Fecha de lanzamiento: ${formatEsDate(releaseDate)}`);
+  }
+
+  return row;
+}
+
+/**
+ * Applies a local patch to a DLC of the list (the repository has already
+ * saved it).
+ * @param {string} dlcId
+ * @param {Record<string, unknown>} patch
+ */
+function updateDlcInMemory(dlcId, patch) {
+  dlcState.list = dlcState.list.map((dlc) =>
+    dlc?.id === dlcId || dlc?.dlcId === dlcId ? { ...dlc, ...patch } : dlc
+  );
+}
+
+/**
+ * Lazy load of the DLCs of the open game (ALG-G08, AC-G20).
+ *
+ * The repository only calls RAWG when the subcollection is empty and
+ * `dlcsSyncedAt` is unset, so reopening the dialog costs zero requests.
+ * A failed import leaves the marker unset and `game-detail-dlcs-error`
+ * visible, so «Buscar expansiones» can retry it.
+ *
+ * @param {{ force?: boolean }} [options] `force` reimports the additions.
+ * @returns {Promise<void>}
+ */
+async function loadDlcs(options = {}) {
+  const docId = detail.docId;
+  if (!docId) return;
+  const force = options.force === true;
+
+  dlcState.loading = true;
+  setDlcBusy(true, DLC_BUSY_IMPORT);
+  try {
+    const result = force
+      ? await importAdditions(docId)
+      : await ensureDlcsLoaded(docId);
+    if (detail.docId !== docId) return;
+    dlcState.list = Array.isArray(result?.dlcs) ? result.dlcs : [];
+    dlcState.loaded = true;
+    dlcState.error = '';
+    setMessage(els.detailDlcsError, '');
+    if (force) showDetailStatus(DLC_IMPORT_SUCCESS_MESSAGE);
+  } catch (error) {
+    if (detail.docId !== docId) return;
+    // Un fallo no borra los DLCs ya cargados: la lista se conserva y solo
+    // se avisa en el bloque, de modo que «Buscar expansiones» reintenta.
+    dlcState.loaded = true;
+    dlcState.error = DLC_LOAD_ERROR_MESSAGE;
+    setMessage(els.detailDlcsError, DLC_LOAD_ERROR_MESSAGE);
+  } finally {
+    dlcState.loading = false;
+    setDlcBusy(false);
+    renderDlcList();
+  }
+}
+
+/**
+ * Reloads the DLC list from the repository (after an alta manual or a
+ * delete).
+ * @param {string} docId
+ * @returns {Promise<void>}
+ */
+async function refreshDlcs(docId) {
+  const list = await listDlcs(docId);
+  if (detail.docId !== docId) return;
+  dlcState.list = Array.isArray(list) ? list : [];
+  renderDlcList();
+}
+
+/**
+ * Toggles the ownership of a DLC (AC-G21).
+ * @param {string} dlcId
+ * @param {HTMLElement} button
+ * @returns {Promise<void>}
+ */
+async function handleDlcOwnedToggle(dlcId, button) {
+  const docId = detail.docId;
+  if (!docId || dlcId === '') return;
+
+  const next = button.getAttribute('aria-pressed') !== 'true';
+  button.setAttribute('aria-pressed', next ? 'true' : 'false');
+  setDlcBusy(true, DLC_BUSY_SAVE, button);
+  try {
+    await setDlcOwned(docId, dlcId, next);
+    if (detail.docId !== docId) return;
+    updateDlcInMemory(dlcId, { owned: next });
+    renderDlcList();
+    showDetailStatus(DLC_UPDATED_MESSAGE);
+  } catch (error) {
+    button.setAttribute('aria-pressed', next ? 'false' : 'true');
+    // El error se muestra en el bloque de DLCs, no en el aviso general.
+    setMessage(
+      els.detailDlcsError,
+      detailErrorMessage(error, DLC_ACTION_ERROR_MESSAGE)
+    );
+  } finally {
+    setDlcBusy(false);
+  }
+}
+
+/**
+ * Changes the status of a DLC (D-G04, AC-G24).
+ * @param {string} dlcId
+ * @param {HTMLSelectElement} select
+ * @returns {Promise<void>}
+ */
+async function handleDlcStatusChange(dlcId, select) {
+  const docId = detail.docId;
+  if (!docId || dlcId === '') return;
+
+  const status = controlValue(select);
+  if (!Object.prototype.hasOwnProperty.call(DLC_STATUS_LABELS, status)) return;
+
+  setDlcBusy(true, DLC_BUSY_SAVE, select);
+  try {
+    await setDlcStatus(docId, dlcId, status);
+    if (detail.docId !== docId) return;
+    updateDlcInMemory(dlcId, { status });
+    renderDlcList();
+    showDetailStatus(DLC_UPDATED_MESSAGE);
+  } catch (error) {
+    showDetailError(detailErrorMessage(error, DLC_ACTION_ERROR_MESSAGE));
+    renderDlcList();
+  } finally {
+    setDlcBusy(false);
+  }
+}
+
+/**
+ * Toggles the favourite flag of a DLC (UI-G08).
+ * @param {string} dlcId
+ * @param {HTMLElement} button
+ * @returns {Promise<void>}
+ */
+async function handleDlcFavoriteToggle(dlcId, button) {
+  const docId = detail.docId;
+  if (!docId || dlcId === '') return;
+
+  const next = button.getAttribute('aria-pressed') !== 'true';
+  button.setAttribute('aria-pressed', next ? 'true' : 'false');
+  setDlcBusy(true, DLC_BUSY_SAVE, button);
+  try {
+    await setDlcFavorite(docId, dlcId, next);
+    if (detail.docId !== docId) return;
+    updateDlcInMemory(dlcId, { isFavorite: next });
+    renderDlcList();
+    showDetailStatus(DLC_UPDATED_MESSAGE);
+  } catch (error) {
+    button.setAttribute('aria-pressed', next ? 'false' : 'true');
+    showDetailError(detailErrorMessage(error, DLC_ACTION_ERROR_MESSAGE));
+  } finally {
+    setDlcBusy(false);
+  }
+}
+
+/**
+ * Saves the personal rating of a DLC (ALG-G09).
+ * @param {string} dlcId
+ * @param {HTMLInputElement} input
+ * @returns {Promise<void>}
+ */
+async function handleDlcRatingChange(dlcId, input) {
+  const docId = detail.docId;
+  if (!docId || dlcId === '') return;
+
+  const raw = controlValue(input).trim();
+  let userRating = null;
+  try {
+    userRating = parseUserRating(raw === '' ? null : raw);
+  } catch (error) {
+    // ALG-G09: no se guarda nada y se avisa en español.
+    showDetailError(detailErrorMessage(error, USER_RATING_ERROR_MESSAGE));
+    return;
+  }
+
+  setDlcBusy(true, DLC_BUSY_SAVE, input);
+  try {
+    await updateDlcPersonal(docId, dlcId, { userRating });
+    if (detail.docId !== docId) return;
+    updateDlcInMemory(dlcId, { userRating });
+    renderDlcList();
+    showDetailStatus(DLC_UPDATED_MESSAGE);
+  } catch (error) {
+    showDetailError(detailErrorMessage(error, USER_RATING_ERROR_MESSAGE));
+    renderDlcList();
+  } finally {
+    setDlcBusy(false);
+  }
+}
+
+/**
+ * Saves the comment of a DLC (in a manual DLC it holds the notes of the
+ * alta, D-G04).
+ * @param {string} dlcId
+ * @param {HTMLTextAreaElement|null} textarea
+ * @returns {Promise<void>}
+ */
+async function handleDlcReviewSave(dlcId, textarea) {
+  const docId = detail.docId;
+  if (!docId || dlcId === '') return;
+
+  const userReview = textarea ? textarea.value : '';
+  setDlcBusy(true, DLC_BUSY_SAVE, textarea);
+  try {
+    await updateDlcPersonal(docId, dlcId, { userReview });
+    if (detail.docId !== docId) return;
+    updateDlcInMemory(dlcId, { userReview });
+    renderDlcList();
+    showDetailStatus(DLC_UPDATED_MESSAGE);
+  } catch (error) {
+    showDetailError(detailErrorMessage(error, DLC_ACTION_ERROR_MESSAGE));
+  } finally {
+    setDlcBusy(false);
+  }
+}
+
+/**
+ * Deletes a DLC after the Spanish confirmation.
+ * @param {string} dlcId
+ * @returns {Promise<void>}
+ */
+async function handleDlcDelete(dlcId) {
+  const docId = detail.docId;
+  if (!docId || dlcId === '') return;
+
+  const confirmed = window.confirm(DLC_DELETE_CONFIRM_MESSAGE);
+  if (!confirmed) return;
+
+  setDlcBusy(true, DLC_BUSY_SAVE);
+  try {
+    await deleteDlc(docId, dlcId);
+    if (detail.docId !== docId) return;
+    await refreshDlcs(docId);
+    showDetailStatus(DLC_UPDATED_MESSAGE);
+  } catch (error) {
+    showDetailError(detailErrorMessage(error, DLC_DELETE_ERROR_MESSAGE));
+  } finally {
+    setDlcBusy(false);
+  }
+}
+
+/**
+ * Shows or hides the manual add form of a DLC.
+ * @param {boolean} visible
+ */
+function toggleDlcForm(visible) {
+  const form = els.detailDlcForm;
+  if (!form) return;
+  form.hidden = !visible;
+  if (visible) {
+    setMessage(els.detailDlcError, '');
+    if (els.detailDlcTitle && typeof els.detailDlcTitle.focus === 'function') {
+      els.detailDlcTitle.focus();
+    }
+  }
+}
+
+/**
+ * Adds a DLC manually: the notes are stored in `userReview` (D-G04,
+ * AC-G23).
+ * @returns {Promise<void>}
+ */
+async function handleDlcManualSubmit() {
+  const docId = detail.docId;
+  if (!docId) return;
+
+  const title = controlValue(els.detailDlcTitle).trim();
+  if (title === '') {
+    setMessage(els.detailDlcError, DLC_TITLE_ERROR_MESSAGE);
+    if (els.detailDlcTitle) els.detailDlcTitle.setAttribute('aria-invalid', 'true');
+    return;
+  }
+  if (els.detailDlcTitle) els.detailDlcTitle.setAttribute('aria-invalid', 'false');
+
+  const releaseDate = controlValue(els.detailDlcRelease).trim();
+  const notes = els.detailDlcNotes ? els.detailDlcNotes.value : '';
+
+  setDlcBusy(true, DLC_BUSY_SAVE, els.detailDlcSubmit);
+  try {
+    await addDlcManual(docId, {
+      title,
+      releaseDate: releaseDate === '' ? null : releaseDate,
+      // Las notas del alta manual se guardan como `userReview` (D-G04).
+      notes,
+      userReview: notes,
+    });
+    if (detail.docId !== docId) return;
+    if (els.detailDlcForm) els.detailDlcForm.reset();
+    setMessage(els.detailDlcError, '');
+    toggleDlcForm(false);
+    await refreshDlcs(docId);
+    showDetailStatus(DLC_ADD_SUCCESS_MESSAGE);
+  } catch (error) {
+    setMessage(els.detailDlcError, detailErrorMessage(error, DLC_ADD_ERROR_MESSAGE));
+  } finally {
+    setDlcBusy(false);
+  }
+}
+
+/**
+ * Resets the DLC block (opening another game or closing the dialog).
+ */
+function resetDlcBlock() {
+  clearDlcRows();
+  dlcState = createDlcState();
+  setText(els.detailDlcsCount, dlcCountText());
+  setMessage(els.detailDlcsError, '');
+  setMessage(els.detailDlcError, '');
+  setVisible(els.detailDlcsEmpty, false);
+  if (els.detailDlcForm) {
+    els.detailDlcForm.reset();
+    els.detailDlcForm.hidden = true;
+  }
+  if (els.detailDlcsFilter) {
+    els.detailDlcsFilter.value = DLC_FILTER_ALL;
+  }
+  setVisible(els.detailDlcs, detail.inLibrary);
+  // Restaura las etiquetas originales y el estado de los controles del
+  // bloque (por ejemplo, si el diálogo se cerró durante una importación).
+  setDlcButtonLabel(els.detailDlcsRefresh, null);
+  setDlcButtonLabel(els.detailDlcSubmit, null);
+  updateDlcControls();
+}
+
+/**
+ * Wires the DLC block (UI-G07).
+ */
+function setupDlcBlock() {
+  if (els.detailDlcsFilter) {
+    dlcState.filter = controlValue(els.detailDlcsFilter) || DLC_FILTER_ALL;
+    on(els.detailDlcsFilter, 'change', () => {
+      dlcState.filter = controlValue(els.detailDlcsFilter) || DLC_FILTER_ALL;
+      renderDlcList();
+    });
+  }
+  if (els.detailDlcsRefresh) {
+    on(els.detailDlcsRefresh, 'click', () => {
+      void loadDlcs({ force: true });
+    });
+  }
+  if (els.detailDlcAdd) {
+    on(els.detailDlcAdd, 'click', () => {
+      toggleDlcForm(els.detailDlcForm ? els.detailDlcForm.hidden : true);
+    });
+  }
+  if (els.detailDlcForm) {
+    on(els.detailDlcForm, 'submit', (event) => {
+      event.preventDefault();
+      void handleDlcManualSubmit();
+    });
   }
 }
 
@@ -3193,6 +4027,7 @@ export function mountGames() {
   activeTab = 'catalog';
   cardCounter = 0;
   detail = createDetailState();
+  dlcState = createDlcState();
 
   setupTabs();
   setupLibraryControls();
@@ -3228,5 +4063,8 @@ export function unmountGames() {
   clearNode(els.libraryGrid);
   clearNode(els.collectionsList);
   clearNode(els.detailCollections);
+  // Las filas de DLC son dinámicas: sus listeners se retiran aquí.
+  clearDlcRows();
+  dlcState = createDlcState();
   detail = createDetailState();
 }
