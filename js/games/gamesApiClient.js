@@ -1,6 +1,6 @@
 // =============================================================
 // Unified API client for games: RAWG API v1 + Steam proxy
-// (API-G01..G08, ALG-G05, ALG-G07, NFR-G04, REQ-G01).
+// (API-G01..G08, API-DR01..DR02, ALG-G05, ALG-G07, NFR-G04, REQ-G01).
 //
 // Single network entry point of the "games" change. It never imports
 // CDN URLs: every image/store URL is built here (REQ-C1).
@@ -286,6 +286,9 @@ function normalizeSummary(raw) {
     metacritic: asFiniteNumberOrNull(raw.metacritic),
     rating: asFiniteNumberOrNull(raw.rating),
     ratingCount: asFiniteNumberOrNull(raw.ratings_count),
+    // API-DR02: additive `rawgUrl` derived from `slug`; null without slug
+    // (no URL is ever invented from the game id).
+    rawgUrl: pickRawgUrl(raw),
   };
 }
 
@@ -338,7 +341,6 @@ function normalizeDetail(raw) {
     overview: pickOverview(raw),
     avgPlaytimeHours: asFiniteNumberOrNull(raw.playtime),
     storeUrl: pickStoreUrl(raw),
-    rawgUrl: pickRawgUrl(raw),
   };
 }
 
@@ -403,11 +405,15 @@ function todayIsoDate() {
 // -------------------------------------------------------------
 
 /**
- * Game search (API-G01). A query shorter than 2 characters makes no
- * request and returns an empty page, but a missing key still prevails
- * as NO_API_KEY (ALG-G05).
+ * Reusable RAWG game search (API-DR01), with the same contract as
+ * `searchGames`: `GET /games?search=&page=&page_size=20` plus `key`
+ * (API-G01), session catalog cache (ALG-G07) and error mapping
+ * (NO_API_KEY, NETWORK, HTTP_401, HTTP_429, PARSE). A query shorter
+ * than 2 characters makes no request and returns an empty page, but a
+ * missing key still prevails as NO_API_KEY (ALG-G05). Meant to resolve
+ * a `rawgId` from a title (ALG-DR01).
  */
-export async function searchGames(query, page = DEFAULT_PAGE) {
+export async function searchRawgGames(query, page = DEFAULT_PAGE) {
   const normalizedQuery = typeof query === "string" ? query.trim() : "";
 
   if (normalizedQuery.length < 2) {
@@ -422,6 +428,14 @@ export async function searchGames(query, page = DEFAULT_PAGE) {
   ];
 
   return fetchCatalogList("/games", params);
+}
+
+/**
+ * Game search (API-G01). Delegates to `searchRawgGames` (API-DR01)
+ * keeping its signature and observable behavior.
+ */
+export async function searchGames(query, page = DEFAULT_PAGE) {
+  return searchRawgGames(query, page);
 }
 
 /** «Populares» list: ordering=-added (API-G02). */
@@ -472,9 +486,10 @@ function normalizeRawgId(rawgId) {
 }
 
 /**
- * Full game detail (API-G05). Derives `rawgUrl` from `slug` and
- * `storeUrl` from `stores[0].url` (AC-G04). Not cached here: the
- * repository persists the detail (`detailCachedAt`, ALG-G06).
+ * Full game detail (API-G05). Inherits `rawgUrl` from the summary
+ * (API-DR02, no duplicated derivation) and derives `storeUrl` from
+ * `stores[0].url` (AC-G04). Not cached here: the repository persists
+ * the detail (`detailCachedAt`, ALG-G06).
  */
 export async function fetchRawgGameDetail(rawgId) {
   // A missing key prevails over any input validation.

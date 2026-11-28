@@ -44,8 +44,9 @@ export const apiState = {
   ownedSteam: null,
   additions: null,
   detail: null,
+  search: null,
   rawgConfigured: true,
-  calls: { ownedSteam: [], additions: [], detail: [] },
+  calls: { ownedSteam: [], additions: [], detail: [], search: [] },
 };
 
 /** Changes (`null` means no session) or restores the current user. */
@@ -62,10 +63,12 @@ export function resetStore() {
   apiState.ownedSteam = null;
   apiState.additions = null;
   apiState.detail = null;
+  apiState.search = null;
   apiState.rawgConfigured = true;
   apiState.calls.ownedSteam.length = 0;
   apiState.calls.additions.length = 0;
   apiState.calls.detail.length = 0;
+  apiState.calls.search.length = 0;
 }
 
 // -------------------------------------------------------------
@@ -102,6 +105,15 @@ export function getRawgDetailCalls() {
 /** Toggles `isRawgConfigured()` inside the API client double. */
 export function setRawgConfigured(configured) {
   apiState.rawgConfigured = configured === true;
+}
+
+/** Sets the `searchRawgGames` response (value or `(query) => value`). */
+export function setRawgSearchResponse(valueOrFactory) {
+  apiState.search = valueOrFactory;
+}
+
+export function getRawgSearchCalls() {
+  return [...apiState.calls.search];
 }
 
 // -------------------------------------------------------------
@@ -353,6 +365,11 @@ async function fetchRawgGameDetail(rawgId) {
   return invoke(apiState.detail, rawgId);
 }
 
+async function searchRawgGames(query, page = 1) {
+  apiState.calls.search.push({ query, page });
+  return invoke(apiState.search, query);
+}
+
 function isRawgConfigured() {
   return apiState.rawgConfigured;
 }
@@ -432,6 +449,7 @@ export async function loadRepository() {
         fetchOwnedSteamGames,
         fetchRawgAdditions,
         fetchRawgGameDetail,
+        searchRawgGames,
         steamHeaderUrl,
         steamStoreUrl,
       },

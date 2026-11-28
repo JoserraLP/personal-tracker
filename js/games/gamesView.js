@@ -217,8 +217,26 @@ const DETAIL_STEAM_UPDATED_PREFIX = 'Horas actualizadas: ';
 /** Error mostrado cuando los DLCs no se pueden cargar (AC-G20). */
 const DLC_LOAD_ERROR_MESSAGE =
   'No se pudieron cargar los DLCs. Inténtalo de nuevo.';
-/** Estado vacío cuando el juego no tiene ningún DLC. */
-const DLC_EMPTY_MESSAGE = 'Este juego no tiene DLCs registrados.';
+/**
+ * Empty state after a valid load with zero expansions: RAWG has none
+ * registered for this title and the manual DLC add remains available
+ * (UI-DR01, AC-DR5).
+ */
+const DLC_EMPTY_MESSAGE =
+  'RAWG no tiene expansiones registradas para este título. Puedes añadirlas con el botón de alta manual de DLC.';
+/**
+ * Neutral empty state used when RAWG never answered about the
+ * expansions of the title (no resolved candidate or no API key): it
+ * does not claim that RAWG has none registered (UI-DR01, AC-DR3).
+ */
+const DLC_EMPTY_NEUTRAL_MESSAGE = 'Este juego no tiene DLCs registrados.';
+/**
+ * Informative notice shown when `RAWG_API_KEY` is missing: it names the
+ * absent key and reminds the manual DLC add instead of the generic
+ * network error (UI-DR01, AC-DR4).
+ */
+const DLC_NO_API_KEY_MESSAGE =
+  'Falta la clave RAWG_API_KEY: no se pueden buscar expansiones. Puedes añadir DLCs con «Añadir DLC manualmente».';
 /** Estado vacío cuando el filtro activo oculta todos los DLCs (AC-G22). */
 const DLC_EMPTY_FILTER_MESSAGE = 'No hay DLCs que coincidan con el filtro.';
 /** Error genérico de una acción sobre un DLC. */
@@ -3556,6 +3574,7 @@ function setupGameDetail() {
  * @property {HTMLElement|null} busyTarget Element that triggered the action.
  * @property {boolean} loading The lazy load is in progress.
  * @property {boolean} loaded The lazy load already finished.
+ * @property {boolean} imported The last load actually queried RAWG.
  * @property {string} error Pending error message.
  */
 
@@ -3572,6 +3591,7 @@ function createDlcState() {
     busyTarget: null,
     loading: false,
     loaded: false,
+    imported: false,
     error: '',
   };
 }
@@ -3762,6 +3782,22 @@ function setDlcBusy(busy, mode = '', target = null) {
 }
 
 /**
+ * Empty state text of the block.
+ *
+ * The «RAWG has no expansions» notice is reserved for a load that
+ * actually queried RAWG (`imported === true`): without a real RAWG
+ * answer (no resolved candidate or no API key) the block falls back to
+ * the neutral notice or to the missing-key notice (UI-DR01, AC-DR3,
+ * AC-DR4, AC-DR5).
+ * @returns {string}
+ */
+function dlcEmptyMessage() {
+  if (dlcState.imported === true) return DLC_EMPTY_MESSAGE;
+  if (!rawgConfigured()) return DLC_NO_API_KEY_MESSAGE;
+  return DLC_EMPTY_NEUTRAL_MESSAGE;
+}
+
+/**
  * Paints the counter, the list and the empty state of the block
  * (UI-G07, AC-G21, AC-G22).
  */
@@ -3778,7 +3814,7 @@ function renderDlcList() {
   setText(els.detailDlcsCount, dlcCountText());
   setText(
     els.detailDlcsEmpty,
-    total === 0 ? DLC_EMPTY_MESSAGE : DLC_EMPTY_FILTER_MESSAGE
+    total === 0 ? dlcEmptyMessage() : DLC_EMPTY_FILTER_MESSAGE
   );
   setVisible(
     els.detailDlcsEmpty,
@@ -3980,6 +4016,10 @@ async function loadDlcs(options = {}) {
     if (detail.docId !== docId) return;
     dlcState.list = Array.isArray(result?.dlcs) ? result.dlcs : [];
     dlcState.loaded = true;
+    // UI-DR01: `imported` tells whether RAWG was really queried, so the
+    // empty state only claims «RAWG has no expansions» after a real
+    // RAWG answer (AC-DR3, AC-DR5).
+    dlcState.imported = result?.imported === true;
     dlcState.error = '';
     setMessage(els.detailDlcsError, '');
     if (force) showDetailStatus(DLC_IMPORT_SUCCESS_MESSAGE);
@@ -3988,8 +4028,15 @@ async function loadDlcs(options = {}) {
     // Un fallo no borra los DLCs ya cargados: la lista se conserva y solo
     // se avisa en el bloque, de modo que «Buscar expansiones» reintenta.
     dlcState.loaded = true;
-    dlcState.error = DLC_LOAD_ERROR_MESSAGE;
-    setMessage(els.detailDlcsError, DLC_LOAD_ERROR_MESSAGE);
+    // UI-DR01: a missing RAWG key (`NO_API_KEY`) shows the informative
+    // notice about the manual DLC add, never the generic network error
+    // (AC-DR4). Any other failure keeps the preserved load error text.
+    const message =
+      errorCode(error) === 'NO_API_KEY'
+        ? DLC_NO_API_KEY_MESSAGE
+        : DLC_LOAD_ERROR_MESSAGE;
+    dlcState.error = message;
+    setMessage(els.detailDlcsError, message);
   } finally {
     dlcState.loading = false;
     setDlcBusy(false);

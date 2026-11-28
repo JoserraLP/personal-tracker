@@ -684,3 +684,113 @@ test("NFR-SP01 · gamesView.js es UTF-8 sin BOM y sus imports relativos existen"
     assert.ok(existsSync(resolved), `import roto: ${spec}`);
   }
 });
+
+/* ------------------------------------------------------------------ */
+/* UI-DR01 - estado vacío del bloque DLCs (fix MEDIUM, dlc-rawg-resolve) */
+/* ------------------------------------------------------------------ */
+//
+// Con `total === 0` el bloque elige un aviso según el estado real: neutral
+// si RAWG aún no respondió (`imported === false`), «RAWG no tiene
+// expansiones» solo tras una respuesta real (`imported === true`) y el aviso
+// de clave ausente si `rawgConfigured() === false` (AC-DR3, AC-DR4, AC-DR5).
+// No hay harness de DOM (waiver de la cabecera): se ejecuta la lógica real
+// `dlcEmptyMessage()` sobre el fuente con `new Function` y se comprueba el
+// cableado de `renderDlcList()`.
+
+/**
+ * Declaration text of a top-level `const NAME = ...;` from the view source.
+ * @param {string} name
+ * @returns {string}
+ */
+function constDecl(name) {
+  const start = viewSrc.indexOf(`const ${name} =`);
+  assert.notEqual(start, -1, `falta const ${name}`);
+  const end = viewSrc.indexOf(";", start);
+  assert.notEqual(end, -1, `const ${name} sin terminar`);
+  return viewSrc.slice(start, end + 1);
+}
+
+/**
+ * Runs the real `dlcEmptyMessage()` from gamesView.js against a given
+ * DLC state and RAWG configuration.
+ * @param {{imported: boolean}} state
+ * @param {boolean} configured
+ * @returns {string}
+ */
+function emptyMessageFor(state, configured) {
+  const source = [
+    constDecl("DLC_EMPTY_MESSAGE"),
+    constDecl("DLC_EMPTY_NEUTRAL_MESSAGE"),
+    constDecl("DLC_NO_API_KEY_MESSAGE"),
+    fnBody(viewSrc, "function dlcEmptyMessage()"),
+    "return dlcEmptyMessage();",
+  ].join("\n");
+  return new Function("dlcState", "rawgConfigured", source)(
+    state,
+    () => configured
+  );
+}
+
+test("UI-DR01 - empty DLC block shows the neutral, RAWG-without-expansions or missing-key notice", () => {
+  const NEUTRAL = "Este juego no tiene DLCs registrados.";
+  const RAWG_EMPTY =
+    "RAWG no tiene expansiones registradas para este t\u00edtulo.";
+  const NO_KEY = "Falta la clave RAWG_API_KEY";
+
+  // 1) total === 0 + RAWG configurado + sin respuesta RAWG (imported:false,
+  //    p. ej. sin candidato): mensaje neutro, no afirma que RAWG no registra
+  //    expansiones (AC-DR3).
+  assert.equal(
+    emptyMessageFor({ imported: false }, true),
+    NEUTRAL,
+    "sin respuesta de RAWG el estado vacío es neutro"
+  );
+
+  // 2) total === 0 + imported === true (respuesta válida con lista vacía):
+  //    RAWG no registra expansiones y recuerda el alta manual (AC-DR5).
+  const imported = emptyMessageFor({ imported: true }, true);
+  assert.equal(imported.slice(0, RAWG_EMPTY.length), RAWG_EMPTY, RAWG_EMPTY);
+  assert.match(imported, /alta manual/, "recuerda el alta manual de DLC");
+
+  // 3) total === 0 + rawgConfigured() === false: aviso de clave ausente que
+  //    nombra RAWG_API_KEY y remite al alta manual, no el error genérico
+  //    de red (AC-DR4).
+  const noKey = emptyMessageFor({ imported: false }, false);
+  assert.equal(noKey.slice(0, NO_KEY.length), NO_KEY, NO_KEY);
+  assert.match(noKey, /A\u00f1adir DLC manualmente/, "alta manual recordada");
+  assert.ok(
+    !noKey.includes("No se pudieron cargar los DLCs"),
+    "nunca el error genérico de red"
+  );
+
+  // `renderDlcList()` pinta ese mensaje solo cuando `total === 0`.
+  const render = fnBody(viewSrc, "function renderDlcList()");
+  assert.ok(
+    render.includes("total === 0 ? dlcEmptyMessage() : DLC_EMPTY_FILTER_MESSAGE"),
+    "con total 0 se usa dlcEmptyMessage(); con DLCs filtrados, el aviso de filtro"
+  );
+  assert.match(
+    render,
+    /setText\(\s*els\.detailDlcsEmpty,\s*total === 0 \? dlcEmptyMessage\(\) : DLC_EMPTY_FILTER_MESSAGE\s*\)/,
+    "el aviso va a #game-detail-dlcs-empty"
+  );
+  assert.match(
+    render,
+    /setVisible\(\s*els\.detailDlcsEmpty,\s*visible\.length === 0 && !dlcState\.loading && dlcState\.error === ''\s*\)/,
+    "el estado vacío se oculta si hay filas, carga o error"
+  );
+
+  // `imported` refleja la respuesta real del repositorio (AC-DR3/AC-DR5).
+  const load = fnBody(viewSrc, "async function loadDlcs(options = {})");
+  assert.ok(
+    load.includes("dlcState.imported = result?.imported === true;"),
+    "imported solo es true cuando RAWG respondió"
+  );
+
+  // Sin clave, el error NO_API_KEY también se muestra como aviso (AC-DR4).
+  assert.match(
+    load,
+    /errorCode\(error\) === 'NO_API_KEY'\s*\n?\s*\? DLC_NO_API_KEY_MESSAGE\s*\n?\s*: DLC_LOAD_ERROR_MESSAGE/,
+    "NO_API_KEY -> aviso de clave, resto -> error de red"
+  );
+});

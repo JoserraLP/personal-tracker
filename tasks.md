@@ -374,3 +374,21 @@ cambio de repositorio es el export nuevo `syncSteamPlaytime`.
 - SP-T06 completada: auditoría final APPROVED tras 2 rondas (fixes LOW:
   punto final y cap, más parche dentro de la transacción). Commit local
   sin `git push` a petición del usuario; issues #135-#140 cerradas.
+
+## Cambio «dlc-rawg-resolve» (DLCs por título) — delta en curso
+
+Fuente de verdad: `openspec/changes/dlc-rawg-resolve/specs-delta.md` (namespace
+`DR`; MOD de API-G01 ⇒ API-DR01, ALG-G08 ⇒ ALG-DR01, DB-G04 ⇒ DB-DR01 y
+UI-G07 ⇒ UI-DR01; campo aditivo `rawgUrl` en `RawgGameSummary`). Micro-tareas
+de 1—2 ficheros, un solo escritor por fichero, dependencias explícitas.
+Reflejo de `openspec/changes/dlc-rawg-resolve/tasks.md` (DR-T01..DR-T05 en `done`). Specs citadas por ID
+(`rg "API-DR01" openspec/changes/dlc-rawg-resolve/`).
+Convenciones: código en inglés, UI en `es-ES`, UTF-8 sin BOM.
+
+| Task | Owner | Files | Spec refs | Depends | Done when (BDD) | Status |
+|---|---|---|---|---|---|---|
+| DR-T01 | dev-backend | `js/games/gamesApiClient.js` | API-DR01, API-DR02, AC-DR4 (parcial) | — | Nuevo export `searchRawgGames(query, page = 1)` con el contrato de `searchGames` (misma URL `GET /games?search=&page=&page_size=20`, `key=RAWG_API_KEY`; sin clave ⇒ `NO_API_KEY` sin red; <2 caracteres ⇒ página vacía tras el check de clave); `searchGames` delega sin cambiar firma; cada summary expone `rawgUrl` derivado de `slug` (`https://rawg.io/games/{slug}`) o `null` | done |
+| DR-T02 | dev-backend | `js/games/gamesRepository.js` | ALG-DR01, DB-DR01, AC-DR1, AC-DR2, AC-DR3, AC-DR6 | DR-T01 | `importGameAdditions` resuelve por título (`searchRawgGames`, `normalizeGameTitle`) el `rawgId` ausente antes de `fetchRawgAdditions`; sin candidato cero escrituras con `imported:false` y sin `dlcsSyncedAt`; con candidato importa con lotes, contadores, `owned:false` y sin duplicados; persiste `rawgId`/`rawgUrl` con `updatedAt` y backfill ALG-G11 sin campos personales; `force:true` resuelve igual | done |
+| DR-T03 | dev-frontend | `js/games/gamesView.js` | UI-DR01, AC-DR4, AC-DR5 | DR-T02 | Bloque DLCs: aviso informativo es-ES si `RAWG_API_KEY` está vacía (cero peticiones) y aviso informativo es-ES si RAWG no registra expansiones, ambos recordando el alta manual; busy/`aria-busy` y textos existentes intactos | done |
+| DR-T04 | qa-engineer | `tests/games/` | AC-DR1, AC-DR2, AC-DR3, AC-DR4, AC-DR5, AC-DR6 | DR-T01, DR-T02, DR-T03 | Nuevo test `tests/games/` de juego Steam sin `rawgId` que resuelve por título y carga DLCs; `node --test tests/games/*.test.mjs` en verde sin regresiones; sin `git push` | done |
+| DR-T05 | devops | (issues GitHub + commit local) `openspec/changes/dlc-rawg-resolve/*.md`, `tasks.md` | todos los `*-DR*` | DR-T04 | Issues creadas/actualizadas y cerradas al completar; commit local **sin** `git push`; tablas raíz y delta sincronizadas | done |

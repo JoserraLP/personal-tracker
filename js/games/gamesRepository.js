@@ -1,7 +1,7 @@
 // =============================================================
 // Games repository (DB-G01..DB-G04, SEC-G03, ALG-G04, ALG-G06,
-// ALG-G08, ALG-G11, NFR-G06, REQ-G04, REQ-G07, REQ-G09, REQ-G17,
-// D-G15).
+// ALG-G08, ALG-G11, ALG-DR01, DB-DR01, NFR-G06, REQ-G04, REQ-G07,
+// REQ-G09, REQ-G17, D-G15).
 //
 // Module rules:
 //   - Every path is built from `auth.currentUser.uid`; no public
@@ -49,6 +49,7 @@ import {
   fetchRawgAdditions,
   fetchRawgGameDetail,
   isRawgConfigured,
+  searchRawgGames,
   steamHeaderUrl,
   steamStoreUrl,
   validateSteamId,
@@ -2286,11 +2287,48 @@ function collectOwnedDlcCount(entries) {
 }
 
 /**
+ * Resolves the RAWG id of a game by title (ALG-DR01, API-DR01). The
+ * best candidate is the first result whose normalized title equals the
+ * normalized query; otherwise a single unambiguous result is used.
+ * Returns `null` when the search yields no usable candidate.
+ *
+ * @param {string} title
+ * @returns {Promise<{ rawgId: number, rawgUrl: string|null }|null>}
+ */
+async function resolveRawgCandidateByTitle(title) {
+  const page = await searchRawgGames(title);
+  const results = Array.isArray(page?.results) ? page.results : [];
+
+  const titleKey = normalizeGameTitle(title);
+  const exact = results.find(
+    (item) =>
+      isPlainObject(item) &&
+      normalizeGameTitle(item.name ?? item.title ?? "") === titleKey
+  );
+  const candidate =
+    exact ??
+    (results.length === 1 && isPlainObject(results[0]) ? results[0] : null);
+  if (candidate === null) return null;
+
+  const rawgId = toPositiveInteger(candidate.id);
+  if (rawgId === null) return null;
+
+  return { rawgId, rawgUrl: cleanUrlOrNull(candidate.rawgUrl) };
+}
+
+/**
  * Imports RAWG additions. With `force:false` it only runs when the
- * subcollection is empty, `dlcsSyncedAt` is unset, `rawgId` exists and
- * RAWG is configured. `dlcsSyncedAt` is written only after a successful
- * response (even an empty one), so a failure leaves the marker unset
- * and allows a retry (ALG-G08, AC-G20).
+ * subcollection is empty, `dlcsSyncedAt` is unset, RAWG is configured
+ * and a usable `rawgId` exists or can be resolved. `dlcsSyncedAt` is
+ * written only after a successful response (even an empty one), so a
+ * failure leaves the marker unset and allows a retry (ALG-G08, AC-G20).
+ *
+ * A game with a missing or invalid `rawgId` resolves it by title first
+ * (ALG-DR01): the best RAWG match is imported as usual and the resolved
+ * `rawgId`/`rawgUrl` are persisted with the parent patch, next to the
+ * counters and the ALG-G11 backfill, never touching personal fields
+ * (DB-DR01). Without a candidate, or if the search fails, nothing is
+ * written at all and the next attempt retries the resolution.
  *
  * @param {string|Record<string, unknown>} gameOrId
  * @param {{ force: boolean }} options
@@ -2333,7 +2371,54 @@ async function importGameAdditions(gameOrId, options) {
   }
 
   const rawgId = toPositiveInteger(parentData.rawgId);
-  if (rawgId === null || !isRawgConfigured()) {
+  const rawgConfigured = isRawgConfigured();
+
+  // ALG-DR01: a game without a valid `rawgId` resolves it by title
+  // before touching the additions endpoint. The search needs RAWG
+  // configured and a non-empty stored title; otherwise the flow is the
+  // previous no-op.
+  let effectiveRawgId = rawgId;
+  let resolvedPatch = {};
+
+  if (rawgId === null) {
+    const title =
+      typeof parentData.title === "string" ? parentData.title.trim() : "";
+
+    if (!rawgConfigured || title === "") {
+      return {
+        dlcs: sortDlcs(
+          existing.map((entry) => normalizeDlc(entry.id, entry.data))
+        ),
+        imported: false,
+        added: 0,
+      };
+    }
+
+    // The search runs before any write: a failure propagates and
+    // neither the DLCs nor the parent doc are touched (ALG-DR01).
+    const candidate = await resolveRawgCandidateByTitle(title);
+
+    // No candidate means zero writes (no DLCs, no `rawgId` and no
+    // `dlcsSyncedAt`), so the next attempt retries the resolution.
+    if (candidate === null) {
+      return {
+        dlcs: sortDlcs(
+          existing.map((entry) => normalizeDlc(entry.id, entry.data))
+        ),
+        imported: false,
+        added: 0,
+      };
+    }
+
+    // The stored `rawgId` is only missing or invalid on this path, so
+    // the resolved values never overwrite an existing id (DB-DR01).
+    // `rawgUrl` is only written when the candidate provides one.
+    effectiveRawgId = candidate.rawgId;
+    resolvedPatch = { rawgId: candidate.rawgId };
+    if (candidate.rawgUrl !== null) {
+      resolvedPatch.rawgUrl = candidate.rawgUrl;
+    }
+  } else if (!rawgConfigured) {
     return {
       dlcs: sortDlcs(
         existing.map((entry) => normalizeDlc(entry.id, entry.data))
@@ -2345,7 +2430,7 @@ async function importGameAdditions(gameOrId, options) {
 
   // The network call happens before any write: a failure propagates
   // and neither the docs nor `dlcsSyncedAt` are touched (AC-G20).
-  const additions = await fetchRawgAdditions(rawgId);
+  const additions = await fetchRawgAdditions(effectiveRawgId);
   const results = Array.isArray(additions?.results)
     ? additions.results
     : [];
@@ -2389,6 +2474,7 @@ async function importGameAdditions(gameOrId, options) {
 
   const parentPatch = {
     ...buildBackfillPatch(parentData),
+    ...resolvedPatch,
     dlcCount,
     ownedDlcCount,
     dlcsSyncedAt: serverTimestamp(),
