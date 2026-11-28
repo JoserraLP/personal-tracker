@@ -16,6 +16,9 @@
 //     REQ-B05..B09): `<dialog id="book-detail">` with the metadata of
 //     the book, the immediate tracking writes, the personal fields
 //     («Guardar»), the metadata refresh and the deletion.
+//   - T-B10 (UI-B07, UI-B08, ALG-B08, DB-B02, REQ-B10): «Notas y
+//     Citas» block inside the detail: lazy notes load, counter, local
+//     filter, quick note form and note rows.
 //
 // Conventions: ESM module, English identifiers and comments, Spanish
 // (es-ES) user-facing strings, UTF-8 without BOM. Every listener
@@ -23,7 +26,6 @@
 //
 // Blocks owned by later tasks of the chain are marked with
 // `TODO(T-B0x)`:
-//   - T-B10: «Notas y Citas» block inside the detail.
 //   - T-B11: shelves (`Mis Estanterías`).
 //   - T-B12: manual add enhancements (ISBN lookup, extra validation).
 // =============================================================
@@ -56,15 +58,19 @@ import {
 } from "./booksState.js";
 
 import {
+  NOTE_CONTENT_ERROR_MESSAGE,
   addFromCatalog,
   addManual,
+  addNote,
   applyPage,
   deleteBook,
+  deleteNote,
   ensureDetailCached,
   getBook,
   incrementReread,
   listBooks,
   listCollections,
+  loadNotes,
   setBookStatus,
   setCollections,
   setFavorite,
@@ -72,6 +78,7 @@ import {
   setOwned,
   subscribeBook,
   subscribeBooks,
+  toggleNoteFavorite,
   updatePersonal,
 } from "./booksRepository.js";
 
@@ -210,6 +217,57 @@ const DETAIL_UNFAVORITE_LABEL = "Quitar favorito";
 
 /** Empty shelves notice of the detail (ALG-B09). */
 const DETAIL_NO_COLLECTIONS_MESSAGE = "Todavía no tienes estanterías.";
+
+/* ------------------------------------------------------------------ */
+/* Notes and quotes block (UI-B07, UI-B08, ALG-B08, DB-B02, T-B10)      */
+/* ------------------------------------------------------------------ */
+
+/** Filter «Todas» of `book-detail-notes-filter` (UI-B07, AC-B21). */
+const NOTES_FILTER_ALL = "all";
+
+/** Filter «Citas favoritas» of `book-detail-notes-filter` (UI-B07, AC-B21). */
+const NOTES_FILTER_FAVORITES = "favorites";
+
+/** Error notice when the notes cannot be loaded (UI-B07, AC-B39). */
+const NOTES_LOAD_ERROR_MESSAGE =
+  "No se pudieron cargar las notas. Inténtalo de nuevo.";
+
+/** Empty notice when the book has no notes at all (UI-B07). */
+const NOTES_EMPTY_MESSAGE = "Todavía no hay notas ni citas en este libro.";
+
+/** Empty notice when the filter hides every note (UI-B07, AC-B21). */
+const NOTES_FILTER_EMPTY_MESSAGE = "No hay citas favoritas todavía.";
+
+/** Label of the retry button of a failed notes load (UI-B07). */
+const NOTES_RETRY_LABEL = "Reintentar";
+
+/** Placeholder of the counter while the notes are loading (UI-B07). */
+const NOTES_LOADING_MESSAGE = "Cargando notas…";
+
+/** Error notice after a failed note write (UI-B07, AC-B21). */
+const NOTES_WRITE_ERROR_MESSAGE = "No se pudo guardar la nota.";
+
+/** Error notice after a failed favorite toggle of a note (AC-B21). */
+const NOTES_FAVORITE_ERROR_MESSAGE =
+  "No se pudo actualizar la cita favorita.";
+
+/** Error notice after a failed deletion of a note (AC-B21). */
+const NOTES_DELETE_ERROR_MESSAGE = "No se pudo eliminar la nota.";
+
+/** Page label of a note without page (UI-B08, AC-B22). */
+const NOTES_NO_PAGE_LABEL = "Sin página";
+
+/** Aria label of the favorite button of a note (UI-B08). */
+const NOTE_FAVORITE_LABEL = "Marcar la cita como favorita";
+
+/** Aria label of the favorite button of a favorite note (UI-B08). */
+const NOTE_UNFAVORITE_LABEL = "Quitar la cita de las favoritas";
+
+/** Kind of the pending error of the block: a failed load (UI-B07). */
+const NOTES_ERROR_LOAD = "load";
+
+/** Kind of the pending error of the block: a failed write (AC-B21). */
+const NOTES_ERROR_ACTION = "action";
 
 /** Label of the «Añadir» button of a catalog card (UI-B04). */
 const ADD_LABEL = "Añadir";
@@ -370,6 +428,51 @@ let detail = createDetailState();
 
 /** @type {(() => void)|null} Live subscription of the open book. */
 let detailUnsubscribe = null;
+
+/**
+ * @typedef {Object} NotesState
+ * @property {string} bookId Firestore id of the book whose notes are
+ *   shown ("" when the block holds no book).
+ * @property {Array<Record<string, unknown>>} list Notes of the book.
+ * @property {string} filter Active filter (`all` or `favorites`).
+ * @property {boolean} loading A load is in progress.
+ * @property {boolean} busy A write is in progress.
+ * @property {string} error Pending error message of the block.
+ * @property {string} errorKind Kind of the pending error (`load` or
+ *   `action`); only a failed load offers the retry.
+ */
+
+/**
+ * Creates the initial state of the notes block (UI-B07).
+ * @returns {NotesState}
+ */
+function createNotesState() {
+  return {
+    bookId: "",
+    list: [],
+    filter: NOTES_FILTER_ALL,
+    loading: false,
+    busy: false,
+    error: "",
+    errorKind: "",
+  };
+}
+
+/** @type {NotesState} State of the «Notas y Citas» block (UI-B07). */
+let notesState = createNotesState();
+
+/**
+ * @type {Map<string, Array<Record<string, unknown>>>} Notes of the books
+ *   already loaded in this session. Reopening the same detail reuses
+ *   the result instead of querying the subcollection again (AC-B39).
+ */
+const notesCache = new Map();
+
+/** @type {Array<() => void>} Listeners owned by the rendered rows. */
+let noteRowCleanups = [];
+
+/** @type {number} Guard token of the asynchronous notes loads. */
+let notesToken = 0;
 
 /* ------------------------------------------------------------------ */
 /* Generic helpers                                                    */
@@ -722,10 +825,30 @@ function cacheElements() {
   els.detailDelete = byId("book-detail-delete");
   els.detailClose = byId("book-detail-close");
 
+  // Notes and quotes block (UI-B07).
+  els.detailNotes = byId("book-detail-notes");
+  els.detailNotesCount = byId("book-detail-notes-count");
+  els.detailNotesFilter = byId("book-detail-notes-filter");
+  els.detailNotesList = byId("book-detail-notes-list");
+  els.detailNotesEmpty = byId("book-detail-notes-empty");
+  els.detailNotesFilterEmpty = byId("book-detail-notes-filter-empty");
+  els.detailNotesError = byId("book-detail-notes-error");
+  els.detailNoteForm = byId("book-detail-note-form");
+  els.detailNotePage = byId("book-detail-note-page");
+  els.detailNoteChapter = byId("book-detail-note-chapter");
+  els.detailNoteQuote = byId("book-detail-note-quote");
+  els.detailNoteComment = byId("book-detail-note-comment");
+  els.detailNoteSubmit = byId("book-detail-note-submit");
+  els.detailNoteError = byId("book-detail-note-error");
+
   // The message nodes of the dialog are created by the view: `index.html`
   // does not ship them and the stable ids are never invented here.
   els.detailError = null;
   els.detailNotice = null;
+
+  // The retry button of a failed notes load is created by the view
+  // (`index.html` does not ship it and its id is never invented here).
+  els.detailNotesRetry = null;
 
   // The success notice is created by the view: `index.html` only ships
   // the error nodes (`role="alert"`) and the Google Books notice
@@ -1874,6 +1997,7 @@ function updateDetailControls() {
     const boxes = els.detailCollections.querySelectorAll('input[type="checkbox"]');
     for (const box of boxes) box.disabled = !editable;
   }
+  updateNotesControls();
 }
 
 /**
@@ -2211,6 +2335,9 @@ async function handleDetailDelete() {
   // The card disappears from the library at once (the subscription
   // updates the list too).
   removeLibraryBook(docId);
+  // The notes of the book are deleted with it (NFR-B06): the cache of
+  // the session must not keep them (AC-B39).
+  notesCache.delete(docId);
   showStatusNotice(DETAIL_DELETE_SUCCESS_MESSAGE);
   closeBookDetail();
 }
@@ -2313,6 +2440,9 @@ async function openBookDetail(item, mode, trigger) {
   clearDetailNotice();
   clearDetailDirty();
 
+  // The notes block starts empty and is loaded lazily (ALG-B08, AC-B39).
+  resetNotesBlock();
+
   // The card already holds the metadata: the dialog paints at once.
   setText(els.detailTitle, DETAIL_LOADING_TITLE);
   renderDetailMetadata(source);
@@ -2339,6 +2469,10 @@ async function openBookDetail(item, mode, trigger) {
   }
 
   const token = ++detail.token;
+
+  // The notes are loaded lazily: the subcollection is only queried when
+  // the detail of a book opens (ALG-B08, AC-B39).
+  void loadNotesForBook(docId);
 
   // The live subscription keeps the dialog up to date (ALG-B12).
   subscribeDetail(docId);
@@ -2399,6 +2533,9 @@ function onDetailClosed() {
   clearDetailError();
   clearDetailNotice();
   clearDetailDirty();
+  // The notes of the closed book are released; the cache of the session
+  // survives so reopening the same book issues no query (AC-B39).
+  resetNotesBlock();
   if (wasDirty) showStatusNotice(DETAIL_DISCARD_MESSAGE);
   if (trigger && trigger.isConnected && typeof trigger.focus === "function") {
     trigger.focus();
@@ -2491,6 +2628,604 @@ function setupDetailDialog() {
       cover.setAttribute("data-missing", "true");
       cover.setAttribute("alt", "");
       setVisible(cover, false);
+    });
+  }
+
+  setupNotesBlock();
+}
+
+/* ------------------------------------------------------------------ */
+/* Notes and quotes (UI-B07, UI-B08, ALG-B08, DB-B02, T-B10)           */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Creates (once) the retry button of a failed notes load. It has no id:
+ * the stable ids of `index.html` are never invented here.
+ *
+ * A button left by a previous mount is removed first, so the block
+ * never shows two retry buttons.
+ *
+ * @returns {HTMLElement|null}
+ */
+function ensureNotesRetryButton() {
+  if (els.detailNotesRetry) return els.detailNotesRetry;
+
+  const anchor = els.detailNotesError;
+  if (!anchor || !anchor.parentNode) return null;
+
+  const section = els.detailNotes;
+  const stale = section
+    ? section.querySelector('[data-book-role="notes-retry"]')
+    : null;
+  if (stale) stale.remove();
+
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "btn btn--secondary";
+  button.setAttribute("data-book-role", "notes-retry");
+  button.textContent = NOTES_RETRY_LABEL;
+  button.hidden = true;
+
+  anchor.parentNode.insertBefore(button, anchor.nextSibling);
+  els.detailNotesRetry = button;
+  cleanups.push(() => button.remove());
+  return button;
+}
+
+/**
+ * Removes the listeners of the rendered rows and empties the list.
+ */
+function clearNoteRows() {
+  while (noteRowCleanups.length > 0) {
+    const cleanup = noteRowCleanups.pop();
+    try {
+      cleanup();
+    } catch (error) {
+      // A failing cleanup never blocks the rest.
+    }
+  }
+  clearNode(els.detailNotesList);
+}
+
+/**
+ * Registers a listener of a note row (removed when the list is
+ * repainted).
+ * @param {EventTarget|null} target
+ * @param {string} type
+ * @param {EventListener} handler
+ */
+function onNoteRow(target, type, handler) {
+  if (!target) return;
+  target.addEventListener(type, handler);
+  noteRowCleanups.push(() => target.removeEventListener(type, handler));
+}
+
+/**
+ * Notes that match the active filter (ALG-B08): the filter of the UI is
+ * local and never queries Firestore.
+ * @returns {Array<Record<string, unknown>>}
+ */
+function filteredNotes() {
+  const list = Array.isArray(notesState.list) ? notesState.list : [];
+  if (notesState.filter === NOTES_FILTER_FAVORITES) {
+    return list.filter((note) => isPlainObject(note) && note.isFavorite === true);
+  }
+  return list.slice();
+}
+
+/**
+ * Counter of the block: «5 notas» / «1 nota» (UI-B07).
+ * @param {number} count
+ * @returns {string}
+ */
+function notesCountText(count) {
+  const total = typeof count === "number" && Number.isFinite(count) ? count : 0;
+  return `${formatIntegerEs(total)} ${total === 1 ? "nota" : "notas"}`;
+}
+
+/**
+ * Page label of a note: «p. 42» or «Sin página» (UI-B08, AC-B22).
+ * @param {unknown} value
+ * @returns {string}
+ */
+function notePageLabel(value) {
+  const page =
+    typeof value === "number" && Number.isFinite(value) && value >= 1
+      ? Math.trunc(value)
+      : null;
+  if (page === null) return NOTES_NO_PAGE_LABEL;
+  return `p. ${formatIntegerEs(page)}`;
+}
+
+/**
+ * Firestore id of a note.
+ * @param {Record<string, unknown>} note
+ * @returns {string}
+ */
+function noteIdOf(note) {
+  const source = isPlainObject(note) ? note : {};
+  for (const key of ["id", "noteId"]) {
+    const value = source[key];
+    if (typeof value === "string" && value.trim() !== "") return value.trim();
+  }
+  return "";
+}
+
+/**
+ * Builds the row of a note or quote (UI-B08).
+ * @param {Record<string, unknown>} note
+ * @returns {HTMLElement|null}
+ */
+function createNoteRow(note) {
+  const root = cloneTemplate("book-note-row-template");
+  if (!root) return null;
+
+  const source = isPlainObject(note) ? note : {};
+  const noteId = noteIdOf(source);
+  if (noteId === "") return null;
+
+  const row = findRole(root, "note") || root;
+  // Every instance gets its own ids (`note-row-favorite-<noteId>`).
+  uniquifyIds(root, noteId.replace(/[^A-Za-z0-9_-]+/g, "-"));
+
+  const pageElement = findRole(root, "page");
+  const chapterElement = findRole(root, "chapter");
+  const quoteElement = findRole(root, "quote");
+  const commentElement = findRole(root, "comment");
+  const favoriteElement = findRole(root, "favorite");
+  const deleteElement = findRole(root, "delete");
+
+  const chapter = typeof source.chapter === "string" ? source.chapter.trim() : "";
+  const quote = typeof source.quote === "string" ? source.quote.trim() : "";
+  const comment = typeof source.comment === "string" ? source.comment.trim() : "";
+  const favorite = source.isFavorite === true;
+
+  if (pageElement) setText(pageElement, notePageLabel(source.pageNumber));
+  if (chapterElement) {
+    setText(chapterElement, chapter);
+    setVisible(chapterElement, chapter !== "");
+  }
+  if (quoteElement) {
+    setText(quoteElement, quote);
+    setVisible(quoteElement, quote !== "");
+  }
+  if (commentElement) {
+    setText(commentElement, comment);
+    setVisible(commentElement, comment !== "");
+  }
+
+  if (favoriteElement) {
+    favoriteElement.setAttribute("aria-pressed", favorite ? "true" : "false");
+    favoriteElement.setAttribute(
+      "aria-label",
+      favorite ? NOTE_UNFAVORITE_LABEL : NOTE_FAVORITE_LABEL
+    );
+    onNoteRow(favoriteElement, "click", () => {
+      void handleNoteFavoriteToggle(noteId, favoriteElement);
+    });
+  }
+
+  if (deleteElement) {
+    onNoteRow(deleteElement, "click", () => {
+      void handleNoteDelete(noteId, deleteElement);
+    });
+  }
+
+  return row;
+}
+
+/**
+ * Remembers a pending error of the block (UI-B07).
+ * @param {string} message
+ * @param {string} kind `NOTES_ERROR_LOAD` or `NOTES_ERROR_ACTION`.
+ */
+function setNotesError(message, kind) {
+  const text = typeof message === "string" ? message.trim() : "";
+  notesState.error = text;
+  notesState.errorKind = text === "" ? "" : kind;
+}
+
+/**
+ * Enables or disables the controls of the notes block (UI-B07).
+ */
+function updateNotesControls() {
+  const editable = detail.inLibrary && !notesState.busy;
+  const controls = [
+    els.detailNotesFilter,
+    els.detailNotePage,
+    els.detailNoteChapter,
+    els.detailNoteQuote,
+    els.detailNoteComment,
+    els.detailNoteSubmit,
+  ];
+  for (const control of controls) {
+    if (control) control.disabled = !editable;
+  }
+}
+
+/**
+ * Paints the counter, the list and the states of the block
+ * (UI-B07, UI-B08, AC-B21).
+ */
+function renderNotesList() {
+  const visible = filteredNotes();
+  const total = Array.isArray(notesState.list) ? notesState.list.length : 0;
+
+  clearNoteRows();
+  for (const note of visible) {
+    const row = createNoteRow(note);
+    if (row && els.detailNotesList) els.detailNotesList.appendChild(row);
+  }
+
+  setText(
+    els.detailNotesCount,
+    notesState.loading ? NOTES_LOADING_MESSAGE : notesCountText(total)
+  );
+
+  const hasError = notesState.error !== "";
+  setMessage(els.detailNotesError, notesState.error);
+  if (els.detailNotesRetry) {
+    setVisible(els.detailNotesRetry, hasError && notesState.errorKind === NOTES_ERROR_LOAD);
+  }
+
+  const empty = !hasError && !notesState.loading && visible.length === 0;
+  setText(els.detailNotesEmpty, NOTES_EMPTY_MESSAGE);
+  setText(els.detailNotesFilterEmpty, NOTES_FILTER_EMPTY_MESSAGE);
+  setVisible(
+    els.detailNotesEmpty,
+    empty && notesState.filter !== NOTES_FILTER_FAVORITES
+  );
+  setVisible(
+    els.detailNotesFilterEmpty,
+    empty && notesState.filter === NOTES_FILTER_FAVORITES
+  );
+
+  setVisible(els.detailNotes, detail.inLibrary);
+  updateNotesControls();
+}
+
+/**
+ * Replaces a note of the cache of the session (AC-B39).
+ * @param {string} noteId
+ * @param {Record<string, unknown>} patch
+ */
+function patchCachedNote(noteId, patch) {
+  if (noteId === "") return;
+  const cached = notesCache.get(notesState.bookId);
+  if (!Array.isArray(cached)) return;
+  const next = cached.map((note) =>
+    noteIdOf(note) === noteId ? { ...note, ...patch } : note
+  );
+  notesCache.set(notesState.bookId, next);
+  notesState.list = next;
+}
+
+/**
+ * Removes a note of the cache of the session (AC-B21).
+ * @param {string} noteId
+ */
+function removeCachedNote(noteId) {
+  if (noteId === "") return;
+  const cached = notesCache.get(notesState.bookId);
+  if (!Array.isArray(cached)) return;
+  const next = cached.filter((note) => noteIdOf(note) !== noteId);
+  notesCache.set(notesState.bookId, next);
+  notesState.list = next;
+}
+
+/**
+ * Adds a note to the cache of the session (AC-B20).
+ *
+ * The cache is only written when the notes of the book were already
+ * loaded: a note saved after a failed load never replaces the unknown
+ * state of the subcollection, so reopening the book queries it again
+ * (AC-B39).
+ *
+ * @param {Record<string, unknown>} note
+ */
+function addCachedNote(note) {
+  const bookId = notesState.bookId;
+  if (bookId === "") return;
+  const cached = notesCache.get(bookId);
+  const next = Array.isArray(cached) ? cached.slice() : [];
+  next.push(note);
+  if (Array.isArray(cached)) {
+    notesCache.set(bookId, next);
+  }
+  notesState.list = next;
+}
+
+/**
+ * Loads the notes of a book lazily (ALG-B08, AC-B39).
+ *
+ * The subcollection is only queried when the detail dialog opens: the
+ * rendering of the library never issues a notes query. The result of
+ * the session is reused when the same book is opened again.
+ *
+ * @param {string} bookId
+ * @param {{ force?: boolean }} [options] `force` ignores the cache.
+ * @returns {Promise<void>}
+ */
+async function loadNotesForBook(bookId, options = {}) {
+  if (bookId === "") return;
+  const force = options.force === true;
+
+  const cached = notesCache.get(bookId);
+  if (!force && Array.isArray(cached)) {
+    notesState.bookId = bookId;
+    notesState.list = cached;
+    notesState.loading = false;
+    setNotesError("", NOTES_ERROR_LOAD);
+    renderNotesList();
+    return;
+  }
+
+  const token = ++notesToken;
+  notesState.bookId = bookId;
+  notesState.loading = true;
+  setNotesError("", NOTES_ERROR_LOAD);
+  renderNotesList();
+
+  try {
+    const notes = await loadNotes(bookId);
+    if (token !== notesToken || detail.docId !== bookId) return;
+    const list = Array.isArray(notes) ? notes : [];
+    notesCache.set(bookId, list);
+    notesState.list = list;
+    notesState.loading = false;
+    setNotesError("", NOTES_ERROR_LOAD);
+  } catch (error) {
+    if (token !== notesToken || detail.docId !== bookId) return;
+    notesState.loading = false;
+    setNotesError(NOTES_LOAD_ERROR_MESSAGE, NOTES_ERROR_LOAD);
+  }
+  renderNotesList();
+}
+
+/**
+ * Empties the note form.
+ */
+function resetNoteForm() {
+  if (els.detailNoteForm && typeof els.detailNoteForm.reset === "function") {
+    els.detailNoteForm.reset();
+  }
+  setMessage(els.detailNoteError, "");
+}
+
+/**
+ * Resets the block «Notas y Citas» (UI-B07). The cache of the session
+ * survives: the notes are only queried again when they change.
+ */
+function resetNotesBlock() {
+  notesToken += 1;
+  notesState = createNotesState();
+  clearNoteRows();
+  setMessage(els.detailNotesError, "");
+  setMessage(els.detailNoteError, "");
+  setText(els.detailNotesCount, notesCountText(0));
+  setVisible(els.detailNotesEmpty, false);
+  setVisible(els.detailNotesFilterEmpty, false);
+  if (els.detailNotesRetry) setVisible(els.detailNotesRetry, false);
+  if (els.detailNotesFilter) els.detailNotesFilter.value = NOTES_FILTER_ALL;
+  resetNoteForm();
+  setVisible(els.detailNotes, detail.inLibrary);
+}
+
+/**
+ * Validates and saves a note (ALG-B08, AC-B20, AC-B22).
+ *
+ * The quote and the comment cannot be both empty and an empty page
+ * means «no page» (`null`), so a note without page is never blocked.
+ */
+async function handleNoteSubmit() {
+  const bookId = detail.docId;
+  if (bookId === "") return;
+
+  setMessage(els.detailNoteError, "");
+
+  const quote = controlValue(els.detailNoteQuote).trim();
+  const comment = controlValue(els.detailNoteComment).trim();
+
+  // The quote and the comment cannot be both empty (ALG-B08, AC-B20).
+  if (quote === "" && comment === "") {
+    setMessage(els.detailNoteError, NOTE_CONTENT_ERROR_MESSAGE);
+    return;
+  }
+
+  const totalPages =
+    detail.book &&
+    typeof detail.book.totalPages === "number" &&
+    Number.isFinite(detail.book.totalPages)
+      ? detail.book.totalPages
+      : null;
+
+  // The validation of the page is local (ALG-B04): an empty field means
+  // «no page» (`null`) and an invalid page is never saved.
+  const rawPage = controlValue(els.detailNotePage).trim();
+  let pageNumber = null;
+  if (rawPage !== "") {
+    try {
+      pageNumber = parsePageNumber(rawPage, totalPages);
+    } catch (error) {
+      setMessage(
+        els.detailNoteError,
+        repositoryMessage(error, PAGE_NUMBER_ERROR_MESSAGE)
+      );
+      return;
+    }
+    if (pageNumber === null || pageNumber < 1) {
+      setMessage(els.detailNoteError, PAGE_NUMBER_ERROR_MESSAGE);
+      return;
+    }
+  }
+
+  const chapter = controlValue(els.detailNoteChapter).trim();
+
+  // The state object is captured: a close or a switch of book replaces
+  // it, and the busy flag of the new state must not be touched.
+  const state = notesState;
+
+  state.busy = true;
+  updateNotesControls();
+
+  try {
+    const noteId = await addNote(bookId, {
+      pageNumber,
+      chapter,
+      quote,
+      comment,
+      totalPages,
+    });
+
+    // The dialog can be closed or point to another book while the note
+    // is saved: the note never reaches the list or the cache of a
+    // different book (ALG-B08, AC-B39).
+    if (detail.docId !== bookId || notesState.bookId !== bookId) {
+      // The write reached the server: the cache of the session is
+      // dropped so reopening the book queries it again (AC-B39).
+      notesCache.delete(bookId);
+      return;
+    }
+
+    addCachedNote({
+      id: noteId,
+      noteId,
+      pageNumber,
+      chapter,
+      quote,
+      comment,
+      isFavorite: false,
+      createdAt: null,
+    });
+    resetNoteForm();
+    setNotesError("", NOTES_ERROR_ACTION);
+    renderNotesList();
+  } catch (error) {
+    if (detail.docId !== bookId || notesState.bookId !== bookId) return;
+    setMessage(
+      els.detailNoteError,
+      repositoryMessage(error, NOTES_WRITE_ERROR_MESSAGE)
+    );
+  } finally {
+    // Only the state that started the write releases the busy flag.
+    if (notesState === state) {
+      state.busy = false;
+      updateNotesControls();
+    }
+  }
+}
+
+/**
+ * Toggles the favorite flag of a note with an immediate write, outside
+ * the «Guardar» block of the detail (ALG-B08, ALG-B12, AC-B21).
+ * @param {string} noteId
+ * @param {HTMLElement|null} button
+ */
+async function handleNoteFavoriteToggle(noteId, button) {
+  const bookId = detail.docId;
+  if (bookId === "" || noteId === "" || !button) return;
+
+  const next = button.getAttribute("aria-pressed") !== "true";
+  button.disabled = true;
+
+  try {
+    const result = await toggleNoteFavorite(bookId, noteId, next);
+    // The dialog can be closed or point to another book while the write
+    // is in flight: nothing is painted in the wrong book (AC-B21).
+    if (detail.docId !== bookId || notesState.bookId !== bookId) {
+      // The write reached the server: the cache of the session is
+      // dropped so reopening the book queries it again (AC-B39).
+      notesCache.delete(bookId);
+      return;
+    }
+    const applied =
+      isPlainObject(result) && typeof result.isFavorite === "boolean"
+        ? result.isFavorite
+        : next;
+    patchCachedNote(noteId, { isFavorite: applied });
+    setNotesError("", NOTES_ERROR_ACTION);
+  } catch (error) {
+    if (detail.docId !== bookId || notesState.bookId !== bookId) return;
+    setNotesError(
+      repositoryMessage(error, NOTES_FAVORITE_ERROR_MESSAGE),
+      NOTES_ERROR_ACTION
+    );
+  } finally {
+    button.disabled = false;
+  }
+  renderNotesList();
+}
+
+/**
+ * Deletes a note with an immediate write and removes the row at once
+ * (ALG-B08, ALG-B12, AC-B21).
+ * @param {string} noteId
+ * @param {HTMLElement|null} button
+ */
+async function handleNoteDelete(noteId, button) {
+  const bookId = detail.docId;
+  if (bookId === "" || noteId === "") return;
+
+  if (button) button.disabled = true;
+
+  try {
+    await deleteNote(bookId, noteId);
+    // The dialog can be closed or point to another book while the write
+    // is in flight: nothing is painted in the wrong book (AC-B21).
+    if (detail.docId !== bookId || notesState.bookId !== bookId) {
+      // The write reached the server: the cache of the session is
+      // dropped so reopening the book queries it again (AC-B39).
+      notesCache.delete(bookId);
+      return;
+    }
+    removeCachedNote(noteId);
+    setNotesError("", NOTES_ERROR_ACTION);
+  } catch (error) {
+    if (detail.docId !== bookId || notesState.bookId !== bookId) return;
+    setNotesError(
+      repositoryMessage(error, NOTES_DELETE_ERROR_MESSAGE),
+      NOTES_ERROR_ACTION
+    );
+  } finally {
+    if (button) button.disabled = false;
+  }
+  renderNotesList();
+}
+
+/**
+ * Changes the filter of the block: «Todas» / «Citas favoritas»
+ * (UI-B07, AC-B21). The filter is local and never queries Firestore.
+ */
+function handleNotesFilterChange() {
+  const value = controlValue(els.detailNotesFilter);
+  notesState.filter =
+    value === NOTES_FILTER_FAVORITES ? NOTES_FILTER_FAVORITES : NOTES_FILTER_ALL;
+  renderNotesList();
+}
+
+/**
+ * Wires the block «Notas y Citas» (UI-B07). Every listener is removed by
+ * `unmountBooks`.
+ */
+function setupNotesBlock() {
+  ensureNotesRetryButton();
+
+  if (els.detailNoteForm) {
+    // The Spanish notices replace the native validation of the browser.
+    els.detailNoteForm.noValidate = true;
+    on(els.detailNoteForm, "submit", (event) => {
+      event.preventDefault();
+      void handleNoteSubmit();
+    });
+  }
+
+  if (els.detailNotesFilter) {
+    on(els.detailNotesFilter, "change", handleNotesFilterChange);
+  }
+
+  if (els.detailNotesRetry) {
+    on(els.detailNotesRetry, "click", () => {
+      void loadNotesForBook(detail.docId, { force: true });
     });
   }
 }
@@ -3240,6 +3975,10 @@ export function mountBooks() {
   searchToken = 0;
   cardCounter = 0;
   els.status = null;
+  els.detailNotesRetry = null;
+  notesState = createNotesState();
+  notesToken = 0;
+  noteRowCleanups = [];
   libraryFilters = { ...DEFAULT_LIBRARY_FILTERS };
   debouncedLibrarySearch = null;
 
@@ -3278,6 +4017,9 @@ export function unmountBooks() {
   }
   clearCards(els.catalogGrid);
   clearCards(els.libraryGrid);
+  clearNoteRows();
+  notesState = createNotesState();
+  notesToken = 0;
   library = [];
   addedItems = [];
   libraryLoaded = false;
@@ -3290,6 +4032,7 @@ export function unmountBooks() {
   activeTab = "catalog";
   searchToken = 0;
   els.status = null;
+  els.detailNotesRetry = null;
   libraryFilters = { ...DEFAULT_LIBRARY_FILTERS };
   debouncedLibrarySearch = null;
 }
