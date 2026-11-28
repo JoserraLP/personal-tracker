@@ -1,0 +1,574 @@
+// =============================================================
+// T-G18 — `js/games/gamesRepository.js` (REQ-G16, NFR-G06).
+//
+// Suite against the real repository with an in-memory Firestore
+// double and a mocked games API client (`repository-helpers.mjs`).
+// Covered acceptance criteria:
+//   AC-G07  RAWG upsert without duplicates.
+//   AC-G10  Steam sync: max merges, no duplicates.
+//   AC-G11  Title-based dedup and personal-field preservation.
+//   AC-G19  Multi-collection assignment and batch cleanup.
+//   AC-G20  DLC import in one batch with exact counters + retry.
+//   AC-G21  Owned toggle recalculates parent counters.
+//   AC-G23  Manual DLC notes stored in `userReview`.
+//   AC-G34  Cascade delete of the game and its DLCs.
+//   SESSION_EXPIRED without an authenticated session.
+// =============================================================
+
+import assert from "node:assert/strict";
+import test, { beforeEach } from "node:test";
+
+import {
+  UID,
+  batches,
+  loadRepository,
+  resetStore,
+  setUser,
+  seedGame,
+  getStoredGame,
+  countGameDocs,
+  seedDlc,
+  getStoredDlc,
+  countDlcDocs,
+  countCollectionDocs,
+  baseGameDoc,
+  baseDlcDoc,
+  fakeTimestamp,
+  isServerTimestamp,
+  setOwnedSteamResponse,
+  setRawgAdditionsResponse,
+  getRawgAdditionsCalls,
+} from "./repository-helpers.mjs";
+
+const repo = await loadRepository();
+
+const STEAM_ID = "76561198000000000";
+
+beforeEach(() => {
+  resetStore();
+  setUser(UID);
+});
+
+// -------------------------------------------------------------
+// AC-G07 — RAWG upsert without duplicates
+// -------------------------------------------------------------
+
+test("AC-G07 · addFromRawg creates the doc with defaults and re-adding does not duplicate it", async () => {
+  const input = {
+    id: 5286,
+    title: "The Witcher 3: Wild Hunt",
+    releaseDate: "2015-05-19",
+    genres: ["RPG"],
+    platformNames: ["PC"],
+    rating: 4.5,
+    overview: "Un brujo en busca de Ciri.",
+  };
+
+  const id = await repo.addFromRawg(input);
+  assert.equal(id, "5286", "the document id is String(rawgId)");
+  assert.equal(countGameDocs(), 1);
+
+  const created = getStoredGame("5286");
+  assert.equal(created.source, "rawg");
+  assert.equal(created.rawgId, 5286);
+  assert.equal(created.title, "The Witcher 3: Wild Hunt");
+  assert.equal(created.status, "backlog");
+  assert.equal(created.owned, false);
+  assert.equal(created.isFavorite, false);
+  assert.equal(created.playtimeMinutes, 0);
+  assert.equal(created.completionCount, 0);
+  assert.equal(created.dlcCount, 0);
+  assert.equal(created.ownedDlcCount, 0);
+  assert.deepEqual(created.collectionIds, []);
+  assert.ok(isServerTimestamp(created.addedAt), "addedAt is serverTimestamp()");
+  assert.ok(
+    isServerTimestamp(created.updatedAt),
+    "updatedAt is serverTimestamp()"
+  );
+
+  // Simulate a personalised document, then upsert the same RAWG game.
+  seedGame("5286", {
+    ...created,
+    status: "playing",
+    userRating: 8.5,
+    userReview: "Obra maestra.",
+  });
+
+  const again = await repo.addFromRawg({
+    ...input,
+    title: "The Witcher 3: Wild Hunt — Complete Edition",
+    rating: 4.7,
+  });
+
+  assert.equal(again, "5286", "returns the existing id");
+  assert.equal(countGameDocs(), 1, "no second document");
+
+  const updated = getStoredGame("5286");
+  assert.equal(
+    updated.status,
+    "playing",
+    "metadata refresh never overwrites the personal status"
+  );
+  assert.equal(updated.userRating, 8.5, "personal rating preserved");
+  assert.equal(updated.userReview, "Obra maestra.");
+  assert.equal(
+    updated.title,
+    "The Witcher 3: Wild Hunt — Complete Edition",
+    "metadata is refreshed"
+  );
+  assert.equal(updated.rawgRating, 4.7);
+});
+
+// -------------------------------------------------------------
+// AC-G10 — Steam sync with max merges and 0 duplicates
+// -------------------------------------------------------------
+
+test("AC-G10 · syncSteamLibrary merges playtime/lastPlayed with max and imports only the new game", async () => {
+  seedGame(
+    "steam-730",
+    baseGameDoc({
+      source: "steam",
+      steamAppId: 730,
+      title: "Counter-Strike 2",
+      titleNormalized: "counter-strike 2",
+      owned: true,
+      platform: "Steam",
+      store: "Steam",
+      playtimeMinutes: 100,
+      lastPlayedAt: fakeTimestamp(1_600_000_000_000),
+    })
+  );
+  seedGame(
+    "manual-celeste",
+    baseGameDoc({
+      title: "Celeste",
+      titleNormalized: "celeste",
+      status: "completed",
+      userRating: 9,
+      playtimeMinutes: 50,
+      lastPlayedAt: fakeTimestamp(1_500_000_000_000),
+    })
+  );
+
+  const snapshot = await repo.listGames();
+  setOwnedSteamResponse({
+    games: [
+      {
+        steamAppId: 730,
+        name: "Counter-Strike 2",
+        playtimeMinutes: 600,
+        lastPlayedAt: 1_700_000_000, // epoch seconds
+      },
+      {
+        steamAppId: 504230,
+        name: "Celeste",
+        playtimeMinutes: 120,
+        lastPlayedAt: 1_650_000_000,
+      },
+      {
+        steamAppId: 367520,
+        name: "Hollow Knight",
+        playtimeMinutes: 30,
+        lastPlayedAt: 1_600_000_000,
+      },
+    ],
+  });
+
+  const result = await repo.syncSteamLibrary(STEAM_ID, snapshot);
+
+  assert.deepEqual(result, {
+    created: 1,
+    updated: 2,
+    duplicates: 0,
+    failed: 0,
+  });
+  assert.equal(countGameDocs(), 3, "no duplicate documents were created");
+
+  const cs = getStoredGame("steam-730");
+  assert.equal(cs.owned, true);
+  assert.equal(cs.playtimeMinutes, 600, "playtime uses max(current, incoming)");
+  assert.equal(
+    cs.lastPlayedAt.toMillis(),
+    1_700_000_000_000,
+    "lastPlayedAt uses max(current, incoming)"
+  );
+
+  const celeste = getStoredGame("manual-celeste");
+  assert.equal(celeste.steamAppId, 504230);
+  assert.equal(celeste.owned, true);
+  assert.equal(celeste.playtimeMinutes, 120);
+  assert.equal(celeste.status, "completed", "personal status preserved");
+  assert.equal(celeste.userRating, 9, "personal rating preserved");
+  assert.equal(celeste.source, "manual", "source stays intact");
+  assert.throws(
+    () => getStoredGame("steam-504230"),
+    "no steam-504230 duplicate is created"
+  );
+
+  const hollow = getStoredGame("steam-367520");
+  assert.equal(hollow.source, "steam");
+  assert.equal(hollow.steamAppId, 367520);
+  assert.equal(hollow.status, "backlog");
+  assert.equal(hollow.owned, true);
+  assert.equal(hollow.platform, "Steam");
+  assert.equal(hollow.store, "Steam");
+});
+
+// -------------------------------------------------------------
+// AC-G11 — title dedup and immutable identity/personal fields
+// -------------------------------------------------------------
+
+test("AC-G11 · a Steam game matching by title updates the manual doc and keeps its id/source", async () => {
+  seedGame(
+    "manual-celeste",
+    baseGameDoc({
+      title: "Celeste",
+      titleNormalized: "celeste",
+      status: "playing",
+      userRating: 8,
+    })
+  );
+
+  const snapshot = await repo.listGames();
+  setOwnedSteamResponse({
+    games: [
+      {
+        steamAppId: 504230,
+        name: "Celeste",
+        playtimeMinutes: 90,
+        lastPlayedAt: 1_650_000_000,
+      },
+    ],
+  });
+
+  const result = await repo.syncSteamLibrary(STEAM_ID, snapshot);
+
+  assert.deepEqual(result, {
+    created: 0,
+    updated: 1,
+    duplicates: 0,
+    failed: 0,
+  });
+  assert.equal(countGameDocs(), 1, "the manual doc is reused");
+  assert.throws(
+    () => getStoredGame("steam-504230"),
+    "no steam-<appId> doc is created"
+  );
+
+  const doc = getStoredGame("manual-celeste");
+  assert.equal(doc.steamAppId, 504230, "identity is consolidated in steamAppId");
+  assert.equal(doc.owned, true);
+  assert.equal(doc.source, "manual", "source remains untouched");
+  assert.equal(doc.status, "playing", "personal status preserved");
+  assert.equal(doc.userRating, 8, "personal rating preserved");
+});
+
+test("AC-G11 · re-adding by rawgId preserves the id, source and personal fields", async () => {
+  await repo.addFromRawg({ id: 5286, title: "The Witcher 3" });
+  const original = getStoredGame("5286");
+  seedGame("5286", {
+    ...original,
+    status: "completed",
+    userRating: 9,
+  });
+
+  const id = await repo.addFromRawg({
+    id: 5286,
+    title: "The Witcher 3: Wild Hunt",
+    overview: "Detalle actualizado.",
+  });
+
+  assert.equal(id, "5286", "the document id is immutable");
+  assert.equal(countGameDocs(), 1);
+  const doc = getStoredGame("5286");
+  assert.equal(doc.source, "rawg", "source stays intact");
+  assert.equal(doc.status, "completed", "status is not overwritten");
+  assert.equal(doc.userRating, 9, "userRating is not overwritten");
+  assert.equal(doc.title, "The Witcher 3: Wild Hunt");
+  assert.equal(doc.overview, "Detalle actualizado.");
+});
+
+// -------------------------------------------------------------
+// AC-G19 — multi-collection assignment and batch cleanup
+// -------------------------------------------------------------
+
+test("AC-G19 · a game can belong to several collections and deleting one cleans collectionIds", async () => {
+  const soulsId = await repo.createCollection({ name: "Saga Souls" });
+  const coopId = await repo.createCollection({ name: "Cooperativo local" });
+
+  seedGame("g1", baseGameDoc({ title: "Dark Souls" }));
+  seedGame("g2", baseGameDoc({ title: "It Takes Two" }));
+  seedGame("g3", baseGameDoc({ title: "Hollow Knight" }));
+
+  await repo.setCollections("g1", [soulsId, coopId]);
+  await repo.setCollections("g2", [soulsId]);
+
+  const ids = (list) => list.map((game) => game.id).sort();
+
+  assert.deepEqual(
+    ids(await repo.listGames({ collectionId: soulsId })),
+    ["g1", "g2"],
+    "the collection filter lists exactly its games"
+  );
+  assert.deepEqual(
+    ids(await repo.listGames({ collectionId: coopId })),
+    ["g1"],
+    "the game in both collections appears in each filter"
+  );
+  assert.deepEqual(
+    getStoredGame("g1").collectionIds,
+    [soulsId, coopId],
+    "multi-assignment is persisted"
+  );
+
+  const affected = await repo.deleteCollection(soulsId);
+  assert.equal(affected, 2);
+
+  assert.equal(countCollectionDocs(), 1, "the collection disappears");
+  assert.deepEqual(
+    getStoredGame("g1").collectionIds,
+    [coopId],
+    "only the deleted id is removed"
+  );
+  assert.deepEqual(
+    getStoredGame("g2").collectionIds,
+    [],
+    "the other assignment is cleaned up"
+  );
+  assert.deepEqual(
+    getStoredGame("g3").collectionIds,
+    [],
+    "unrelated games are untouched"
+  );
+});
+
+// -------------------------------------------------------------
+// AC-G20 — DLC import in one batch with exact counters
+// -------------------------------------------------------------
+
+function additionsFixture() {
+  return {
+    results: [
+      { id: 1001, title: "Hearts of Stone", releaseDate: "2015-10-13" },
+      { id: 1002, title: "Blood and Wine", releaseDate: "2016-05-31" },
+      { id: 1003, title: "Expansión 3" },
+      { id: 1004, title: "Expansión 4" },
+    ],
+  };
+}
+
+test("AC-G20 · importing 4 DLCs uses exactly one batch and sets dlcCount/ownedDlcCount/dlcsSyncedAt", async () => {
+  seedGame(
+    "5286",
+    baseGameDoc({
+      source: "rawg",
+      rawgId: 5286,
+      title: "The Witcher 3",
+      titleNormalized: "the witcher 3",
+      dlcCount: 0,
+      ownedDlcCount: 0,
+      dlcsSyncedAt: null,
+    })
+  );
+  setRawgAdditionsResponse(additionsFixture());
+
+  const first = await repo.ensureDlcsLoaded("5286");
+
+  assert.equal(first.imported, true);
+  assert.equal(first.added, 4);
+  assert.equal(first.dlcs.length, 4);
+  assert.equal(countDlcDocs("5286"), 4);
+
+  for (const dlc of first.dlcs) {
+    assert.equal(dlc.owned, false);
+    assert.equal(dlc.status, "pending");
+  }
+
+  const parent = getStoredGame("5286");
+  assert.equal(parent.dlcCount, 4);
+  assert.equal(parent.ownedDlcCount, 0);
+  assert.ok(
+    isServerTimestamp(parent.dlcsSyncedAt),
+    "dlcsSyncedAt is written after a successful import"
+  );
+
+  assert.equal(batches.length, 1, "all four DLCs plus the parent in one batch");
+  assert.equal(batches[0].sets.length, 4);
+  assert.equal(batches[0].updates.length, 1);
+
+  const callsAfterFirst = getRawgAdditionsCalls().length;
+  const second = await repo.ensureDlcsLoaded("5286");
+
+  assert.equal(second.imported, false);
+  assert.equal(second.added, 0);
+  assert.equal(
+    getRawgAdditionsCalls().length,
+    callsAfterFirst,
+    "reopening the dialog performs 0 new /additions requests"
+  );
+  assert.equal(countDlcDocs("5286"), 4, "no duplicates on reopen");
+});
+
+test("AC-G20 · a failed import writes nothing and importAdditions retries without duplicates", async () => {
+  seedGame(
+    "5286",
+    baseGameDoc({
+      source: "rawg",
+      rawgId: 5286,
+      title: "The Witcher 3",
+      titleNormalized: "the witcher 3",
+      dlcCount: 0,
+      ownedDlcCount: 0,
+      dlcsSyncedAt: null,
+    })
+  );
+
+  let attempt = 0;
+  setRawgAdditionsResponse(() => {
+    attempt += 1;
+    if (attempt === 1) throw new Error("NETWORK");
+    return additionsFixture();
+  });
+
+  await assert.rejects(repo.ensureDlcsLoaded("5286"), /NETWORK/);
+
+  assert.equal(countDlcDocs("5286"), 0, "failure creates no DLC docs");
+  let parent = getStoredGame("5286");
+  assert.equal(parent.dlcCount, 0, "dlcCount is not updated on failure");
+  assert.equal(parent.ownedDlcCount, 0);
+  assert.equal(
+    parent.dlcsSyncedAt,
+    null,
+    "dlcsSyncedAt is not written on failure"
+  );
+
+  const retry = await repo.importAdditions("5286");
+
+  assert.equal(retry.imported, true);
+  assert.equal(retry.added, 4);
+  assert.equal(getRawgAdditionsCalls().length, 2, "exactly one retry request");
+  assert.equal(countDlcDocs("5286"), 4, "retry creates the 4 docs once");
+
+  parent = getStoredGame("5286");
+  assert.equal(parent.dlcCount, 4);
+  assert.equal(parent.ownedDlcCount, 0);
+  assert.ok(isServerTimestamp(parent.dlcsSyncedAt));
+});
+
+// -------------------------------------------------------------
+// AC-G21 / NFR-G06 — owned toggle recalculates parent counters
+// -------------------------------------------------------------
+
+test("AC-G21 · setDlcOwned recalculates ownedDlcCount in the same batch", async () => {
+  seedGame(
+    "g1",
+    baseGameDoc({
+      title: "Horizon Zero Dawn",
+      dlcCount: 4,
+      ownedDlcCount: 0,
+    })
+  );
+  seedDlc("g1", "d1", baseDlcDoc({ title: "The Frozen Wilds" }));
+  seedDlc("g1", "d2", baseDlcDoc({ title: "DLC 2" }));
+  seedDlc("g1", "d3", baseDlcDoc({ title: "DLC 3" }));
+  seedDlc("g1", "d4", baseDlcDoc({ title: "DLC 4" }));
+
+  const on = await repo.setDlcOwned("g1", "d1", true);
+
+  assert.equal(on.dlcCount, 4);
+  assert.equal(on.ownedDlcCount, 1);
+  assert.equal(getStoredDlc("g1", "d1").owned, true);
+  assert.equal(getStoredGame("g1").ownedDlcCount, 1);
+  assert.equal(batches.length, 1, "DLC + parent counters in one batch");
+  assert.equal(batches[0].updates.length, 2);
+
+  const off = await repo.setDlcOwned("g1", "d1", false);
+
+  assert.equal(off.ownedDlcCount, 0);
+  assert.equal(getStoredDlc("g1", "d1").owned, false);
+  assert.equal(getStoredGame("g1").ownedDlcCount, 0);
+  assert.equal(
+    batches.length,
+    2,
+    "each toggle commits its own single batch"
+  );
+});
+
+// -------------------------------------------------------------
+// AC-G23 — manual DLC with notes into userReview
+// -------------------------------------------------------------
+
+test("AC-G23 · addDlcManual stores notes in userReview with the documented defaults", async () => {
+  seedGame("g1", baseGameDoc({ title: "Horizon Zero Dawn" }));
+
+  const dlcId = await repo.addDlcManual("g1", {
+    title: "Edición de coleccionista",
+    releaseDate: "2025-03-01",
+    notes: "Regalo de cumpleaños",
+  });
+
+  const doc = getStoredDlc("g1", dlcId);
+  assert.equal(doc.title, "Edición de coleccionista");
+  assert.equal(doc.releaseDate, "2025-03-01");
+  assert.equal(doc.userReview, "Regalo de cumpleaños");
+  assert.equal(doc.owned, false);
+  assert.equal(doc.status, "pending");
+  assert.equal(doc.rawgId, null);
+
+  const parent = getStoredGame("g1");
+  assert.equal(parent.dlcCount, 1, "parent counter updated in the same batch");
+  assert.equal(parent.ownedDlcCount, 0);
+  assert.equal(batches.length, 1);
+  assert.equal(batches[0].sets.length, 1);
+  assert.equal(batches[0].updates.length, 1);
+});
+
+// -------------------------------------------------------------
+// AC-G34 — cascade delete of the game and its DLCs
+// -------------------------------------------------------------
+
+test("AC-G34 · deleteGame cascades the game and its 4 DLC docs", async () => {
+  seedGame("g1", baseGameDoc({ title: "Horizon Zero Dawn" }));
+  for (let index = 1; index <= 4; index += 1) {
+    seedDlc("g1", `d${index}`, baseDlcDoc({ title: `DLC ${index}` }));
+  }
+
+  await repo.deleteGame("g1");
+
+  assert.equal(countGameDocs(), 0, "the game document is deleted");
+  assert.equal(countDlcDocs("g1"), 0, "all 4 DLC documents are deleted");
+  assert.deepEqual(await repo.listGames(), [], "the library no longer lists it");
+
+  assert.equal(batches.length, 1, "≤400 operations per batch");
+  assert.equal(batches[0].deletes.length, 5, "4 DLCs + parent in one batch");
+});
+
+// -------------------------------------------------------------
+// SESSION_EXPIRED without an authenticated session
+// -------------------------------------------------------------
+
+test("SESSION_EXPIRED · every entry point rejects without auth.currentUser", async () => {
+  setUser(null);
+
+  const isSessionExpired = (error) =>
+    error.name === "GamesRepositoryError" &&
+    error.code === "SESSION_EXPIRED";
+
+  await assert.rejects(repo.listGames(), isSessionExpired);
+  await assert.rejects(repo.getGame("g1"), isSessionExpired);
+  await assert.rejects(
+    repo.addManual({ title: "Juego local" }),
+    isSessionExpired
+  );
+  await assert.rejects(
+    repo.addFromRawg({ id: 1, title: "The Witcher 3" }),
+    isSessionExpired
+  );
+  await assert.rejects(
+    repo.syncSteamLibrary(STEAM_ID, []),
+    isSessionExpired
+  );
+  await assert.rejects(repo.deleteGame("g1"), isSessionExpired);
+
+  assert.equal(countGameDocs(), 0, "no writes without a session");
+});

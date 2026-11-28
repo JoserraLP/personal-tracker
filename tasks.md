@@ -98,7 +98,7 @@ T-G15 se lista antes que las suites y la auditoría porque la validan
 | T-G04 | dev-frontend | `css/games.css` | UI-G12, NFR-G02 | T-G03 | Estilos de sección, pestañas, stats, tarjetas, grids, filas `dlc-row` con interruptor, estados vacío/error y diálogo; contraste AA ≥4,5:1 texto normal / ≥3:1 texto grande; sin romper el shell; AC-G35 | done |
 | T-G05 | tech-lead | `js/games/gamesState.js` | ALG-G01, ALG-G02, ALG-G03, ALG-G09, ALG-G10, ALG-G11, UI-G11, D-G08, D-G14, D-G15, REQ-G17 | — | Funciones puras `computeGamesStats`, `filterGames`, `sortGames`, `setStatus`, `incrementCompletion`, `decrementCompletion`, `parsePlaytimeHours`, `parseUserRating`, `findDuplicateGame`, `normalizeGameDoc` y mapas `STATUS_LABELS`, `DLC_STATUS_LABELS`, `OWNED_LABELS`, `GENRE_LABELS_ES`, `PLATFORM_OPTIONS`, `SORT_OPTIONS`; nulls al final, collación `es-ES`; AC-G09, AC-G11, AC-G15, AC-G16, AC-G17, AC-G24, AC-G26, AC-G27, AC-G28, AC-G37 | done |
 | T-G06 | dev-backend | `js/games/gamesRepository.js` | DB-G01..G04, SEC-G03, ALG-G04, ALG-G06, ALG-G08, ALG-G11, NFR-G06, REQ-G04, REQ-G07, REQ-G09, REQ-G17, D-G15 | T-G01, T-G05 | CRUD de `users/{uid}/games`, `dlcs` y `game_collections` vía `auth.currentUser`; `addFromRawg` upsert (AC-G07); `addManual` sin red (AC-G08); `syncSteamLibrary` con `findDuplicateGame` y lotes ≤400 (AC-G10, AC-G11); contadores DLC recalculados en el mismo batch y `dlcsSyncedAt` solo si termina bien (AC-G20, AC-G21); `ensureDetailCached` 30 días (AC-G31); backfill docs heredados (AC-G37); cascada de borrado (AC-G19, AC-G34); `SESSION_EXPIRED`; UTF-8 sin BOM | done |
-| T-G07 | dev-frontend | `js/games/gamesView.js` | UI-G01, UI-G02, UI-G03, UI-G04, ALG-G01, ALG-G05, REQ-G12, REQ-G14 | T-G03, T-G05 | `mountGames()`: 3 pestañas con `aria-selected`, stats en español (AC-G28), catálogo con búsqueda instantánea (debounce 300 ms, ≥2 chars) y avisos ALG-G05 (AC-G01, AC-G06), tarjetas (AC-G05), estados error/vacío (AC-G03) | todo |
+| T-G07 | dev-frontend | `js/games/gamesView.js` | UI-G01, UI-G02, UI-G03, UI-G04, ALG-G01, ALG-G05, REQ-G12, REQ-G14 | T-G03, T-G05 | `mountGames()`: 3 pestañas con `aria-selected`, stats en español (AC-G28), catálogo con búsqueda instantánea (debounce 300 ms, ≥2 chars) y avisos ALG-G05 (AC-G01, AC-G06), tarjetas (AC-G05), estados error/vacío (AC-G03) | done |
 | T-G08 | dev-frontend | `js/games/gamesView.js` | UI-G05, ALG-G02, ALG-G04, REQ-G13, D-G06, D-G07 | T-G07 | Mi biblioteca: filtros combinables, 7 órdenes, contador, Steam sync con validación SteamID64 (AC-G12) y resumen (AC-G10, AC-G36), aviso sin red (AC-G13), favorito (AC-G14), filtros visibles (AC-G26, AC-G27) | todo |
 | T-G09 | dev-frontend | `js/games/gamesView.js` | UI-G06, ALG-G03, ALG-G06, ALG-G09, D-G13, REQ-G03, REQ-G05, REQ-G06, REQ-G07, REQ-G08 | T-G08 | Ficha `<dialog>`: metadatos (AC-G04), notas separadas, enlaces tienda/RAWG ocultos si null, guardado inmediato, horas con coma (AC-G16), partidas ±1 (AC-G15), fechas, nota 0–10 medios puntos (AC-G17), reseña spoiler (AC-G18), colecciones (AC-G19), caché 30 días (AC-G31), alta manual (AC-G08), aviso sin guardar (AC-G33) | todo |
 | T-G10 | dev-frontend | `js/games/gamesView.js` | UI-G07, UI-G08, ALG-G08, REQ-G09, REQ-G10, D-G04, D-G11 | T-G09 | Bloque DLCs: carga perezosa con `dlcsSyncedAt` y reintento si falla (AC-G20), contador «N de M» (AC-G21), filtros (AC-G22), fila completa, alta manual con notas → `userReview` (AC-G23), estados es | todo |
@@ -107,9 +107,9 @@ T-G15 se lista antes que las suites y la auditoría porque la validan
 | T-G13 | devops | `firestore.rules` | SEC-G01, SEC-G02, SEC-G03, REQ-F2 (MOD) | — | `match /games/{document=**}` y `/game_collections` owner-only sin `isValid*`; resto intacto; dry-run sin errores; AC-G29, AC-G30 | done |
 | T-G14 | devops | `firestore.indexes.json` | DB-G05, REQ-G15, REQ-F2 (MOD) | T-G13 | 6 índices compuestos de DB-G05 (`collectionGroup:"games"`), sin redundantes; dry-run sin errores | done (dry-run pendiente de proyecto activo; JSON validado) |
 | T-G15 | tech-lead | `js/games/gamesState.js` (benchmark, sin cambios de API) | NFR-G01, ALG-G01, ALG-G02 | T-G05, T-G09 | Benchmark 500 docs: p95 ≤100 ms y render ≤1 s anotados en el PR; sin regresiones AC-G26, AC-G27, AC-G28 | todo |
-| T-G16 | dev-backend | `tests/games/gamesApiClient.test.mjs`, `tests/games/helpers.mjs` | REQ-G16, NFR-G07, AC-G01, AC-G02, AC-G05, AC-G06, AC-G12, AC-G13 | T-G01, T-G02 | Suite con `mock.module` y fetch falso: `NO_API_KEY` sin red, URLs con `key`/`dates`, mapeo de errores, additions 404 ⇒ `[]`, helpers Steam, `validateSteamId`; `node --experimental-test-module-mocks --test tests/games/` en verde | todo |
-| T-G17 | tech-lead | `tests/games/gamesState.test.mjs` | REQ-G16, NFR-G07, AC-G09, AC-G11, AC-G15, AC-G16, AC-G17, AC-G24, AC-G26, AC-G27, AC-G28, AC-G37 | T-G05 | Suite sin red: etiquetas, `findDuplicateGame`, transiciones (idempotencia AC-G15), parsers, filtros, 7 órdenes con nulls al final, stats exactas AC-G28, `normalizeGameDoc` (AC-G37); en verde | todo |
-| T-G18 | dev-backend | `tests/games/gamesRepository.test.mjs`, `tests/games/repository-helpers.mjs` | REQ-G16, NFR-G06, AC-G07, AC-G10, AC-G11, AC-G19, AC-G20, AC-G21, AC-G23, AC-G34 | T-G06 | Doble Firestore en memoria + `mock.module`: upsert, sync Steam, dedup, colecciones, import DLC en un lote, toggle, alta manual DLC, cascada, `SESSION_EXPIRED`; en verde | todo |
+| T-G16 | dev-backend | `tests/games/gamesApiClient.test.mjs`, `tests/games/helpers.mjs` | REQ-G16, NFR-G07, AC-G01, AC-G02, AC-G05, AC-G06, AC-G12, AC-G13 | T-G01, T-G02 | Suite con `mock.module` y fetch falso: `NO_API_KEY` sin red, URLs con `key`/`dates`, mapeo de errores, additions 404 ⇒ `[]`, helpers Steam, `validateSteamId`; 14/14 en verde con `--experimental-test-module-mocks`; 2 rondas de fixes (guard `installFetchCounter` sin red, cero escrituras tras NETWORK en AC-G13) | done |
+| T-G17 | tech-lead | `tests/games/gamesState.test.mjs` | REQ-G16, NFR-G07, AC-G09, AC-G11, AC-G15, AC-G16, AC-G17, AC-G24, AC-G26, AC-G27, AC-G28, AC-G37 | T-G05 | Suite sin red: etiquetas, `findDuplicateGame`, transiciones (idempotencia AC-G15), parsers con mensajes literales, filtros, 7 órdenes con nulls al final, stats exactas AC-G28, `normalizeGameDoc` (AC-G37) + límites «0»/«10»; 18/18 en verde | done |
+| T-G18 | dev-backend | `tests/games/gamesRepository.test.mjs`, `tests/games/repository-helpers.mjs` | REQ-G16, NFR-G06, AC-G07, AC-G10, AC-G11, AC-G19, AC-G20, AC-G21, AC-G23, AC-G34 | T-G06 | Doble Firestore en memoria + `mock.module`: upsert, sync Steam, dedup, colecciones, import DLC en un lote, toggle, alta manual DLC, cascada, `SESSION_EXPIRED` en todos los puntos de entrada + cero lotes si NETWORK (AC-G13); 13/13 en verde; 2 rondas de fixes | done |
 | T-G19 | code-reviewer | (solo lectura) `openspec/changes/games/*.md` + `git diff` | todos `*-G*` | T-G12, T-G14, T-G15, T-G16, T-G17, T-G18 | Auditoría sin hallazgos abiertos; cobertura AC-G01..AC-G37; cero inconsistencias de IDs; UTF-8 sin BOM | todo |
 
 ## Estado
@@ -217,6 +217,32 @@ T-G15 se lista antes que las suites y la auditoría porque la validan
   activo en Firebase CLI (no hay `.firebaserc`); pendiente de proyecto activo.
   code-reviewer APPROVED sin hallazgos. Cerrada; sin dependientes liberados
   (T-G19 sigue bloqueada por T-G12, T-G15, T-G16, T-G17, T-G18).
+- T-G07 (#122) completada: `js/games/gamesView.js` con `mountGames()`/
+  `unmountGames()`: 3 pestañas con `aria-selected` y navegación por flechas,
+  barra de stats en español (AC-G28, horas «1.234,5 h», medias con coma),
+  catálogo con 3 listas (populares/mejor valoradas/recientes) + búsqueda
+  instantánea (debounce 300 ms, ≥2 chars, token-guarded) con avisos ALG-G05
+  verbatim (AC-G01, AC-G06), tarjetas vía `#game-card-template` con
+  «Añadir»/«En biblioteca» (AC-G05), favorito en biblioteca (AC-G14),
+  biblioteca con filtros/orden/contador (AC-G26, AC-G27), colecciones listadas
+  (crear/renombrar/eliminar y «Ver juegos» deshabilitados, TODO T-G11),
+  sincronización Steam con validación SteamID64 y resumen en es (AC-G10,
+  AC-G12). Estados vacío/error en español (AC-G03). 2 rondas de fixes
+  (1 MAJOR + 8 MINOR: cadenas ALG-G05 verbatim, notice status vs alert, guard
+  de grid/colecciones, horas «123 h», stubs T-G09/T-G11). `node --check` OK;
+  UTF-8 sin BOM. Cerrada; liberada #123 (T-G08).
+- T-G07 (#122) ya estaba completada y auditada en `tasks.md`, pero el commit y
+  el cierre en GitHub no se habían sincronizado: `js/games/gamesView.js` era
+  untracked. Cerrada la issue y liberada #123 (T-G08) con etiqueta `ready`.
+- T-G16 (#131), T-G17 (#132) y T-G18 (#133) completadas: suites de tests de
+  `js/games/` en `tests/games/` (helpers + repository-helpers con doble
+  Firestore en memoria y `mock.module`, patrón de `tests/series/`). Resultado:
+  14/14 (apiClient), 18/18 (state) y 13/13 (repository), todas en verde. Dos
+  rondas de fixes de code-reviewer (SESSION_EXPIRED en todos los puntos de
+  entrada del repositorio, cero lotes/escrituras tras NETWORK AC-G13, mensajes
+  literales AC-G16/AC-G17 con límites 0/10, guard de red
+  `installFetchCounter`, aserción de cero llamadas AC-G20). Cerradas;
+  T-G19 (#134) sigue `blocked` por T-G12 (#127) y T-G15 (#130).
 - T-G13 (#128) completada: `match /games/{document=**}` (cubre juegos y DLCs
   anidados con una sola regla) y `match /game_collections/{id}` owner-only sin
   `isValid*`; matches y funciones previos intactos. Dry-run
