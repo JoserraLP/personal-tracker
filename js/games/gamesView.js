@@ -27,6 +27,14 @@ import {
   sortGames,
   normalizeGameDoc,
   statusLabel,
+  parsePlaytimeHours,
+  parseUserRating,
+  setStatus as planStatusChange,
+  incrementCompletion as planIncrementCompletion,
+  decrementCompletion as planDecrementCompletion,
+  PLAYTIME_ERROR_MESSAGE,
+  USER_RATING_ERROR_MESSAGE,
+  STATUS_LABELS,
   SORT_OPTIONS,
   DEFAULT_SORT_KEY,
   LIBRARY_STATUS_OPTIONS,
@@ -39,9 +47,22 @@ import {
   subscribeGames,
   subscribeCollections,
   addFromRawg,
+  addManual,
   setFavorite,
+  setOwned,
+  setPlatform,
+  setStore,
+  setPlaytime,
+  setStatus as setGameStatus,
+  incrementCompletion as incrementGameCompletion,
+  decrementCompletion as decrementGameCompletion,
+  updatePersonal,
+  setCollections,
+  ensureDetailCached,
+  deleteGame,
   syncSteamLibrary,
   listCollections,
+  STORE_VALUES,
 } from './gamesRepository.js';
 
 /* ------------------------------------------------------------------ */
@@ -105,6 +126,60 @@ const STEAM_ID_STORAGE_KEY = 'personal-tracker.steamId';
 const STEAM_ID_PATTERN = /^\d{17}$/;
 
 /* ------------------------------------------------------------------ */
+/* Detail dialog constants (UI-G06)                                   */
+/* ------------------------------------------------------------------ */
+
+/** Título provisional de la ficha mientras llegan los datos. */
+const DETAIL_LOADING_TITLE = 'Cargando…';
+/** Mensaje mostrado cuando el juego no tiene metadatos de RAWG. */
+const DETAIL_CATALOG_HINT =
+  'Este juego no está en tu biblioteca. Añádelo para seguir tu progreso.';
+/** Aviso de error genérico de la ficha. */
+const DETAIL_ERROR_MESSAGE = 'No se pudo completar la operación.';
+/** Aviso de error al cargar o recargar los metadatos. */
+const DETAIL_LOAD_ERROR_MESSAGE =
+  'No se pudieron actualizar los datos del juego. Se muestran los datos guardados.';
+/** Aviso de error al borrar. */
+const DETAIL_DELETE_ERROR_MESSAGE =
+  'No se pudo eliminar el juego de tu biblioteca.';
+/** Confirmación del borrado (AC-G34). */
+const DETAIL_DELETE_CONFIRM_MESSAGE = '¿Eliminar este juego de tu biblioteca?';
+/** Confirmación de guardado. */
+const DETAIL_SAVED_MESSAGE = 'Cambios guardados.';
+/** Aviso de que no hay nada que guardar. */
+const DETAIL_NOTHING_TO_SAVE_MESSAGE = 'No hay cambios que guardar.';
+/** Aviso de cambio de estado. */
+const DETAIL_STATUS_UPDATED_MESSAGE = 'Estado actualizado.';
+/** Aviso de cambio de colecciones. */
+const DETAIL_COLLECTIONS_UPDATED_MESSAGE = 'Colecciones actualizadas.';
+/** Aviso de recarga de metadatos. */
+const DETAIL_REFRESHED_MESSAGE = 'Datos actualizados.';
+/** Texto de «última vez». */
+const DETAIL_LAST_PLAYED_PREFIX = 'Última vez: ';
+/** Sufijo de la duración media («12 h de media», UI-G06). */
+const DETAIL_AVG_PLAYTIME_SUFFIX = ' h de media';
+/** Valor vacío en pantalla («—»). */
+const DETAIL_EMPTY_VALUE = '—';
+/** Etiqueta de la tienda en el selector (valores de `STORE_VALUES`). */
+const DETAIL_STOREFRONT_EMPTY_LABEL = 'Sin tienda';
+/** Botón que muestra el formulario de alta manual (lo crea la vista). */
+const MANUAL_TOGGLE_ID = 'games-manual-toggle';
+/** Etiqueta del botón de alta manual. */
+const MANUAL_TOGGLE_LABEL = 'Añadir juego manualmente';
+/** Aviso de título vacío en el alta manual. */
+const MANUAL_TITLE_ERROR_MESSAGE = 'El título es obligatorio.';
+/** Aviso de año inválido en el alta manual. */
+const MANUAL_YEAR_ERROR_MESSAGE = 'El año de estreno no es válido.';
+/** Aviso de alta manual correcta. */
+const MANUAL_SUCCESS_MESSAGE = 'Juego añadido a tu biblioteca.';
+/** Aviso de alta manual fallida. */
+const MANUAL_ERROR_MESSAGE = 'No se pudo añadir el juego a tu biblioteca.';
+/** Año mínimo del alta manual. */
+const MANUAL_MIN_YEAR = 1970;
+/** Año máximo del alta manual. */
+const MANUAL_MAX_YEAR = 2100;
+
+/* ------------------------------------------------------------------ */
 /* Module state                                                       */
 /* ------------------------------------------------------------------ */
 
@@ -133,6 +208,49 @@ const catalogSummaries = new WeakMap();
 
 let debouncedCatalogSearch = null;
 let debouncedLibrarySearch = null;
+
+/* ------------------------------------------------------------------ */
+/* Detail dialog state (UI-G06, D-G13)                                */
+/* ------------------------------------------------------------------ */
+
+/**
+ * @typedef {Object} DetailPersonal
+ * @property {string} userRating Last saved rating, as written.
+ * @property {string} userReview Last saved review.
+ * @property {string} tags Last saved tags, comma separated.
+ * @property {boolean} hasSpoilers Last saved spoiler flag.
+ */
+
+/**
+ * @typedef {Object} DetailState
+ * @property {string} docId Firestore id of the library document (empty when
+ *   the game is not in the library).
+ * @property {object|null} game Last rendered document.
+ * @property {boolean} inLibrary `true` when the document can be written.
+ * @property {boolean} busy A write is in progress.
+ * @property {boolean} spoilerRevealed The spoilered review is visible.
+ * @property {HTMLElement|null} trigger Element that opened the dialog.
+ * @property {DetailPersonal} saved Last persisted personal values.
+ */
+
+/**
+ * Creates the initial state of the detail dialog.
+ * @returns {DetailState}
+ */
+function createDetailState() {
+  return {
+    docId: '',
+    game: null,
+    inLibrary: false,
+    busy: false,
+    spoilerRevealed: false,
+    trigger: null,
+    saved: { userRating: '', userReview: '', tags: '', hasSpoilers: false },
+  };
+}
+
+/** @type {DetailState} */
+let detail = createDetailState();
 
 /* ------------------------------------------------------------------ */
 /* Generic helpers                                                    */
@@ -583,6 +701,58 @@ function cacheElements() {
   els.collectionSubmit = byId('games-collection-submit');
   els.collectionsEmpty = byId('games-collections-empty');
   els.collectionsList = byId('games-collections-list');
+
+  els.manualForm = byId('games-manual-form');
+  els.manualTitle = byId('games-manual-title');
+  els.manualYear = byId('games-manual-year');
+  els.manualPlatform = byId('games-manual-platform');
+  els.manualStatus = byId('games-manual-status');
+  els.manualError = byId('games-manual-error');
+  els.manualSubmit = byId('games-manual-submit');
+
+  els.detail = byId('game-detail');
+  els.detailTitle = byId('game-detail-title');
+  els.detailCover = byId('game-detail-cover');
+  els.detailBackground = byId('game-detail-background');
+  els.detailRelease = byId('game-detail-release');
+  els.detailPlatforms = byId('game-detail-platforms');
+  els.detailDevelopers = byId('game-detail-developers');
+  els.detailPublishers = byId('game-detail-publishers');
+  els.detailGenres = byId('game-detail-genres');
+  els.detailRawgTags = byId('game-detail-rawg-tags');
+  els.detailOverview = byId('game-detail-overview');
+  els.detailPlaytimeAvg = byId('game-detail-playtime-avg');
+  els.detailMetacritic = byId('game-detail-metacritic');
+  els.detailRawgRating = byId('game-detail-rawg-rating');
+  els.detailStoreLink = byId('game-detail-store-link');
+  els.detailRawgLink = byId('game-detail-rawg-link');
+
+  els.detailStatus = byId('game-detail-status');
+  els.detailFavorite = byId('game-detail-favorite');
+  els.detailOwned = byId('game-detail-owned');
+  els.detailPlatform = byId('game-detail-platform');
+  els.detailStorefront = byId('game-detail-storefront');
+  els.detailPlaytimeInput = byId('game-detail-playtime-input');
+  els.detailCompletionCount = byId('game-detail-completion-count');
+  els.detailCompletionInc = byId('game-detail-completion-inc');
+  els.detailCompletionDec = byId('game-detail-completion-dec');
+  els.detailStarted = byId('game-detail-started');
+  els.detailCompleted = byId('game-detail-completed');
+  els.detailLastPlayed = byId('game-detail-last-played');
+  els.detailUserRating = byId('game-detail-user-rating');
+  els.detailReview = byId('game-detail-review');
+  els.detailSpoilers = byId('game-detail-spoilers');
+  els.detailSpoilerWarning = byId('game-detail-spoiler-warning');
+  els.detailSpoilerReveal = byId('game-detail-spoiler-reveal');
+  els.detailTags = byId('game-detail-tags');
+  els.detailCollections = byId('game-detail-collections');
+  els.detailSave = byId('game-detail-save');
+  els.detailRefresh = byId('game-detail-refresh');
+  els.detailDelete = byId('game-detail-delete');
+  els.detailClose = byId('game-detail-close');
+  els.detailDirtyWarning = byId('game-detail-dirty-warning');
+  els.detailError = byId('game-detail-error');
+  els.detailNotice = byId('game-detail-notice');
 }
 
 /* ------------------------------------------------------------------ */
@@ -827,7 +997,8 @@ function createGameCard(doc, mode) {
     openElement.id = `game-card-open-${uid}`;
     openElement.setAttribute('aria-label', `Ver detalles de ${title}`);
     on(openElement, 'click', () => {
-      // TODO(T-G09): open the game detail dialog with this game.
+      // UI-G06: abre la ficha del juego en el `<dialog>` de la sección.
+      void openGameDetail(doc, mode, openElement);
     });
   }
 
@@ -1538,6 +1709,1406 @@ function createCollectionItem(collection) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Detail dialog (UI-G06, ALG-G03, ALG-G06, ALG-G09, D-G13)           */
+/* ------------------------------------------------------------------ */
+
+/** Aviso de cambio de favorito. */
+const DETAIL_FAVORITE_UPDATED_MESSAGE = 'Favorito actualizado.';
+/** Aviso genérico de campo de seguimiento actualizado. */
+const DETAIL_UPDATED_MESSAGE = 'Juego actualizado.';
+/** Aviso de spoiler. */
+const DETAIL_SPOILER_MESSAGE = 'Contiene spoilers';
+
+/** es-ES formatters used by the detail dialog. */
+const esDateFormatter = new Intl.DateTimeFormat('es-ES', {
+  day: 'numeric',
+  month: 'long',
+  year: 'numeric',
+});
+
+const esDateTimeFormatter = new Intl.DateTimeFormat('es-ES', {
+  day: 'numeric',
+  month: 'long',
+  year: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+});
+
+const esIntegerFormatter = new Intl.NumberFormat('es-ES');
+
+/**
+ * Reads a list of non empty strings from a document field.
+ * @param {unknown} value
+ * @returns {string[]}
+ */
+function stringList(value) {
+  if (!Array.isArray(value)) return [];
+  const result = [];
+  for (const item of value) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (trimmed !== '') result.push(trimmed);
+  }
+  return result;
+}
+
+/**
+ * Converts a timestamp (`Timestamp` de Firestore, `Date`, epoch en
+ * milisegundos o texto ISO) into a `Date`.
+ * @param {unknown} value
+ * @returns {Date|null}
+ */
+function toDate(value) {
+  if (value === null || value === undefined) return null;
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : value;
+  }
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return null;
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? null : date;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (trimmed === '') return null;
+    const date = new Date(trimmed);
+    return Number.isNaN(date.getTime()) ? null : date;
+  }
+  if (typeof value === 'object') {
+    const source = /** @type {Record<string, unknown>} */ (value);
+    if (typeof source.toDate === 'function') {
+      const date = source.toDate();
+      return date instanceof Date && !Number.isNaN(date.getTime()) ? date : null;
+    }
+    if (typeof source.toMillis === 'function') {
+      const millis = Number(source.toMillis());
+      return Number.isFinite(millis) ? new Date(millis) : null;
+    }
+    if (typeof source.seconds === 'number') {
+      return new Date(source.seconds * 1000);
+    }
+  }
+  return null;
+}
+
+/**
+ * Formats a date in es-ES («12 de mayo de 2024»).
+ * @param {unknown} value
+ * @returns {string}
+ */
+function formatEsDate(value) {
+  const date = toDate(value);
+  return date === null ? '' : esDateFormatter.format(date);
+}
+
+/**
+ * Formats a date and time in es-ES («12 de mayo de 2024, 20:15»).
+ * @param {unknown} value
+ * @returns {string}
+ */
+function formatEsDateTime(value) {
+  const date = toDate(value);
+  return date === null ? '' : esDateTimeFormatter.format(date);
+}
+
+/**
+ * Formats a date as the value of an `<input type="date">` («2024-05-12»).
+ * @param {unknown} value
+ * @returns {string}
+ */
+function formatDateInputValue(value) {
+  const date = toDate(value);
+  if (date === null) return '';
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${date.getFullYear()}-${month}-${day}`;
+}
+
+/**
+ * Formats a number with the es-ES decimal comma («4,5»).
+ * @param {unknown} value
+ * @returns {string}
+ */
+function formatDecimalEs(value) {
+  const numeric = toNumber(value);
+  if (numeric === null) return '';
+  return String(Math.round(numeric * 100) / 100).replace('.', ',');
+}
+
+/**
+ * Formats an integer with the es-ES thousands separator («12.345»).
+ * @param {unknown} value
+ * @returns {string}
+ */
+function formatIntegerEs(value) {
+  const numeric = toNumber(value);
+  if (numeric === null) return '';
+  return esIntegerFormatter.format(Math.round(numeric));
+}
+
+/**
+ * Tells whether a `<select>` already offers an option.
+ * @param {HTMLSelectElement|null} select
+ * @param {string} value
+ * @returns {boolean}
+ */
+function hasOptionValue(select, value) {
+  if (!select || value === '') return false;
+  for (const option of Array.from(select.options)) {
+    if (option.value === value) return true;
+  }
+  return false;
+}
+
+/**
+ * Splits the tags field into a list of tags (comma separated).
+ * @param {unknown} value
+ * @returns {string[]}
+ */
+function parseTagsInput(value) {
+  const parts = String(value ?? '')
+    .split(',')
+    .map((tag) => tag.trim());
+  return stringList(parts);
+}
+
+/**
+ * Parsed personal rating, `null` when it is empty and `NaN` when it is not
+ * valid (ALG-G09).
+ * @param {unknown} raw
+ * @returns {number|null}
+ */
+function ratingValue(raw) {
+  const text = String(raw ?? '').trim();
+  if (text === '') return null;
+  try {
+    const value = parseUserRating(text);
+    return value === null ? null : value;
+  } catch (error) {
+    return Number.NaN;
+  }
+}
+
+/**
+ * Sets the target of an external link and hides it when there is no URL
+ * (AC-G04).
+ * @param {HTMLElement|null} link
+ * @param {string} url
+ */
+function applyDetailLink(link, url) {
+  if (!link) return;
+  const clean = typeof url === 'string' ? url.trim() : '';
+  if (clean === '') {
+    link.removeAttribute('href');
+    link.hidden = true;
+    return;
+  }
+  link.setAttribute('href', clean);
+  link.hidden = false;
+}
+
+/**
+ * Renders the catalog block of the dialog: metadatos de RAWG, nota de
+ * Metacritic, nota de RAWG y enlaces (AC-G04).
+ *
+ * @param {object} game
+ */
+function renderDetailMeta(game) {
+  const data = /** @type {Record<string, unknown>} */ (game ?? {});
+  const title =
+    typeof data.title === 'string' && data.title !== '' ? data.title : 'Sin título';
+  setText(els.detailTitle, title);
+
+  // Portada y fondo.
+  const cover = typeof data.coverUrl === 'string' ? data.coverUrl : '';
+  if (els.detailCover) {
+    if (cover !== '') {
+      els.detailCover.setAttribute('src', cover);
+      els.detailCover.setAttribute('alt', `Portada de ${title}`);
+      els.detailCover.hidden = false;
+    } else {
+      els.detailCover.removeAttribute('src');
+      els.detailCover.hidden = true;
+    }
+  }
+  const background =
+    typeof data.backgroundUrl === 'string' && data.backgroundUrl !== ''
+      ? data.backgroundUrl
+      : cover;
+  if (els.detailBackground) {
+    if (background !== '') {
+      els.detailBackground.setAttribute('src', background);
+      els.detailBackground.hidden = false;
+    } else {
+      els.detailBackground.removeAttribute('src');
+      els.detailBackground.hidden = true;
+    }
+  }
+
+  // Fecha de lanzamiento (es-ES) con el año como reserva.
+  const release = formatEsDate(data.releaseDate);
+  const releaseYear = toNumber(data.releaseYear);
+  setText(
+    els.detailRelease,
+    release !== '' ? release : releaseYear === null ? '' : String(releaseYear)
+  );
+
+  // Listas de metadatos.
+  const platforms = stringList(data.platforms ?? data.platformNames);
+  const developers = stringList(data.developers);
+  const publishers = stringList(data.publishers);
+  const genres = stringList(data.genres ?? data.genreNames);
+  const rawgTags = stringList(data.rawgTags);
+  setText(els.detailPlatforms, platforms.join(', ') || DETAIL_EMPTY_VALUE);
+  setText(els.detailDevelopers, developers.join(', ') || DETAIL_EMPTY_VALUE);
+  setText(els.detailPublishers, publishers.join(', ') || DETAIL_EMPTY_VALUE);
+  setText(els.detailGenres, genres.join(', ') || DETAIL_EMPTY_VALUE);
+  setText(els.detailRawgTags, rawgTags.join(', ') || DETAIL_EMPTY_VALUE);
+
+  // Sinopsis.
+  const overview = typeof data.overview === 'string' ? data.overview : '';
+  setText(els.detailOverview, overview);
+  setVisible(els.detailOverview, overview !== '');
+
+  // Duración media («12 h de media»).
+  const average = toNumber(data.avgPlaytimeHours);
+  setText(
+    els.detailPlaytimeAvg,
+    average === null
+      ? `${DETAIL_EMPTY_VALUE}${DETAIL_AVG_PLAYTIME_SUFFIX}`
+      : `${formatDecimalEs(average)}${DETAIL_AVG_PLAYTIME_SUFFIX}`
+  );
+
+  // «Metacritic 87» y «RAWG 4,5 (12.345 valoraciones)»: las notas
+  // externas nunca se mezclan con la nota personal (AC-G04).
+  const metacritic = toNumber(data.metacritic);
+  setText(
+    els.detailMetacritic,
+    metacritic === null ? DETAIL_EMPTY_VALUE : `Metacritic ${Math.round(metacritic)}`
+  );
+
+  const rawgRating = toNumber(data.rawgRating ?? data.rating);
+  const rawgCount = toNumber(data.rawgRatingCount ?? data.ratingCount);
+  if (rawgRating === null) {
+    setText(els.detailRawgRating, DETAIL_EMPTY_VALUE);
+  } else if (rawgCount === null) {
+    setText(els.detailRawgRating, `RAWG ${formatDecimalEs(rawgRating)}`);
+  } else {
+    setText(
+      els.detailRawgRating,
+      `RAWG ${formatDecimalEs(rawgRating)} (${formatIntegerEs(rawgCount)} valoraciones)`
+    );
+  }
+
+  // Enlaces externos: se ocultan cuando la URL es `null` (AC-G04).
+  applyDetailLink(els.detailStoreLink, typeof data.storeUrl === 'string' ? data.storeUrl : '');
+  applyDetailLink(els.detailRawgLink, typeof data.rawgUrl === 'string' ? data.rawgUrl : '');
+}
+
+/**
+ * Paints the favourite button of the dialog (`aria-pressed`).
+ * @param {boolean} isFavorite
+ */
+function setDetailFavorite(isFavorite) {
+  const button = els.detailFavorite;
+  if (!button) return;
+  button.setAttribute('aria-pressed', isFavorite ? 'true' : 'false');
+  const label = button.querySelector('[data-game-role="favorite-label"]');
+  if (label) {
+    setText(label, isFavorite ? 'Quitar favorito' : 'Marcar como favorito');
+  }
+}
+
+/**
+ * Renders the tracking block: estado, favorito, propiedad, plataforma,
+ * tienda, horas, partidas y fechas (UI-G06, REQ-G05..G07).
+ *
+ * @param {object} game
+ */
+function renderDetailTracking(game) {
+  const data = /** @type {Record<string, unknown>} */ (game ?? {});
+
+  // Estado.
+  const status = typeof data.status === 'string' ? data.status : 'backlog';
+  if (els.detailStatus) {
+    els.detailStatus.value = Object.prototype.hasOwnProperty.call(
+      STATUS_LABELS,
+      status
+    )
+      ? status
+      : 'backlog';
+  }
+
+  // Favorito y propiedad.
+  setDetailFavorite(data.isFavorite === true);
+  if (els.detailOwned) els.detailOwned.checked = data.owned === true;
+
+  // Plataforma principal y tienda.
+  if (els.detailPlatform) {
+    const platform = typeof data.platform === 'string' ? data.platform : '';
+    els.detailPlatform.value = hasOptionValue(els.detailPlatform, platform) ? platform : '';
+  }
+  if (els.detailStorefront) {
+    const store = typeof data.store === 'string' ? data.store : '';
+    els.detailStorefront.value = hasOptionValue(els.detailStorefront, store) ? store : '';
+  }
+
+  // Horas jugadas con coma decimal («12,5»).
+  const minutes = toNumber(data.playtimeMinutes);
+  if (els.detailPlaytimeInput) {
+    els.detailPlaytimeInput.value =
+      minutes === null || minutes <= 0 ? '' : formatDecimalEs(minutes / 60);
+  }
+
+  // Partidas completadas («3 partidas»).
+  const count = toNumber(data.completionCount);
+  const total = count === null ? 0 : Math.max(0, Math.trunc(count));
+  setText(
+    els.detailCompletionCount,
+    `${total} ${total === 1 ? 'partida' : 'partidas'}`
+  );
+
+  // Fechas: las gestiona las transiciones de ALG-G03, así que solo se
+  // muestran (el repositorio no expone un escritor de fechas).
+  if (els.detailStarted) {
+    els.detailStarted.value = formatDateInputValue(data.startedAt);
+    els.detailStarted.readOnly = true;
+    els.detailStarted.setAttribute('aria-readonly', 'true');
+  }
+  if (els.detailCompleted) {
+    els.detailCompleted.value = formatDateInputValue(data.completedAt);
+    els.detailCompleted.readOnly = true;
+    els.detailCompleted.setAttribute('aria-readonly', 'true');
+  }
+  setText(
+    els.detailLastPlayed,
+    `${DETAIL_LAST_PLAYED_PREFIX}${formatEsDateTime(data.lastPlayedAt) || DETAIL_EMPTY_VALUE}`
+  );
+}
+
+/**
+ * Renders one checkbox per user collection (AC-G19).
+ * @param {object} game
+ */
+function renderDetailCollections(game) {
+  const container = els.detailCollections;
+  if (!container) return;
+
+  clearNode(container);
+  const selected = new Set(
+    stringList(/** @type {Record<string, unknown>} */ (game ?? {}).collectionIds)
+  );
+
+  for (const collection of collections) {
+    const id = String(/** @type {Record<string, unknown>} */ (collection ?? {}).id ?? '');
+    if (id === '') continue;
+    const label = document.createElement('label');
+    label.className = 'games-checkbox';
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.id = `game-detail-collection-${id}`;
+    input.value = id;
+    input.checked = selected.has(id);
+    input.dataset.collectionId = id;
+    label.append(input, document.createTextNode(` ${String(collection?.name ?? '')}`));
+    container.appendChild(label);
+  }
+
+  if (collections.length === 0) {
+    const hint = document.createElement('p');
+    hint.className = 'games-hint';
+    hint.textContent = 'Aún no tienes colecciones.';
+    container.appendChild(hint);
+  }
+
+  updateDetailControls();
+}
+
+/**
+ * Renders the personal block: nota, reseña, spoilers y etiquetas
+ * (REQ-G08, D-G13).
+ *
+ * @param {object} game
+ */
+function renderDetailPersonal(game) {
+  const data = /** @type {Record<string, unknown>} */ (game ?? {});
+
+  const userRating = toNumber(data.userRating);
+  const ratingText = userRating === null ? '' : formatDecimalEs(userRating);
+  if (els.detailUserRating) {
+    els.detailUserRating.value = ratingText;
+    els.detailUserRating.setAttribute('aria-invalid', 'false');
+  }
+
+  const review = typeof data.userReview === 'string' ? data.userReview : '';
+  if (els.detailReview) els.detailReview.value = review;
+
+  const hasSpoilers = data.hasSpoilers === true;
+  if (els.detailSpoilers) els.detailSpoilers.checked = hasSpoilers;
+
+  const tags = stringList(data.tags);
+  const tagsText = tags.join(', ');
+  if (els.detailTags) els.detailTags.value = tagsText;
+
+  // Últimos valores guardados: punto de partida del aviso «Cambios sin
+  // guardar» (AC-G33).
+  detail.saved = {
+    userRating: ratingText,
+    userReview: review,
+    tags: tagsText,
+    hasSpoilers,
+  };
+  detail.spoilerRevealed = false;
+
+  renderDetailCollections(data);
+  renderSpoilerState();
+  updateDirtyWarning();
+}
+
+/**
+ * Hides the review while it contains spoilers and has not been revealed
+ * (AC-G18).
+ */
+function renderSpoilerState() {
+  const hasSpoilers = els.detailSpoilers ? els.detailSpoilers.checked : false;
+  const review = els.detailReview ? els.detailReview.value.trim() : '';
+  const hidden = hasSpoilers && review !== '' && !detail.spoilerRevealed;
+
+  if (els.detailReview) els.detailReview.hidden = hidden;
+  setVisible(els.detailSpoilerWarning, hidden);
+  const text = els.detailSpoilerWarning?.querySelector('.game-detail__warning-text');
+  if (text) setText(text, DETAIL_SPOILER_MESSAGE);
+}
+
+/**
+ * Reads the personal block of the form.
+ * @returns {DetailPersonal}
+ */
+function readDetailPersonal() {
+  return {
+    userRating: els.detailUserRating ? controlValue(els.detailUserRating).trim() : '',
+    userReview: els.detailReview ? els.detailReview.value : '',
+    tags: els.detailTags ? controlValue(els.detailTags).trim() : '',
+    hasSpoilers: els.detailSpoilers ? els.detailSpoilers.checked : false,
+  };
+}
+
+/**
+ * `true` when the personal block has pending changes (AC-G33).
+ * @returns {boolean}
+ */
+function isDetailDirty() {
+  const current = readDetailPersonal();
+  const saved = detail.saved;
+
+  if (current.userReview !== saved.userReview) return true;
+  if (current.hasSpoilers !== saved.hasSpoilers) return true;
+  if (parseTagsInput(current.tags).join('|') !== parseTagsInput(saved.tags).join('|')) {
+    return true;
+  }
+  return ratingValue(current.userRating) !== ratingValue(saved.userRating);
+}
+
+/**
+ * Shows or hides the «Cambios sin guardar» warning (AC-G33).
+ */
+function updateDirtyWarning() {
+  const node = els.detailDirtyWarning;
+  if (!node) return;
+  node.textContent = 'Cambios sin guardar';
+  node.hidden = !isDetailDirty();
+}
+
+/**
+ * Restores the pending edits of the personal block after a reload.
+ * @param {DetailPersonal|null} pending
+ */
+function restoreDetailPersonal(pending) {
+  if (!pending) return;
+  if (els.detailUserRating) els.detailUserRating.value = pending.userRating;
+  if (els.detailReview) els.detailReview.value = pending.userReview;
+  if (els.detailTags) els.detailTags.value = pending.tags;
+  if (els.detailSpoilers) els.detailSpoilers.checked = pending.hasSpoilers;
+  renderSpoilerState();
+  updateDirtyWarning();
+}
+
+/**
+ * Shows an error inside the dialog.
+ * @param {string} message
+ */
+function showDetailError(message) {
+  setMessage(els.detailError, message);
+  setMessage(els.detailNotice, '');
+}
+
+/**
+ * Shows a status message inside the dialog.
+ * @param {string} message
+ */
+function showDetailStatus(message) {
+  setMessage(els.detailNotice, message);
+  setMessage(els.detailError, '');
+}
+
+/**
+ * Clears the messages of the dialog.
+ */
+function clearDetailMessages() {
+  setMessage(els.detailError, '');
+  setMessage(els.detailNotice, '');
+}
+
+/**
+ * Spanish notice for an error of the dialog.
+ * @param {unknown} error
+ * @param {string} [fallback]
+ * @returns {string}
+ */
+function detailErrorMessage(error, fallback = DETAIL_ERROR_MESSAGE) {
+  const code = errorCode(error);
+  if (code !== '' && RAWG_MESSAGES[code]) return RAWG_MESSAGES[code];
+  const source = /** @type {Record<string, unknown>} */ (error || {});
+  if (typeof source.message === 'string' && source.message.trim() !== '') {
+    return source.message;
+  }
+  return fallback;
+}
+
+/**
+ * Enables or disables the controls of the dialog.
+ */
+function updateDetailControls() {
+  const editable = detail.inLibrary && !detail.busy;
+  const controls = [
+    els.detailStatus,
+    els.detailFavorite,
+    els.detailOwned,
+    els.detailPlatform,
+    els.detailStorefront,
+    els.detailPlaytimeInput,
+    els.detailCompletionInc,
+    els.detailCompletionDec,
+    els.detailUserRating,
+    els.detailReview,
+    els.detailSpoilers,
+    els.detailTags,
+    els.detailSave,
+    els.detailDelete,
+  ];
+  for (const control of controls) {
+    if (control) control.disabled = !editable;
+  }
+
+  const boxes = els.detailCollections?.querySelectorAll('input[type="checkbox"]');
+  for (const input of Array.from(boxes ?? [])) {
+    if (input instanceof HTMLInputElement) input.disabled = !editable;
+  }
+
+  if (els.detailRefresh) {
+    els.detailRefresh.disabled = detail.busy || !detail.inLibrary;
+  }
+}
+
+/**
+ * Marks the dialog as busy while a write is in progress.
+ * @param {boolean} busy
+ */
+function setDetailBusy(busy) {
+  detail.busy = busy === true;
+  updateDetailControls();
+}
+
+/**
+ * Leaves the dialog empty while the data arrives.
+ */
+function renderDetailSkeleton() {
+  setText(els.detailTitle, DETAIL_LOADING_TITLE);
+
+  if (els.detailCover) {
+    els.detailCover.removeAttribute('src');
+    els.detailCover.hidden = true;
+  }
+  if (els.detailBackground) {
+    els.detailBackground.removeAttribute('src');
+    els.detailBackground.hidden = true;
+  }
+
+  setText(els.detailRelease, '');
+  setText(els.detailPlatforms, '');
+  setText(els.detailDevelopers, '');
+  setText(els.detailPublishers, '');
+  setText(els.detailGenres, '');
+  setText(els.detailRawgTags, '');
+  setText(els.detailOverview, '');
+  setVisible(els.detailOverview, false);
+  setText(els.detailPlaytimeAvg, `${DETAIL_EMPTY_VALUE}${DETAIL_AVG_PLAYTIME_SUFFIX}`);
+  setText(els.detailMetacritic, DETAIL_EMPTY_VALUE);
+  setText(els.detailRawgRating, DETAIL_EMPTY_VALUE);
+  applyDetailLink(els.detailStoreLink, '');
+  applyDetailLink(els.detailRawgLink, '');
+
+  setText(els.detailCompletionCount, '0 partidas');
+  if (els.detailPlaytimeInput) els.detailPlaytimeInput.value = '';
+  if (els.detailUserRating) {
+    els.detailUserRating.value = '';
+    els.detailUserRating.setAttribute('aria-invalid', 'false');
+  }
+  if (els.detailReview) {
+    els.detailReview.value = '';
+    els.detailReview.hidden = false;
+  }
+  if (els.detailSpoilers) els.detailSpoilers.checked = false;
+  if (els.detailTags) els.detailTags.value = '';
+  clearNode(els.detailCollections);
+  setVisible(els.detailSpoilerWarning, false);
+
+  detail.saved = { userRating: '', userReview: '', tags: '', hasSpoilers: false };
+  detail.spoilerRevealed = false;
+  updateDirtyWarning();
+  updateDetailControls();
+}
+
+/**
+ * Resolves the library document id of a card (UI-G06).
+ *
+ * In the catalog the RAWG id lives in `id` (the summary of the API), so
+ * the library is searched by that key; in the library the id is already
+ * the Firestore id of the document.
+ *
+ * @param {object} doc
+ * @param {'catalog'|'library'} mode
+ * @returns {string}
+ */
+function resolveDetailDocId(doc, mode) {
+  if (mode === 'library') return documentId(doc);
+  const candidate = rawgKey(doc) || documentId(doc);
+  if (candidate === '') return '';
+  for (const game of games) {
+    if (rawgKey(game) === candidate) {
+      const id = documentId(game);
+      if (id !== '') return id;
+    }
+  }
+  return '';
+}
+
+/**
+ * Opens the detail dialog of a game (UI-G06).
+ *
+ * @param {object} doc
+ * @param {'catalog'|'library'} mode
+ * @param {HTMLElement|null} [trigger]
+ * @returns {Promise<void>}
+ */
+async function openGameDetail(doc, mode, trigger) {
+  const dialog = els.detail;
+  if (!dialog) return;
+
+  const docId = resolveDetailDocId(doc, mode);
+  detail = {
+    ...createDetailState(),
+    docId,
+    inLibrary: docId !== '',
+    trigger: trigger ?? null,
+  };
+
+  renderDetailSkeleton();
+  clearDetailMessages();
+
+  if (!dialog.open) {
+    try {
+      dialog.showModal();
+    } catch (error) {
+      // Navegador sin soporte de diálogo modal: se abre igualmente.
+      dialog.setAttribute('open', '');
+    }
+  }
+
+  // Foco inicial en el título del diálogo (AC-G35). El encabezado debe
+  // ser enfocable aunque el marcado no traiga `tabindex`.
+  if (els.detailTitle) {
+    if (!els.detailTitle.hasAttribute('tabindex')) {
+      els.detailTitle.setAttribute('tabindex', '-1');
+    }
+    if (typeof els.detailTitle.focus === 'function') {
+      els.detailTitle.focus();
+    }
+  }
+
+  if (docId !== '') {
+    await loadDetail(docId, false);
+    return;
+  }
+
+  // Juego del catálogo sin documento en la biblioteca: metadatos en solo
+  // lectura.
+  renderDetailMeta(doc);
+  renderDetailTracking({});
+  renderDetailPersonal({});
+  updateDetailControls();
+  showDetailStatus(DETAIL_CATALOG_HINT);
+}
+
+/**
+ * Loads the detail of a library game honouring the 30 day cache
+ * (ALG-G06, AC-G31).
+ *
+ * @param {string} docId
+ * @param {boolean} force `true` for «Actualizar datos».
+ * @returns {Promise<boolean>}
+ */
+async function loadDetail(docId, force) {
+  setDetailBusy(true);
+  const pending = isDetailDirty() ? readDetailPersonal() : null;
+  const savedBefore = { ...detail.saved };
+
+  try {
+    const result = await ensureDetailCached(docId, { force });
+    if (detail.docId !== docId) return false;
+
+    detail.game = result?.game ?? null;
+    detail.inLibrary = true;
+    renderDetailMeta(detail.game);
+    renderDetailTracking(detail.game);
+    renderDetailPersonal(detail.game);
+    if (pending) {
+      detail.saved = savedBefore;
+      restoreDetailPersonal(pending);
+    }
+    updateDetailControls();
+    clearDetailMessages();
+    return true;
+  } catch (error) {
+    // Si hay datos guardados se muestran y se avisa en español (ALG-G06).
+    const cached = games.find((game) => documentId(game) === docId) ?? null;
+    if (cached) {
+      detail.game = cached;
+      renderDetailMeta(cached);
+      renderDetailTracking(cached);
+      renderDetailPersonal(cached);
+      if (pending) {
+        detail.saved = savedBefore;
+        restoreDetailPersonal(pending);
+      }
+      updateDetailControls();
+    }
+    showDetailError(detailErrorMessage(error, DETAIL_LOAD_ERROR_MESSAGE));
+    return false;
+  } finally {
+    setDetailBusy(false);
+  }
+}
+
+/**
+ * Applies a local patch of the ALG-G03 planner and repaints the tracking
+ * block.
+ * @param {Record<string, unknown>} patch
+ */
+function applyDetailPatch(patch) {
+  if (!detail.game || !patch) return;
+  detail.game = { ...detail.game, ...patch };
+  renderDetailTracking(detail.game);
+}
+
+/**
+ * Changes the status of the game (saved immediately, D-G13, AC-G15).
+ * @returns {Promise<void>}
+ */
+async function handleDetailStatusChange() {
+  const docId = detail.docId;
+  if (!docId) return;
+
+  const status = controlValue(els.detailStatus);
+  if (!Object.prototype.hasOwnProperty.call(STATUS_LABELS, status)) return;
+
+  setDetailBusy(true);
+  try {
+    await setGameStatus(docId, status);
+    applyDetailPatch(planStatusChange(detail.game ?? {}, status, Date.now()));
+    showDetailStatus(DETAIL_STATUS_UPDATED_MESSAGE);
+  } catch (error) {
+    showDetailError(detailErrorMessage(error));
+    renderDetailTracking(detail.game ?? {});
+  } finally {
+    setDetailBusy(false);
+  }
+}
+
+/**
+ * Toggles the favourite flag (saved immediately, D-G13, AC-G14).
+ * @returns {Promise<void>}
+ */
+async function handleDetailFavoriteToggle() {
+  const docId = detail.docId;
+  if (!docId) return;
+
+  const previous = els.detailFavorite?.getAttribute('aria-pressed') === 'true';
+  const next = !previous;
+
+  setDetailFavorite(next);
+  try {
+    await setFavorite(docId, next);
+    if (detail.game) detail.game = { ...detail.game, isFavorite: next };
+    showDetailStatus(DETAIL_FAVORITE_UPDATED_MESSAGE);
+  } catch (error) {
+    setDetailFavorite(previous);
+    if (detail.game) detail.game = { ...detail.game, isFavorite: previous };
+    showDetailError(detailErrorMessage(error, FAVORITE_ERROR_MESSAGE));
+  }
+}
+
+/**
+ * Saves the ownership flag (saved immediately, D-G13, REQ-G06).
+ * @returns {Promise<void>}
+ */
+async function handleDetailOwnedChange() {
+  const docId = detail.docId;
+  if (!docId) return;
+
+  const owned = els.detailOwned ? els.detailOwned.checked : false;
+  setDetailBusy(true);
+  try {
+    await setOwned(docId, owned);
+    if (detail.game) detail.game = { ...detail.game, owned };
+    showDetailStatus(DETAIL_UPDATED_MESSAGE);
+  } catch (error) {
+    showDetailError(detailErrorMessage(error));
+    renderDetailTracking(detail.game ?? {});
+  } finally {
+    setDetailBusy(false);
+  }
+}
+
+/**
+ * Saves the main platform (saved immediately, D-G13, REQ-G06).
+ * @returns {Promise<void>}
+ */
+async function handleDetailPlatformChange() {
+  const docId = detail.docId;
+  if (!docId) return;
+
+  const value = controlValue(els.detailPlatform);
+  setDetailBusy(true);
+  try {
+    await setPlatform(docId, value === '' ? null : value);
+    if (detail.game) {
+      detail.game = { ...detail.game, platform: value === '' ? null : value };
+    }
+    showDetailStatus(DETAIL_UPDATED_MESSAGE);
+  } catch (error) {
+    showDetailError(detailErrorMessage(error));
+    renderDetailTracking(detail.game ?? {});
+  } finally {
+    setDetailBusy(false);
+  }
+}
+
+/**
+ * Saves the storefront (saved immediately, D-G13, REQ-G06).
+ * @returns {Promise<void>}
+ */
+async function handleDetailStoreChange() {
+  const docId = detail.docId;
+  if (!docId) return;
+
+  const value = controlValue(els.detailStorefront);
+  setDetailBusy(true);
+  try {
+    await setStore(docId, value === '' ? null : value);
+    if (detail.game) {
+      detail.game = { ...detail.game, store: value === '' ? null : value };
+    }
+    showDetailStatus(DETAIL_UPDATED_MESSAGE);
+  } catch (error) {
+    showDetailError(detailErrorMessage(error));
+    renderDetailTracking(detail.game ?? {});
+  } finally {
+    setDetailBusy(false);
+  }
+}
+
+/**
+ * Saves the playtime in hours (saved immediately, D-G13, AC-G16).
+ * @returns {Promise<void>}
+ */
+async function handleDetailPlaytimeChange() {
+  const docId = detail.docId;
+  if (!docId) return;
+
+  const raw = controlValue(els.detailPlaytimeInput).trim();
+  let minutes;
+  try {
+    minutes = raw === '' ? 0 : parsePlaytimeHours(raw);
+  } catch (error) {
+    // AC-G16: no se guarda nada y se avisa con el mensaje de ALG-G03.
+    showDetailError(PLAYTIME_ERROR_MESSAGE);
+    renderDetailTracking(detail.game ?? {});
+    return;
+  }
+
+  setDetailBusy(true);
+  try {
+    await setPlaytime(docId, raw === '' ? 0 : raw);
+    if (detail.game) detail.game = { ...detail.game, playtimeMinutes: minutes };
+    renderDetailTracking(detail.game);
+    showDetailStatus(DETAIL_UPDATED_MESSAGE);
+  } catch (error) {
+    showDetailError(detailErrorMessage(error, PLAYTIME_ERROR_MESSAGE));
+    renderDetailTracking(detail.game ?? {});
+  } finally {
+    setDetailBusy(false);
+  }
+}
+
+/**
+ * «+1 partida» (saved immediately, ALG-G03, AC-G15).
+ * @returns {Promise<void>}
+ */
+async function handleDetailCompletionInc() {
+  const docId = detail.docId;
+  if (!docId) return;
+
+  setDetailBusy(true);
+  try {
+    await incrementGameCompletion(docId);
+    applyDetailPatch(planIncrementCompletion(detail.game ?? {}, Date.now()));
+    showDetailStatus(DETAIL_UPDATED_MESSAGE);
+  } catch (error) {
+    showDetailError(detailErrorMessage(error));
+  } finally {
+    setDetailBusy(false);
+  }
+}
+
+/**
+ * «−1 partida» (saved immediately, ALG-G03, AC-G15).
+ * @returns {Promise<void>}
+ */
+async function handleDetailCompletionDec() {
+  const docId = detail.docId;
+  if (!docId) return;
+
+  setDetailBusy(true);
+  try {
+    await decrementGameCompletion(docId);
+    applyDetailPatch(planDecrementCompletion(detail.game ?? {}));
+    showDetailStatus(DETAIL_UPDATED_MESSAGE);
+  } catch (error) {
+    showDetailError(detailErrorMessage(error));
+  } finally {
+    setDetailBusy(false);
+  }
+}
+
+/**
+ * Saves the collections of the game (saved immediately, D-G13, AC-G19).
+ * @returns {Promise<void>}
+ */
+async function handleDetailCollectionsChange() {
+  const docId = detail.docId;
+  if (!docId) return;
+
+  const ids = [];
+  const boxes = els.detailCollections?.querySelectorAll('input[type="checkbox"]');
+  for (const input of Array.from(boxes ?? [])) {
+    if (input instanceof HTMLInputElement && input.checked) ids.push(input.value);
+  }
+
+  setDetailBusy(true);
+  try {
+    await setCollections(docId, ids);
+    if (detail.game) detail.game = { ...detail.game, collectionIds: ids };
+    showDetailStatus(DETAIL_COLLECTIONS_UPDATED_MESSAGE);
+  } catch (error) {
+    showDetailError(detailErrorMessage(error));
+  } finally {
+    setDetailBusy(false);
+  }
+}
+
+/**
+ * «Guardar»: persists rating, review, tags and spoilers (D-G13, AC-G17,
+ * AC-G18). The rating is validated with `parseUserRating` (ALG-G09).
+ * @returns {Promise<void>}
+ */
+async function handleDetailSave() {
+  const docId = detail.docId;
+  if (!docId) return;
+
+  const raw = controlValue(els.detailUserRating).trim();
+  let userRating = null;
+  try {
+    userRating = parseUserRating(raw === '' ? null : raw);
+  } catch (error) {
+    // AC-G17: no se guarda nada y se avisa con el mensaje de ALG-G09.
+    if (els.detailUserRating) {
+      els.detailUserRating.setAttribute('aria-invalid', 'true');
+    }
+    showDetailError(USER_RATING_ERROR_MESSAGE);
+    return;
+  }
+  if (els.detailUserRating) {
+    els.detailUserRating.setAttribute('aria-invalid', 'false');
+  }
+
+  if (!isDetailDirty()) {
+    updateDirtyWarning();
+    showDetailStatus(DETAIL_NOTHING_TO_SAVE_MESSAGE);
+    return;
+  }
+
+  const review = els.detailReview ? els.detailReview.value : '';
+  const tags = parseTagsInput(controlValue(els.detailTags));
+  const hasSpoilers = els.detailSpoilers ? els.detailSpoilers.checked : false;
+
+  setDetailBusy(true);
+  try {
+    await updatePersonal(docId, {
+      userRating,
+      userReview: review === '' ? null : review,
+      tags,
+      hasSpoilers,
+    });
+
+    detail.saved = {
+      userRating: userRating === null ? '' : formatDecimalEs(userRating),
+      userReview: review,
+      tags: tags.join(', '),
+      hasSpoilers,
+    };
+    if (detail.game) {
+      detail.game = {
+        ...detail.game,
+        userRating,
+        userReview: review === '' ? null : review,
+        tags,
+        hasSpoilers,
+      };
+    }
+    updateDirtyWarning();
+    // El estado de spoilers se recalcula con la reseña ya guardada
+    // (AC-G18).
+    renderSpoilerState();
+    showDetailStatus(DETAIL_SAVED_MESSAGE);
+  } catch (error) {
+    showDetailError(detailErrorMessage(error, USER_RATING_ERROR_MESSAGE));
+  } finally {
+    setDetailBusy(false);
+  }
+}
+
+/**
+ * «Actualizar datos»: forces a reload of the RAWG metadata (ALG-G06,
+ * AC-G31).
+ * @returns {Promise<void>}
+ */
+async function handleDetailRefresh() {
+  const docId = detail.docId;
+  if (!docId) return;
+  const ok = await loadDetail(docId, true);
+  if (ok) showDetailStatus(DETAIL_REFRESHED_MESSAGE);
+}
+
+/**
+ * «Eliminar»: deletes the game after the Spanish confirmation (AC-G34).
+ * @returns {Promise<void>}
+ */
+async function handleDetailDelete() {
+  const docId = detail.docId;
+  if (!docId) return;
+
+  const confirmed = window.confirm(DETAIL_DELETE_CONFIRM_MESSAGE);
+  if (!confirmed) return;
+
+  setDetailBusy(true);
+  try {
+    await deleteGame(docId);
+    closeGameDetail();
+  } catch (error) {
+    showDetailError(detailErrorMessage(error, DETAIL_DELETE_ERROR_MESSAGE));
+  } finally {
+    setDetailBusy(false);
+  }
+}
+
+/**
+ * «Mostrar reseña»: reveals a review with spoilers (AC-G18).
+ */
+function handleDetailSpoilerReveal() {
+  detail.spoilerRevealed = true;
+  renderSpoilerState();
+  if (els.detailReview && typeof els.detailReview.focus === 'function') {
+    els.detailReview.focus();
+  }
+}
+
+/**
+ * Any change in the personal block updates the dirty warning and the
+ * spoiler state (AC-G18, AC-G33).
+ */
+function handleDetailPersonalInput() {
+  renderSpoilerState();
+  updateDirtyWarning();
+}
+
+/**
+ * Closes the dialog.
+ */
+function closeGameDetail() {
+  const dialog = els.detail;
+  if (dialog?.open) dialog.close();
+}
+
+/**
+ * When the dialog closes: pending changes are discarded and the focus
+ * returns to the element that opened it (AC-G33, AC-G35).
+ */
+function onDetailDialogClose() {
+  const trigger = detail.trigger;
+  detail = createDetailState();
+  clearDetailMessages();
+  if (trigger && trigger.isConnected && typeof trigger.focus === 'function') {
+    trigger.focus();
+  }
+}
+
+/**
+ * Repaints the tracking block with the latest snapshot (external changes
+ * such as a Steam synchronization).
+ */
+function refreshOpenDetail() {
+  if (!detail.inLibrary || detail.docId === '' || detail.busy) return;
+  const doc = games.find((game) => documentId(game) === detail.docId);
+  if (!doc) return;
+  detail.game = { ...(detail.game ?? {}), ...doc };
+  // Con el campo de horas enfocado no se repinta: se perdería el texto.
+  if (document.activeElement === els.detailPlaytimeInput) return;
+  renderDetailTracking(detail.game);
+}
+
+/**
+ * Creates the message nodes of the dialog (`index.html` does not ship
+ * them).
+ */
+function ensureDetailMessageNodes() {
+  const dialog = els.detail;
+  if (!dialog) return;
+  const body = dialog.querySelector('.game-detail__body');
+  if (!body) return;
+
+  if (!els.detailError) {
+    const node = document.createElement('p');
+    node.id = 'game-detail-error';
+    node.className = 'games-message games-message--error';
+    node.setAttribute('role', 'alert');
+    node.hidden = true;
+    body.insertBefore(node, body.firstChild);
+    els.detailError = node;
+  }
+
+  if (!els.detailNotice) {
+    const node = document.createElement('p');
+    node.id = 'game-detail-notice';
+    node.className = 'games-message games-message--status';
+    node.setAttribute('role', 'status');
+    node.hidden = true;
+    body.insertBefore(node, body.firstChild);
+    els.detailNotice = node;
+  }
+}
+
+/**
+ * Wires the detail dialog (UI-G06).
+ */
+function setupGameDetail() {
+  ensureDetailMessageNodes();
+
+  appendMissingOptions(els.detailPlatform, optionEntries(PLATFORM_OPTIONS));
+  appendMissingOptions(els.detailStorefront, optionEntries(STORE_VALUES));
+
+  if (els.detailClose) {
+    on(els.detailClose, 'click', () => closeGameDetail());
+  }
+  if (els.detailStatus) {
+    on(els.detailStatus, 'change', () => {
+      void handleDetailStatusChange();
+    });
+  }
+  if (els.detailFavorite) {
+    on(els.detailFavorite, 'click', () => {
+      void handleDetailFavoriteToggle();
+    });
+  }
+  if (els.detailOwned) {
+    on(els.detailOwned, 'change', () => {
+      void handleDetailOwnedChange();
+    });
+  }
+  if (els.detailPlatform) {
+    on(els.detailPlatform, 'change', () => {
+      void handleDetailPlatformChange();
+    });
+  }
+  if (els.detailStorefront) {
+    on(els.detailStorefront, 'change', () => {
+      void handleDetailStoreChange();
+    });
+  }
+  if (els.detailPlaytimeInput) {
+    on(els.detailPlaytimeInput, 'change', () => {
+      void handleDetailPlaytimeChange();
+    });
+  }
+  if (els.detailCompletionInc) {
+    on(els.detailCompletionInc, 'click', () => {
+      void handleDetailCompletionInc();
+    });
+  }
+  if (els.detailCompletionDec) {
+    on(els.detailCompletionDec, 'click', () => {
+      void handleDetailCompletionDec();
+    });
+  }
+  if (els.detailCollections) {
+    on(els.detailCollections, 'change', () => {
+      void handleDetailCollectionsChange();
+    });
+  }
+  if (els.detailUserRating) {
+    on(els.detailUserRating, 'input', handleDetailPersonalInput);
+  }
+  if (els.detailReview) {
+    on(els.detailReview, 'input', handleDetailPersonalInput);
+  }
+  if (els.detailTags) {
+    on(els.detailTags, 'input', handleDetailPersonalInput);
+  }
+  if (els.detailSpoilers) {
+    on(els.detailSpoilers, 'change', handleDetailPersonalInput);
+  }
+  if (els.detailSpoilerReveal) {
+    on(els.detailSpoilerReveal, 'click', handleDetailSpoilerReveal);
+  }
+  if (els.detailSave) {
+    on(els.detailSave, 'click', () => {
+      void handleDetailSave();
+    });
+  }
+  if (els.detailRefresh) {
+    on(els.detailRefresh, 'click', () => {
+      void handleDetailRefresh();
+    });
+  }
+  if (els.detailDelete) {
+    on(els.detailDelete, 'click', () => {
+      void handleDetailDelete();
+    });
+  }
+  if (els.detail) {
+    on(els.detail, 'close', onDetailDialogClose);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Manual add (UI-G10, AC-G08)                                         */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Writes a message in the notice of the manual form.
+ * @param {string} message
+ * @param {boolean} isError
+ */
+function showManualMessage(message, isError) {
+  const node = els.manualError;
+  if (!node) return;
+  node.textContent = message;
+  node.classList.toggle('games-message--error', isError);
+  node.classList.toggle('games-message--status', !isError);
+  node.hidden = message === '';
+}
+
+/**
+ * Adds a game to the library without touching the network (AC-G08).
+ * @returns {Promise<void>}
+ */
+async function handleManualSubmit() {
+  const title = controlValue(els.manualTitle).trim();
+  if (title === '') {
+    showManualMessage(MANUAL_TITLE_ERROR_MESSAGE, true);
+    return;
+  }
+
+  const yearRaw = controlValue(els.manualYear).trim();
+  let releaseYear = null;
+  if (yearRaw !== '') {
+    const year = Number(yearRaw);
+    if (!Number.isInteger(year) || year < MANUAL_MIN_YEAR || year > MANUAL_MAX_YEAR) {
+      showManualMessage(MANUAL_YEAR_ERROR_MESSAGE, true);
+      return;
+    }
+    releaseYear = year;
+  }
+
+  const platform = controlValue(els.manualPlatform);
+  const status = controlValue(els.manualStatus) || 'backlog';
+
+  if (els.manualSubmit) els.manualSubmit.disabled = true;
+  try {
+    await addManual({
+      title,
+      releaseYear,
+      platform: platform === '' ? null : platform,
+      status,
+    });
+    showManualMessage(MANUAL_SUCCESS_MESSAGE, false);
+    showStatusNotice(MANUAL_SUCCESS_MESSAGE);
+    if (els.manualForm) els.manualForm.reset();
+  } catch (error) {
+    showManualMessage(MANUAL_ERROR_MESSAGE, true);
+  } finally {
+    if (els.manualSubmit) els.manualSubmit.disabled = false;
+  }
+}
+
+/**
+ * Wires the manual add form. The toggle button is created by the view
+ * because `index.html` only ships the form (UI-G10).
+ */
+function setupManualForm() {
+  const form = els.manualForm;
+  if (!form) return;
+
+  appendMissingOptions(els.manualPlatform, optionEntries(PLATFORM_OPTIONS));
+
+  let toggle = byId(MANUAL_TOGGLE_ID);
+  if (!toggle) {
+    toggle = document.createElement('button');
+    toggle.id = MANUAL_TOGGLE_ID;
+    toggle.type = 'button';
+    toggle.className = 'btn btn--secondary';
+    toggle.textContent = MANUAL_TOGGLE_LABEL;
+    toggle.setAttribute('aria-controls', 'games-manual-form');
+    toggle.setAttribute('aria-expanded', 'false');
+    form.parentNode?.insertBefore(toggle, form);
+  }
+
+  on(toggle, 'click', () => {
+    const visible = form.hidden;
+    form.hidden = !visible;
+    toggle.setAttribute('aria-expanded', visible ? 'true' : 'false');
+    if (visible && els.manualTitle && typeof els.manualTitle.focus === 'function') {
+      els.manualTitle.focus();
+    }
+  });
+
+  on(form, 'submit', (event) => {
+    event.preventDefault();
+    void handleManualSubmit();
+  });
+}
+
+/* ------------------------------------------------------------------ */
 /* Repository subscriptions                                           */
 /* ------------------------------------------------------------------ */
 
@@ -1557,6 +3128,8 @@ function handleGames(snapshot) {
   renderCollections(collections);
   if (activeTab === 'library') renderLibrary();
   refreshCatalogAddButtons();
+  // La ficha abierta se repinta con los datos del snapshot.
+  refreshOpenDetail();
 }
 
 /**
@@ -1565,6 +3138,10 @@ function handleGames(snapshot) {
  */
 function handleCollections(snapshot) {
   renderCollections(snapshot);
+  // La ficha abierta muestra un checkbox por colección (AC-G19).
+  if (detail.inLibrary && els.detailCollections) {
+    renderDetailCollections(detail.game);
+  }
 }
 
 function subscribeToGames() {
@@ -1615,12 +3192,15 @@ export function mountGames() {
   libraryFilters = { ...DEFAULT_LIBRARY_FILTERS };
   activeTab = 'catalog';
   cardCounter = 0;
+  detail = createDetailState();
 
   setupTabs();
   setupLibraryControls();
   setupCatalog();
   setupSteam();
   setupCollections();
+  setupGameDetail();
+  setupManualForm();
 
   subscribeToGames();
   subscribeToCollections();
@@ -1647,4 +3227,6 @@ export function unmountGames() {
   clearNode(els.catalogGrid);
   clearNode(els.libraryGrid);
   clearNode(els.collectionsList);
+  clearNode(els.detailCollections);
+  detail = createDetailState();
 }
