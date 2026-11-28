@@ -160,7 +160,19 @@ service cloud.firestore {
         allow read, write: if isAllowedUser() && isOwner(userId);
       }
 
-      match /games/{itemId} {
+      // Games (issue #128, SEC-G01): el match /games/{itemId} previo se
+      // sustituye por wildcard recursivo — una sola regla owner-only cubre
+      // users/{uid}/games/{gameId} y su subcolección dlcs/{dlcId}. Sin
+      // isValid*(): los campos opcionales, los null y los documentos
+      // parciales nunca se bloquean (AC-G30); la validación de formato la
+      // hace el cliente (ALG-G09). Patrón idéntico a series (SEC-S01).
+      match /games/{document=**} {
+        allow read, write: if isAllowedUser() && isOwner(userId);
+      }
+
+      // Colecciones de juegos (issue #128, SEC-G02, DB-G04): ruta física
+      // users/{uid}/game_collections — misma regla limpia, sin isValid*().
+      match /game_collections/{id} {
         allow read, write: if isAllowedUser() && isOwner(userId);
       }
 
