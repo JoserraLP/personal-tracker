@@ -74,6 +74,9 @@ import {
   setDlcFavorite,
   updateDlcPersonal,
   deleteDlc,
+  createCollection,
+  updateCollection,
+  deleteCollection,
   STORE_VALUES,
 } from './gamesRepository.js';
 
@@ -176,6 +179,8 @@ const DETAIL_EMPTY_VALUE = '—';
 const DETAIL_STOREFRONT_EMPTY_LABEL = 'Sin tienda';
 /** Botón que muestra el formulario de alta manual (lo crea la vista). */
 const MANUAL_TOGGLE_ID = 'games-manual-toggle';
+/** Botón de alta manual del encabezado (UI-G10). */
+const MANUAL_OPEN_ID = 'games-manual-open';
 /** Etiqueta del botón de alta manual. */
 const MANUAL_TOGGLE_LABEL = 'Añadir juego manualmente';
 /** Aviso de título vacío en el alta manual. */
@@ -251,6 +256,10 @@ let searchToken = 0;
 let sectionToken = 0;
 let steamBusy = false;
 let cardCounter = 0;
+/** @type {string|null} Id of the collection being edited (null = create mode). */
+let collectionEditingId = null;
+/** @type {HTMLElement|null} «Cancelar» button of the collections form. */
+let collectionCancelButton = null;
 
 /** @type {Record<string, HTMLElement|null>} */
 const els = {};
@@ -1642,22 +1651,326 @@ async function handleSteamSync() {
 }
 
 /* ------------------------------------------------------------------ */
-/* Collections (UI-G04)                                               */
+/* Collections (UI-G04, UI-G09, DB-G03, AC-G19)                        */
 /* ------------------------------------------------------------------ */
 
-function setupCollections() {
-  // TODO(T-G11): create, rename and delete collections are handled there.
-  // `createCollection({ name, description })` is used by that task, so the
-  // submit button stays disabled here.
-  if (els.collectionSubmit) {
-    els.collectionSubmit.disabled = true;
-    if (els.collectionSubmit.tagName === 'BUTTON') els.collectionSubmit.type = 'button';
+/** Etiqueta del botón de envío en modo «crear» (UI-G09). */
+const COLLECTION_SUBMIT_CREATE_LABEL = 'Crear colección';
+/** Etiqueta del botón de envío en modo «editar» (UI-G09). */
+const COLLECTION_SUBMIT_EDIT_LABEL = 'Guardar cambios';
+/** Título del formulario en modo «crear» (UI-G09). */
+const COLLECTION_FORM_CREATE_TITLE = 'Nueva colección';
+/** Título del formulario en modo «editar» (UI-G09). */
+const COLLECTION_FORM_EDIT_TITLE = 'Editar colección';
+/** Etiqueta del botón «Cancelar» del formulario de colecciones. */
+const COLLECTION_CANCEL_LABEL = 'Cancelar';
+/** Aviso de nombre vacío (UI-G09). */
+const COLLECTION_NAME_REQUIRED_MESSAGE = 'El nombre no puede estar vacío.';
+/** Aviso de colección creada. */
+const COLLECTION_CREATED_MESSAGE = 'Colección creada.';
+/** Aviso de colección actualizada. */
+const COLLECTION_UPDATED_MESSAGE = 'Colección actualizada.';
+/** Aviso de colección eliminada. */
+const COLLECTION_DELETED_MESSAGE = 'Colección eliminada.';
+/** Aviso de error al guardar la colección. */
+const COLLECTION_SAVE_ERROR_MESSAGE = 'No se pudo guardar la colección.';
+/** Aviso de error al eliminar la colección. */
+const COLLECTION_DELETE_ERROR_MESSAGE = 'No se pudo eliminar la colección.';
+
+/**
+ * Creates the message nodes of the collections panel (`index.html` does
+ * not ship them).
+ */
+function ensureCollectionMessageNodes() {
+  const form = els.collectionsForm;
+  if (!form) return;
+
+  if (!els.collectionsError) {
+    const node = document.createElement('p');
+    node.id = 'games-collections-error';
+    node.className = 'games-message games-message--error';
+    node.setAttribute('role', 'alert');
+    node.hidden = true;
+    form.appendChild(node);
+    els.collectionsError = node;
   }
+
+  if (!els.collectionsStatus) {
+    const node = document.createElement('p');
+    node.id = 'games-collections-status';
+    node.className = 'games-message games-message--status';
+    node.setAttribute('role', 'status');
+    node.hidden = true;
+    form.appendChild(node);
+    els.collectionsStatus = node;
+  }
+}
+
+/**
+ * Writes a notice in the status line of the collections panel.
+ * @param {string} message
+ */
+function showCollectionStatus(message) {
+  setMessage(els.collectionsStatus, message);
+}
+
+/**
+ * Writes an error in the alert line of the collections panel.
+ * @param {string} message
+ */
+function showCollectionError(message) {
+  setMessage(els.collectionsError, message);
+  setMessage(els.collectionsStatus, '');
+}
+
+/**
+ * Spanish message of a repository error (falls back to a generic notice).
+ * @param {unknown} error
+ * @param {string} fallback
+ * @returns {string}
+ */
+function collectionErrorMessage(error, fallback) {
+  const source = /** @type {Record<string, unknown>} */ (error || {});
+  const message = source.message;
+  if (typeof message === 'string' && message.trim() !== '') return message;
+  return fallback;
+}
+
+/**
+ * Creates (only once) the «Cancelar» button of the collections form.
+ * @returns {HTMLElement|null}
+ */
+function ensureCollectionCancelButton() {
+  const form = els.collectionsForm;
+  if (!form) return null;
+  if (collectionCancelButton && collectionCancelButton.isConnected) {
+    return collectionCancelButton;
+  }
+  const actions = form.querySelector('.games-field--actions');
+  if (!(actions instanceof HTMLElement)) return null;
+  const button = document.createElement('button');
+  button.id = 'games-collection-cancel';
+  button.type = 'button';
+  button.className = 'btn btn--secondary';
+  button.textContent = COLLECTION_CANCEL_LABEL;
+  actions.appendChild(button);
+  collectionCancelButton = button;
+  return button;
+}
+
+/**
+ * Switches the collections form between the «create» and «edit» modes
+ * (UI-G09).
+ * @param {'create'|'edit'} mode
+ */
+function setCollectionFormMode(mode) {
+  const editing = mode === 'edit';
+  const form = els.collectionsForm;
+  if (form) {
+    const title = form.querySelector('.games-panel__subtitle');
+    setText(
+      title instanceof HTMLElement ? title : null,
+      editing ? COLLECTION_FORM_EDIT_TITLE : COLLECTION_FORM_CREATE_TITLE
+    );
+  }
+  setText(
+    els.collectionSubmit,
+    editing ? COLLECTION_SUBMIT_EDIT_LABEL : COLLECTION_SUBMIT_CREATE_LABEL
+  );
+  const cancel = ensureCollectionCancelButton();
+  if (cancel) cancel.hidden = !editing;
+}
+
+/**
+ * Returns the collections form to the «create» mode and clears it.
+ */
+function resetCollectionForm() {
+  collectionEditingId = null;
+  if (els.collectionsForm && typeof els.collectionsForm.reset === 'function') {
+    els.collectionsForm.reset();
+  }
+  setCollectionFormMode('create');
+  showCollectionError('');
+  showCollectionStatus('');
+}
+
+/**
+ * Sends the collections form: it creates a new collection or saves the
+ * changes of the one being edited (UI-G09, DB-G03).
+ * @param {Event} event
+ * @returns {Promise<void>}
+ */
+async function handleCollectionsSubmit(event) {
+  event.preventDefault();
+
+  const name = controlValue(els.collectionName).trim();
+  if (name === '') {
+    showCollectionError(COLLECTION_NAME_REQUIRED_MESSAGE);
+    if (els.collectionName && typeof els.collectionName.focus === 'function') {
+      els.collectionName.focus();
+    }
+    return;
+  }
+  const description = controlValue(els.collectionDescription).trim();
+  const editingId = collectionEditingId;
+
+  showCollectionError('');
+  if (els.collectionSubmit) els.collectionSubmit.disabled = true;
+  try {
+    if (editingId !== null) {
+      await updateCollection(editingId, { name, description });
+    } else {
+      await createCollection({ name, description });
+    }
+    resetCollectionForm();
+    showCollectionStatus(
+      editingId !== null ? COLLECTION_UPDATED_MESSAGE : COLLECTION_CREATED_MESSAGE
+    );
+  } catch (error) {
+    showCollectionError(collectionErrorMessage(error, COLLECTION_SAVE_ERROR_MESSAGE));
+  } finally {
+    if (els.collectionSubmit) els.collectionSubmit.disabled = false;
+  }
+}
+
+/**
+ * «Renombrar»: loads the collection in the form, in «edit» mode (UI-G09).
+ * @param {string} collectionId
+ */
+function handleCollectionRename(collectionId) {
+  const id = String(collectionId ?? '');
+  if (id === '') return;
+  const collection = collections.find((item) => String(item?.id ?? '') === id);
+  if (!collection) return;
+  const source = /** @type {Record<string, unknown>} */ (collection);
+  const name = String(source.name ?? '');
+
+  collectionEditingId = id;
+  if (els.collectionName) els.collectionName.value = name;
+  if (els.collectionDescription) {
+    els.collectionDescription.value = String(source.description ?? '');
+  }
+  setCollectionFormMode('edit');
+  showCollectionError('');
+  showCollectionStatus(`Editando «${name}». Guarda los cambios o cancela.`);
+  if (els.collectionName && typeof els.collectionName.focus === 'function') {
+    els.collectionName.focus();
+  }
+}
+
+/**
+ * «Cancelar» (or Esc): discards the edition in progress and returns to
+ * the «create» mode (UI-G09).
+ */
+function handleCollectionCancel() {
+  resetCollectionForm();
+  if (els.collectionName && typeof els.collectionName.focus === 'function') {
+    els.collectionName.focus();
+  }
+}
+
+/**
+ * «Eliminar»: deletes the collection after confirming. The games are
+ * kept (AC-G19).
+ * @param {string} collectionId
+ * @returns {Promise<void>}
+ */
+async function handleCollectionDelete(collectionId) {
+  const id = String(collectionId ?? '');
+  if (id === '') return;
+  const collection = collections.find((item) => String(item?.id ?? '') === id);
+  const name = collection ? String(collection.name ?? '') : '';
+
+  const confirmed = window.confirm(
+    `¿Eliminar la colección "${name}"? Los juegos no se borran.`
+  );
+  if (!confirmed) return;
+
+  try {
+    await deleteCollection(id);
+    if (collectionEditingId === id) resetCollectionForm();
+    showCollectionError('');
+    showCollectionStatus(COLLECTION_DELETED_MESSAGE);
+  } catch (error) {
+    showCollectionError(
+      collectionErrorMessage(error, COLLECTION_DELETE_ERROR_MESSAGE)
+    );
+  }
+}
+
+/**
+ * «Ver juegos»: filters the library by the collection and opens the
+ * «Mi biblioteca» tab (UI-G09, AC-G19).
+ * @param {string} collectionId
+ */
+function handleCollectionOpen(collectionId) {
+  const id = String(collectionId ?? '');
+  if (id === '') return;
+  const select = els.libraryCollection;
+  if (select) {
+    const exists = Array.from(select.options).some((option) => option.value === id);
+    if (!exists) {
+      const collection = collections.find((item) => String(item?.id ?? '') === id);
+      const option = document.createElement('option');
+      option.value = id;
+      option.textContent = collection ? String(collection.name ?? '') : id;
+      select.appendChild(option);
+    }
+    select.value = id;
+  }
+  libraryFilters = { ...libraryFilters, collection: id };
+  activateTab('library');
+}
+
+/**
+ * Delegated click handler of the collections list: the list is repainted
+ * with every snapshot, so the actions are delegated (UI-G09).
+ * @param {Event} event
+ */
+function handleCollectionsClick(event) {
+  const target = event.target instanceof Element ? event.target : null;
+  if (!target) return;
+  const item = target.closest('[data-game-role="collection-item"]');
+  if (!(item instanceof HTMLElement)) return;
+  const collectionId = item.dataset.collectionId ?? '';
+
+  if (target.closest('[data-game-role="collection-open"]')) {
+    handleCollectionOpen(collectionId);
+    return;
+  }
+  if (target.closest('[data-game-role="collection-rename"]')) {
+    handleCollectionRename(collectionId);
+    return;
+  }
+  if (target.closest('[data-game-role="collection-delete"]')) {
+    void handleCollectionDelete(collectionId);
+  }
+}
+
+/**
+ * Esc cancels the edition in progress (UI-G09).
+ * @param {KeyboardEvent} event
+ */
+function handleCollectionsKeydown(event) {
+  if (event.key !== 'Escape') return;
+  if (collectionEditingId === null) return;
+  event.preventDefault();
+  handleCollectionCancel();
+}
+
+function setupCollections() {
+  ensureCollectionMessageNodes();
+  setCollectionFormMode('create');
+
   if (els.collectionsForm) {
     on(els.collectionsForm, 'submit', (event) => {
       event.preventDefault();
-      // TODO(T-G11): create the collection with `createCollection`.
+      void handleCollectionsSubmit(event);
     });
+    on(els.collectionsForm, 'keydown', handleCollectionsKeydown);
+  }
+  if (els.collectionsList) {
+    on(els.collectionsList, 'click', handleCollectionsClick);
   }
 }
 
@@ -1742,6 +2055,10 @@ function createCollectionItem(collection) {
   const count = collectionGameCount(collection);
   const uid = `${source.id ?? 'collection'}-${++cardCounter}`;
 
+  // El id va en el `data-attribute` del elemento: las acciones se
+  // delegan en la lista (se repinta con cada snapshot).
+  item.dataset.collectionId = String(source.id ?? '');
+
   if (nameElement) {
     setText(nameElement, name);
     nameElement.id = `games-collection-name-${uid}`;
@@ -1759,22 +2076,24 @@ function createCollectionItem(collection) {
     if (openElement.tagName === 'BUTTON') {
       openElement.type = 'button';
       openElement.setAttribute('aria-label', `Ver los juegos de ${name}`);
-      openElement.disabled = true;
-      // TODO(T-G11): wire the «Ver juegos» action to filter the library
-      // by this collection.
+      openElement.disabled = false;
     }
   }
   if (renameElement) {
     renameElement.id = `games-collection-rename-${uid}`;
-    renameElement.disabled = true;
-    if (renameElement.tagName === 'BUTTON') renameElement.type = 'button';
-    // TODO(T-G11): wire the rename action.
+    renameElement.disabled = false;
+    if (renameElement.tagName === 'BUTTON') {
+      renameElement.type = 'button';
+      renameElement.setAttribute('aria-label', `Renombrar o describir la colección ${name}`);
+    }
   }
   if (deleteElement) {
     deleteElement.id = `games-collection-delete-${uid}`;
-    deleteElement.disabled = true;
-    if (deleteElement.tagName === 'BUTTON') deleteElement.type = 'button';
-    // TODO(T-G11): wire the delete action.
+    deleteElement.disabled = false;
+    if (deleteElement.tagName === 'BUTTON') {
+      deleteElement.type = 'button';
+      deleteElement.setAttribute('aria-label', `Eliminar la colección ${name}`);
+    }
   }
   return item;
 }
@@ -3922,19 +4241,29 @@ function setupManualForm() {
     toggle.type = 'button';
     toggle.className = 'btn btn--secondary';
     toggle.textContent = MANUAL_TOGGLE_LABEL;
-    toggle.setAttribute('aria-controls', 'games-manual-form');
-    toggle.setAttribute('aria-expanded', 'false');
     form.parentNode?.insertBefore(toggle, form);
   }
 
-  on(toggle, 'click', () => {
-    const visible = form.hidden;
-    form.hidden = !visible;
-    toggle.setAttribute('aria-expanded', visible ? 'true' : 'false');
-    if (visible && els.manualTitle && typeof els.manualTitle.focus === 'function') {
-      els.manualTitle.focus();
-    }
-  });
+  // `games-manual-open` (UI-G10) y `games-manual-toggle` comparten el
+  // mismo gestor: solo hay un formulario de alta manual.
+  const toggles = [toggle];
+  const manualOpen = byId(MANUAL_OPEN_ID);
+  if (manualOpen) toggles.push(manualOpen);
+
+  for (const node of toggles) {
+    node.setAttribute('aria-controls', 'games-manual-form');
+    node.setAttribute('aria-expanded', form.hidden ? 'false' : 'true');
+    on(node, 'click', () => {
+      const visible = form.hidden;
+      form.hidden = !visible;
+      for (const item of toggles) {
+        item.setAttribute('aria-expanded', visible ? 'true' : 'false');
+      }
+      if (visible && els.manualTitle && typeof els.manualTitle.focus === 'function') {
+        els.manualTitle.focus();
+      }
+    });
+  }
 
   on(form, 'submit', (event) => {
     event.preventDefault();
@@ -4026,6 +4355,8 @@ export function mountGames() {
   libraryFilters = { ...DEFAULT_LIBRARY_FILTERS };
   activeTab = 'catalog';
   cardCounter = 0;
+  collectionEditingId = null;
+  collectionCancelButton = null;
   detail = createDetailState();
   dlcState = createDlcState();
 
@@ -4067,4 +4398,12 @@ export function unmountGames() {
   clearDlcRows();
   dlcState = createDlcState();
   detail = createDetailState();
+  // Nodos creados por la vista en el formulario de colecciones.
+  collectionEditingId = null;
+  collectionCancelButton?.remove();
+  collectionCancelButton = null;
+  els.collectionsError?.remove();
+  els.collectionsStatus?.remove();
+  els.collectionsError = null;
+  els.collectionsStatus = null;
 }
