@@ -426,8 +426,29 @@ cambio de repositorio es el export nuevo `syncSteamPlaytime`.
   `books/{itemId}` (cubre `books` y `notes` anidados con una sola regla limpia
   sin `isValid*`), nuevo `match /book_collections/{id}` con la misma regla;
   matches y funciones previos intactos. Dry-run con waiver sin proyecto activo
-  (patrón T-G14); sintaxis equilibrada y UTF-8 sin BOM. Cerrada; liberada
-  #161 (T-B15).
+   (patrón T-G14); sintaxis equilibrada y UTF-8 sin BOM. Cerrada; liberada
+   #161 (T-B15).
+- T-B15 (#161) completada: 6 índices compuestos de DB-B05 añadidos con
+  `collectionGroup:"books"` (status/isFavorite x genreIds/collectionIds,
+  combinación única y par), 23 índices previos y 3 `fieldOverrides`
+  intactos, sin duplicados (29 índices en total). Dry-run sin proyecto
+  activo (waiver patrón T-G14); JSON validado con `JSON.parse`, UTF-8 sin
+  BOM. Cerrada; sin dependientes inmediatos (T-B20 la consume).
+- T-B16 (#160) completada: `tests/books/helpers.mjs` con `mock.module`
+  sobre `js/config.js` (clave vacía/presente) y fetch falso registrador,
+  más `tests/books/booksApiClient.test.mjs` citando AC-B01/B02/B03/B06/
+  B07/B42 (cero peticiones con clave vacía, `fields`+`limit=20`,
+  `subject:`, mapeo 401/429/404/red/PARSE a `BooksApiError`, ISBN sin
+  guiones, enriquecimiento Google con fallos tragados). 27/27 en verde
+  con `--experimental-test-module-mocks`; 1 ronda de fixes (helper sin
+  uso y aserción redundante eliminados); UTF-8 sin BOM. Cerrada.
+- T-B17 (#163) completada: `tests/books/booksState.test.mjs` sin red con
+  17 tests citando AC-B11..B14, B16, B19, B26..B29, B36, B40 y B41
+  (etiquetas es, read idempotente, progreso null, tope 999, mensajes
+  literales de parsers, filtros+limpiar, saga/ISBN, 8 órdenes con nulls
+  al final y collación es-ES, stats exactas 520/9,0, guiones en vacío,
+  progreso de tarjeta y backfill sin NaN). 17/17 en verde; revision
+  APPROVED sin hallazgos; UTF-8 sin BOM. Cerrada.
 
 ## Cambio «dlc-rawg-resolve» (DLCs por título) — delta en curso
 
@@ -477,9 +498,9 @@ de directorio).
 | T-B12 | dev-frontend | `js/books/booksView.js` | UI-B10, ALG-B05, REQ-B01, REQ-B09 | T-B11 | Alta manual: `books-manual-form` con título obligatorio y errores en español (`books-manual-error`), lookup por ISBN contra Open Library con fallback a alta limpia y `books-isbn-error` (ALG-B05), defecto `to_read`/`null`; alta operativa sin red (AC-B08) y validación con título vacío (AC-B37) | todo |
 | T-B13 | dev-frontend | `js/app.js` | UI-B01, REQ-D2 (MOD), REQ-D3 (MOD) | T-B12 | `#nav-books` alterna `#books-section` de forma excluyente con las otras secciones, `aria-expanded`, `#app-empty` oculto/restaurado con su texto, import de `booksView` sin errores de consola; AC-B24 | todo |
 | T-B14 | devops | `firestore.rules` | SEC-B01..B03, REQ-F2 (MOD) | — | `match /books/{document=**}` owner-only (`isAllowedUser() && isOwner(userId)`) sin funciones `isValid*`, comodín recursivo que cubre `books` y `notes`; `match /book_collections/{id}` con la misma regla limpia; campos opcionales, `null` y docs parciales nunca bloqueados (AC-B31, AC-B22); resto de matches intactos; dry-run sin errores (waiver sin proyecto activo, patrón T-G14); AC-B30 con reglas desplegadas | done |
-| T-B15 | devops | `firestore.indexes.json` | DB-B05, REQ-B15, REQ-F2 (MOD) | T-B14 | 6 índices compuestos de DB-B05 con `collectionGroup:"books"`, estructura existente preservada, sin redundantes; `firebase deploy --only firestore:indexes --dry-run` sin errores (sin proyecto activo: JSON validado + waiver, patrón T-G14) | todo |
-| T-B16 | dev-backend | `tests/books/booksApiClient.test.mjs`, `tests/books/helpers.mjs` | REQ-B16, NFR-B07, AC-B01..B03, AC-B06, AC-B07, AC-B42 | T-B01, T-B02 | `helpers.mjs` con `mock.module` sobre `js/config.js` y `fetch` falso: clave vacía ⇒ 0 peticiones a `googleapis.com` y `NO_API_KEY` sin red (AC-B01), URLs con `fields` y `limit=20` (AC-B02), temáticas con `subject:` (AC-B03), mapeo 401/429/404/red a `BooksApiError`, ISBN con guiones normalizado (AC-B07), enriquecimiento Google (AC-B42) y sus errores ignorados (AC-B06); suite en verde | todo |
-| T-B17 | tech-lead | `tests/books/booksState.test.mjs` | REQ-B16, NFR-B07, AC-B11..B14, AC-B16, AC-B19, AC-B26..B29, AC-B36, AC-B40, AC-B41 | T-B05 | Suite `node:test` sin red: etiquetas es, transición a `read` idempotente (AC-B13), progreso `null` (AC-B14), «+1 relectura» con tope (AC-B19), parsers con mensajes literales (AC-B16), filtros combinados (AC-B26), búsqueda por saga e ISBN (AC-B27), 8 órdenes con nulls al final y collación `es-ES` (AC-B28), stats exactas (AC-B29, AC-B41), progreso en tarjeta (AC-B40), `normalizeBookDoc` sobre doc heredado (AC-B36) | todo |
+| T-B15 | devops | `firestore.indexes.json` | DB-B05, REQ-B15, REQ-F2 (MOD) | T-B14 | 6 índices compuestos de DB-B05 con `collectionGroup:"books"`, estructura existente preservada, sin redundantes; `firebase deploy --only firestore:indexes --dry-run` sin errores (sin proyecto activo: JSON validado + waiver, patrón T-G14) | done (dry-run pendiente de proyecto activo; JSON validado, 29 índices sin duplicados) |
+| T-B16 | dev-backend | `tests/books/booksApiClient.test.mjs`, `tests/books/helpers.mjs` | REQ-B16, NFR-B07, AC-B01..B03, AC-B06, AC-B07, AC-B42 | T-B01, T-B02 | `helpers.mjs` con `mock.module` sobre `js/config.js` y `fetch` falso: clave vacía ⇒ 0 peticiones a `googleapis.com` y `NO_API_KEY` sin red (AC-B01), URLs con `fields` y `limit=20` (AC-B02), temáticas con `subject:` (AC-B03), mapeo 401/429/404/red a `BooksApiError`, ISBN con guiones normalizado (AC-B07), enriquecimiento Google (AC-B42) y sus errores ignorados (AC-B06); suite en verde | done (27/27 en verde; 1 ronda de fixes: helper `installFetchCounter` sin uso eliminado, aserción redundante de `fields` eliminada) |
+| T-B17 | tech-lead | `tests/books/booksState.test.mjs` | REQ-B16, NFR-B07, AC-B11..B14, AC-B16, AC-B19, AC-B26..B29, AC-B36, AC-B40, AC-B41 | T-B05 | Suite `node:test` sin red: etiquetas es, transición a `read` idempotente (AC-B13), progreso `null` (AC-B14), «+1 relectura» con tope (AC-B19), parsers con mensajes literales (AC-B16), filtros combinados (AC-B26), búsqueda por saga e ISBN (AC-B27), 8 órdenes con nulls al final y collación `es-ES` (AC-B28), stats exactas (AC-B29, AC-B41), progreso en tarjeta (AC-B40), `normalizeBookDoc` sobre doc heredado (AC-B36) | done (17/17 en verde; revisión APPROVED sin hallazgos en la suite) |
 | T-B18 | dev-backend | `tests/books/booksRepository.test.mjs`, `tests/books/repository-helpers.mjs` | REQ-B16, NFR-B06, AC-B08..B10, AC-B20, AC-B23, AC-B32, AC-B36, AC-B38, AC-B39 | T-B06 | Doble Firestore en memoria + `mock.module` de `js/firebase.js` y `booksApiClient.js` (patrón `tests/games/`): alta manual sin red (AC-B08), defectos `ol-…`/`gb-…` (AC-B09), dedup por `isbn13`→`openLibraryKey`→`googleBooksId`→título+autor con merge (AC-B10, AC-B38), nota con `createdAt=serverTimestamp()` (AC-B20), estanterías multi-asignación y limpieza en lote (AC-B23), caché `metadataCachedAt` (AC-B32), backfill (AC-B36), notas perezosas (AC-B39), cascada de `notes` en 1 lote (NFR-B06), `SESSION_EXPIRED`; suite en verde | todo |
 | T-B19 | tech-lead | `js/books/booksState.js` (benchmark, sin cambios de API) | NFR-B01, ALG-B01, ALG-B02 | T-B05, T-B09 | Benchmark con 500 documentos sintéticos sobre `computeBooksStats`, `filterBooks` y `sortBooks`: p95 ≤100 ms (`performance.now()`, 20 reps) y render inicial de `#books-section` ≤1 s; valores anotados en el PR; sin regresiones AC-B26, AC-B27, AC-B28 | todo |
 | T-B20 | code-reviewer | (solo lectura) `openspec/changes/books/*.md` + `git diff` | todos los `*-B*` | T-B13, T-B15, T-B16, T-B17, T-B18, T-B19 | Auditoría sin hallazgos abiertos de ambigüedad/testabilidad/cobertura AC (AC-B01..AC-B42 con tarea propietaria); cero inconsistencias de IDs entre specs-delta y tasks; cero tildes rotas o BOM | todo |
