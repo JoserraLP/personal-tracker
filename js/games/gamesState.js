@@ -1165,3 +1165,340 @@ export function findDuplicateGame(snapshot, candidate) {
   );
   return match === undefined ? null : match;
 }
+
+// -------------------------------------------------------------
+// NFR-G01 — Benchmark de rendimiento (solo desarrollo)
+//
+// Mide `computeGamesStats`, `filterGames` y `sortGames` con 500
+// documentos sintéticos: 20 repeticiones y p95 ≤ 100 ms por función.
+// No amplía la API pública del módulo: se ejecuta a mano con
+// `GAMES_BENCH=1 node js/games/gamesState.js` y no tiene efecto alguno
+// al importar el módulo desde la vista o desde los tests.
+//
+// Valores de referencia registrados (28/11/2026, Node v24.14.1 en
+// Windows y Chrome headless a 1280×900): ver la cabecera del PR de
+// T-G15 (#130). Ambos valores (p95 por función y render inicial de
+// `#games-section` tras pulsar «Videojuegos») se anotan allí.
+// -------------------------------------------------------------
+
+/** Documentos sintéticos del benchmark (NFR-G01). */
+const BENCHMARK_DOCUMENTS = 500;
+
+/** Repeticiones del benchmark (NFR-G01). */
+const BENCHMARK_REPETITIONS = 20;
+
+/** Presupuesto de p95 en milisegundos (NFR-G01). */
+const BENCHMARK_P95_BUDGET_MS = 100;
+
+/** Géneros RAWG usados por la biblioteca sintética (D-G08). */
+const BENCHMARK_GENRES = Object.freeze([
+  "Action",
+  "RPG",
+  "Indie",
+  "Strategy",
+  "Adventure",
+  "Shooter",
+]);
+
+/** Estados internos barajados en la biblioteca sintética (DB-G01). */
+const BENCHMARK_STATUSES = Object.freeze([
+  "backlog",
+  "playing",
+  "completed",
+  "dropped",
+  "wishlist",
+]);
+
+/**
+ * Generador pseudoaleatorio determinista (LCG): el benchmark da el
+ * mismo conjunto de documentos en cada ejecución.
+ *
+ * @param {number} [seed]
+ * @returns {() => number} Número en [0, 1).
+ */
+function createBenchmarkRandom(seed = 20261128) {
+  let value = seed >>> 0;
+
+  return () => {
+    value = (value * 1664525 + 1013904223) >>> 0;
+    return value / 4294967296;
+  };
+}
+
+/**
+ * Crea la biblioteca sintética de NFR-G01 con la forma de un juego
+ * normalizado (`normalizeGameDoc`).
+ *
+ * @param {number} [count]
+ * @returns {Array<Record<string, unknown>>}
+ */
+function createBenchmarkGames(count = BENCHMARK_DOCUMENTS) {
+  const random = createBenchmarkRandom();
+  const pick = (list) => list[Math.floor(random() * list.length)];
+  const baseMillis = 1764547200000; // 2025-12-01T00:00:00Z
+  const dayMillis = 86400000;
+  const library = [];
+
+  for (let index = 0; index < count; index += 1) {
+    const title = `Juego ${index} ${pick(["Ámbar", "Ñandú", "Zeta", "Índigo"])}`;
+
+    library.push(
+      normalizeGameDoc({
+        id: `bench-${String(index).padStart(4, "0")}`,
+        title,
+        status: pick(BENCHMARK_STATUSES),
+        owned: random() < 0.7,
+        isFavorite: random() < 0.25,
+        genres: [pick(BENCHMARK_GENRES), pick(BENCHMARK_GENRES)],
+        collectionIds:
+          random() < 0.5 ? [`col-${1 + Math.floor(random() * 2)}`] : [],
+        platform: pick(PLATFORM_VALUES),
+        playtimeMinutes: Math.floor(random() * 6000),
+        ownedDlcCount: Math.floor(random() * 5),
+        userRating: random() < 0.3 ? null : Math.round(random() * 20) / 2,
+        metacritic: random() < 0.2 ? null : Math.floor(random() * 101),
+        rawgRating: random() < 0.2 ? null : Math.round(random() * 50) / 10,
+        releaseYear: 1990 + Math.floor(random() * 35),
+        addedAt: baseMillis - index * dayMillis,
+        lastPlayedAt:
+          random() < 0.3 ? null : baseMillis - (index * dayMillis) / 2,
+      })
+    );
+  }
+
+  return library;
+}
+
+/**
+ * Percentil por rango más cercano (nearest-rank), sin interpolación
+ * entre muestras. Sin muestras es un error: un p95 = 0 daría un PASS
+ * falso.
+ *
+ * @param {number[]} values
+ * @param {number} fraction 0–1.
+ * @returns {number}
+ * @throws {Error} Si no hay muestras.
+ */
+function benchmarkPercentile(values, fraction) {
+  if (values.length === 0) {
+    throw new Error("El benchmark no tiene muestras que medir.");
+  }
+
+  const sorted = values.slice().sort((a, b) => a - b);
+  const rank = Math.ceil(fraction * sorted.length) - 1;
+  const index = Math.min(Math.max(rank, 0), sorted.length - 1);
+  return sorted[index];
+}
+
+/**
+ * Una pasada completa del pipeline de NFR-G01, cronometrando por
+ * separado las tres funciones: estadísticas de la biblioteca completa,
+ * filtro combinado (AC-G26) y orden en sus siete variantes (AC-G27)
+ * sobre los 500 documentos.
+ *
+ * @param {Array<Record<string, unknown>>} library
+ * @param {() => number} now
+ * @returns {{
+ *   stats: Record<string, unknown>,
+ *   statsMs: number,
+ *   filterMs: number,
+ *   sortMs: number,
+ *   filtered: number,
+ *   sorted: number
+ * }}
+ */
+function runGamesBenchmarkPass(library, now) {
+  const statsStart = now();
+  const stats = computeGamesStats(library);
+  const statsMs = now() - statsStart;
+
+  const filterStart = now();
+
+  // AC-G26: estado + plataforma + propiedad + género + colección + nota.
+  const combined = filterGames(library, {
+    status: "completed",
+    platform: "Steam",
+    owned: true,
+    genre: "Action",
+    collection: "col-1",
+    query: "juego",
+  });
+
+  // AC-G26: «Limpiar filtros» devuelve la lista completa.
+  const cleared = filterGames(library, {});
+
+  // Búsqueda sobre `title` con normalización NFD.
+  const searched = filterGames(library, { query: "juego 4" });
+
+  const filterMs = now() - filterStart;
+
+  const sortStart = now();
+  let sorted = 0;
+
+  // AC-G27: las siete claves de orden, incluido el desempate por título.
+  for (const option of SORT_OPTIONS) {
+    sorted += sortGames(library, option.value).length;
+  }
+
+  const sortMs = now() - sortStart;
+
+  return {
+    stats,
+    statsMs,
+    filterMs,
+    sortMs,
+    filtered: combined.length + cleared.length + searched.length,
+    sorted,
+  };
+}
+
+/**
+ * Ejecuta el benchmark de NFR-G01 y devuelve las muestras en ms por
+ * función.
+ *
+ * @param {number} [repetitions]
+ * @returns {{
+ *   documents: number,
+ *   repetitions: number,
+ *   samples: {stats: number[], filter: number[], sort: number[]},
+ *   p95: {stats: number, filter: number, sort: number},
+ *   max: {stats: number, filter: number, sort: number},
+ *   median: {stats: number, filter: number, sort: number},
+ *   budget: number,
+ *   passed: boolean,
+ *   filtered: number,
+ *   sorted: number
+ * }}
+ */
+function runGamesBenchmark(repetitions = BENCHMARK_REPETITIONS) {
+  const library = createBenchmarkGames();
+
+  // Sin `performance.now()` no hay resolución sub-milisegundo: usar
+  // `Date.now()` falsearía las muestras, así que el benchmark aborta.
+  if (
+    typeof performance === "undefined" ||
+    typeof performance.now !== "function"
+  ) {
+    throw new Error("El benchmark de NFR-G01 requiere performance.now().");
+  }
+
+  const now = () => performance.now();
+
+  // Una pasada de calentamiento (JIT) que no entra en las muestras.
+  const warmup = runGamesBenchmarkPass(library, now);
+
+  const samples = { stats: [], filter: [], sort: [] };
+  let lastResult = warmup;
+
+  for (let index = 0; index < repetitions; index += 1) {
+    lastResult = runGamesBenchmarkPass(library, now);
+    samples.stats.push(lastResult.statsMs);
+    samples.filter.push(lastResult.filterMs);
+    samples.sort.push(lastResult.sortMs);
+  }
+
+  const p95 = {
+    stats: benchmarkPercentile(samples.stats, 0.95),
+    filter: benchmarkPercentile(samples.filter, 0.95),
+    sort: benchmarkPercentile(samples.sort, 0.95),
+  };
+  const max = {
+    stats: benchmarkPercentile(samples.stats, 1),
+    filter: benchmarkPercentile(samples.filter, 1),
+    sort: benchmarkPercentile(samples.sort, 1),
+  };
+  const median = {
+    stats: benchmarkPercentile(samples.stats, 0.5),
+    filter: benchmarkPercentile(samples.filter, 0.5),
+    sort: benchmarkPercentile(samples.sort, 0.5),
+  };
+  const budget = BENCHMARK_P95_BUDGET_MS;
+  const complete = samples.stats.length === BENCHMARK_REPETITIONS;
+
+  return {
+    documents: library.length,
+    repetitions: samples.stats.length,
+    samples,
+    p95,
+    max,
+    median,
+    budget,
+    passed:
+      complete &&
+      p95.stats <= budget &&
+      p95.filter <= budget &&
+      p95.sort <= budget,
+    filtered: lastResult.filtered,
+    sorted: lastResult.sorted,
+  };
+}
+
+/**
+ * Punto de entrada manual del benchmark (NFR-G01). No se exporta: la
+ * API pública del módulo no cambia.
+ *
+ * @returns {void}
+ */
+function reportGamesBenchmark() {
+  const result = runGamesBenchmark();
+  const label = result.passed ? "PASS" : "FAIL";
+  const round = (value) => Math.round(value * 1000) / 1000;
+
+  console.log(
+    `[NFR-G01] ${label} p95 stats=${round(result.p95.stats)} ms, ` +
+      `filtros=${round(result.p95.filter)} ms y orden=${round(
+        result.p95.sort
+      )} ms (≤ ${result.budget} ms por función), ${result.documents} ` +
+      `documentos, ${result.repetitions} repeticiones`
+  );
+  console.log(
+    `[NFR-G01-JSON] ${JSON.stringify({
+      documents: result.documents,
+      repetitions: result.repetitions,
+      p95Ms: {
+        stats: round(result.p95.stats),
+        filter: round(result.p95.filter),
+        sort: round(result.p95.sort),
+      },
+      medianMs: {
+        stats: round(result.median.stats),
+        filter: round(result.median.filter),
+        sort: round(result.median.sort),
+      },
+      maxMs: {
+        stats: round(result.max.stats),
+        filter: round(result.max.filter),
+        sort: round(result.max.sort),
+      },
+      budgetMs: result.budget,
+      passed: result.passed,
+      filteredCount: result.filtered,
+      sortedCount: result.sorted,
+      samplesMs: {
+        stats: result.samples.stats.map(round),
+        filter: result.samples.filter.map(round),
+        sort: result.samples.sort.map(round),
+      },
+    })}`
+  );
+}
+
+// El benchmark solo se ejecuta al lanzar este módulo como script
+// principal (`GAMES_BENCH=1 node js/games/gamesState.js`). La
+// comprobación de `process.argv[1]` impide que se dispare al importarlo
+// desde `gamesView.js`, los tests u otra herramienta.
+const benchmarkEntryFile =
+  typeof process !== "undefined" &&
+  process &&
+  Array.isArray(process.argv) &&
+  typeof process.argv[1] === "string"
+    ? process.argv[1]
+    : "";
+
+if (
+  benchmarkEntryFile.endsWith("gamesState.js") &&
+  process.env &&
+  process.env.GAMES_BENCH === "1"
+) {
+  reportGamesBenchmark();
+}

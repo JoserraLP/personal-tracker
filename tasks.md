@@ -106,7 +106,7 @@ T-G15 se lista antes que las suites y la auditoría porque la validan
 | T-G12 | dev-frontend | `js/app.js` | UI-G01, REQ-D2 (MOD), REQ-D3 (MOD) | T-G11 | `#nav-games` alterna `#games-section` excluyente con películas y series, `aria-expanded`, `#app-empty` conservado; AC-G25 | done |
 | T-G13 | devops | `firestore.rules` | SEC-G01, SEC-G02, SEC-G03, REQ-F2 (MOD) | — | `match /games/{document=**}` y `/game_collections` owner-only sin `isValid*`; resto intacto; dry-run sin errores; AC-G29, AC-G30 | done |
 | T-G14 | devops | `firestore.indexes.json` | DB-G05, REQ-G15, REQ-F2 (MOD) | T-G13 | 6 índices compuestos de DB-G05 (`collectionGroup:"games"`), sin redundantes; dry-run sin errores | done (dry-run pendiente de proyecto activo; JSON validado) |
-| T-G15 | tech-lead | `js/games/gamesState.js` (benchmark, sin cambios de API) | NFR-G01, ALG-G01, ALG-G02 | T-G05, T-G09 | Benchmark 500 docs: p95 ≤100 ms y render ≤1 s anotados en el PR; sin regresiones AC-G26, AC-G27, AC-G28 | todo |
+| T-G15 | tech-lead | `js/games/gamesState.js` (benchmark, sin cambios de API) | NFR-G01, ALG-G01, ALG-G02 | T-G05, T-G09 | Benchmark 500 docs: p95 ≤100 ms y render ≤1 s anotados en el PR; sin regresiones AC-G26, AC-G27, AC-G28 | done |
 | T-G16 | dev-backend | `tests/games/gamesApiClient.test.mjs`, `tests/games/helpers.mjs` | REQ-G16, NFR-G07, AC-G01, AC-G02, AC-G05, AC-G06, AC-G12, AC-G13 | T-G01, T-G02 | Suite con `mock.module` y fetch falso: `NO_API_KEY` sin red, URLs con `key`/`dates`, mapeo de errores, additions 404 ⇒ `[]`, helpers Steam, `validateSteamId`; 14/14 en verde con `--experimental-test-module-mocks`; 2 rondas de fixes (guard `installFetchCounter` sin red, cero escrituras tras NETWORK en AC-G13) | done |
 | T-G17 | tech-lead | `tests/games/gamesState.test.mjs` | REQ-G16, NFR-G07, AC-G09, AC-G11, AC-G15, AC-G16, AC-G17, AC-G24, AC-G26, AC-G27, AC-G28, AC-G37 | T-G05 | Suite sin red: etiquetas, `findDuplicateGame`, transiciones (idempotencia AC-G15), parsers con mensajes literales, filtros, 7 órdenes con nulls al final, stats exactas AC-G28, `normalizeGameDoc` (AC-G37) + límites «0»/«10»; 18/18 en verde | done |
 | T-G18 | dev-backend | `tests/games/gamesRepository.test.mjs`, `tests/games/repository-helpers.mjs` | REQ-G16, NFR-G06, AC-G07, AC-G10, AC-G11, AC-G19, AC-G20, AC-G21, AC-G23, AC-G34 | T-G06 | Doble Firestore en memoria + `mock.module`: upsert, sync Steam, dedup, colecciones, import DLC en un lote, toggle, alta manual DLC, cascada, `SESSION_EXPIRED` en todos los puntos de entrada + cero lotes si NETWORK (AC-G13); 13/13 en verde; 2 rondas de fixes | done |
@@ -311,3 +311,15 @@ T-G15 se lista antes que las suites y la auditoría porque la validan
   parseo, cubierta por la suite). qa: `tests/games/ac-g25-nav-games.test.mjs`
   nuevo 7/7 (AC-G25 completo, 0 errores de consola), AC-S23 7/7 y suite
   `tests/games/` 61/61 en verde. Cerrada; liberada #130 (T-G15).
+- T-G15 (#130) completada: benchmark NFR-G01 en `js/games/gamesState.js`
+  (sección interna no exportada, patrón T-S15: 500 docs sintéticos con LCG
+  semillado, warmup + 20 reps, p95 nearest-rank, entrada `GAMES_BENCH=1`,
+  salida en español). Valores: p95 `computeGamesStats` 1,38-1,73 ms,
+  `filterGames` 5,09-5,16 ms, `sortGames` 10,50-10,70 ms (presupuesto
+  ≤100 ms, 2 ejecuciones estables) y render inicial de `#games-section` con
+  500 tarjetas = 34,5-40,7 ms en Chrome headless con repository/API
+  stubbeados (presupuesto ≤1 s; harness ad-hoc en temp, no commiteado).
+  API exportada intacta (35 exports, solo privados nuevos); suite
+  `tests/games/gamesState.test.mjs` 18/18 en verde (sin regresiones
+  AC-G26/G27/G28); UTF-8 sin BOM. Sin rondas de fix. Cerrada; liberada
+  #134 (T-G19).
