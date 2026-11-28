@@ -79,6 +79,41 @@ export function installFetchMock(payload = { count: 0, page: 1, results: [] }) {
   return calls;
 }
 
+/**
+ * Installs a guard `fetch` for tests that must perform zero network calls.
+ * Any request is recorded and then fails, so an unexpected call surfaces as
+ * a test failure instead of silently hitting the real network. Mutation
+ * methods (POST/PUT/PATCH/DELETE) are also tracked as writes to prove that
+ * an operation left the library untouched.
+ *
+ * @returns {{
+ *   calls: { url: string, init: object }[],
+ *   writes: { url: string, init: object }[],
+ *   restore: () => void,
+ * }}
+ */
+export function installFetchCounter() {
+  const calls = [];
+  const writes = [];
+  const original = globalThis.fetch;
+
+  globalThis.fetch = async (url, init = {}) => {
+    const entry = { url: String(url), init };
+    const method = String(init.method ?? "GET").toUpperCase();
+    calls.push(entry);
+    if (method !== "GET" && method !== "HEAD") writes.push(entry);
+    throw new Error(`No network allowed in tests: ${entry.url}`);
+  };
+
+  return {
+    calls,
+    writes,
+    restore() {
+      globalThis.fetch = original;
+    },
+  };
+}
+
 /** Non-OK HTTP response (401, 404, 429, …). */
 export function httpError(status) {
   return { ok: false, status, json: async () => ({ detail: "error" }) };

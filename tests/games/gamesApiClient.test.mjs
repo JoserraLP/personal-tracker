@@ -13,6 +13,7 @@ import {
   assertGamesRejection,
   detailFixture,
   httpError,
+  installFetchCounter,
   installFetchMock,
   loadGamesClient,
   pagedResults,
@@ -32,7 +33,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 test("AC-G01 · no RAWG key means NO_API_KEY with the exact message and zero requests", async () => {
   const client = await loadGamesClient({ rawgApiKey: "" });
-  const calls = installFetchMock();
+  const { calls } = installFetchCounter();
 
   assert.equal(client.isRawgConfigured(), false);
 
@@ -60,7 +61,7 @@ test("AC-G01 · no RAWG key means NO_API_KEY with the exact message and zero req
 
 test("AC-G01 · NO_API_KEY prevails over short queries while helpers keep working", async () => {
   const client = await loadGamesClient({ rawgApiKey: "   " });
-  const calls = installFetchMock();
+  const { calls } = installFetchCounter();
 
   await assertGamesRejection(client.searchGames("H"), "NO_API_KEY", NO_KEY_MESSAGE);
   assert.equal(calls.length, 0);
@@ -127,7 +128,7 @@ test("AC-G02 · searching «Hades» sends key/search/page to RAWG and maps title
 
 test("AC-G05 · Steam header/store helpers build the exact CDN and store URLs", async () => {
   const client = await loadGamesClient();
-  const calls = installFetchMock();
+  const { calls } = installFetchCounter();
 
   assert.equal(
     client.steamHeaderUrl(730),
@@ -261,7 +262,7 @@ test("AC-G12 · validateSteamId rejects «abc» with STEAM_ID_INVALID and no req
     rawgApiKey: TEST_API_KEY,
     steamProxyUrl: TEST_STEAM_PROXY,
   });
-  const calls = installFetchMock();
+  const { calls } = installFetchCounter();
 
   const invalidSteamId = (raw) =>
     assert.throws(
@@ -302,9 +303,7 @@ test("AC-G13 · offline Steam proxy rejects with NETWORK and the expected reques
     rawgApiKey: TEST_API_KEY,
     steamProxyUrl: `${TEST_STEAM_PROXY}/`,
   });
-  const calls = installFetchMock(() => {
-    throw new TypeError("fetch failed");
-  });
+  const { calls, writes } = installFetchCounter();
 
   await assertGamesRejection(
     client.fetchOwnedSteamGames(VALID_STEAM_ID),
@@ -318,6 +317,13 @@ test("AC-G13 · offline Steam proxy rejects with NETWORK and the expected reques
     `${TEST_STEAM_PROXY}/owned?steamid=${VALID_STEAM_ID}`
   );
   assert.equal(calls[0].init.method, "GET");
+  // AC-G13: the failed sync leaves the library intact (zero writes).
+  assert.equal(writes.length, 0, "offline sync must not write any document");
+  assert.equal(
+    calls.filter((call) => String(call.init.method).toUpperCase() !== "GET")
+      .length,
+    0
+  );
 });
 
 // -------------------------------------------------------------

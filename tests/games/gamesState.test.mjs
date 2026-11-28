@@ -22,8 +22,6 @@ import {
   parseUserRating,
   PlaytimeError,
   UserRatingError,
-  PLAYTIME_ERROR_MESSAGE,
-  USER_RATING_ERROR_MESSAGE,
   filterGames,
   DEFAULT_LIBRARY_FILTERS,
   sortGames,
@@ -225,7 +223,8 @@ test("AC-G16 · invalid playtime throws the exact Spanish message", () => {
       (error) =>
         error instanceof PlaytimeError &&
         error.code === "INVALID_PLAYTIME" &&
-        error.message === PLAYTIME_ERROR_MESSAGE
+        error.message ===
+          "Introduce las horas jugadas, en positivo (admite decimales)."
     );
   }
 });
@@ -236,6 +235,8 @@ test("AC-G17 · parseUserRating accepts comma decimals and empty as null", () =>
   assert.equal(parseUserRating("7.5"), 7.5);
   assert.equal(parseUserRating(""), null);
   assert.equal(parseUserRating(null), null);
+  assert.equal(parseUserRating("0"), 0);
+  assert.equal(parseUserRating("10"), 10);
 });
 
 test("AC-G17 · invalid rating throws the exact Spanish message", () => {
@@ -245,7 +246,7 @@ test("AC-G17 · invalid rating throws the exact Spanish message", () => {
       (error) =>
         error instanceof UserRatingError &&
         error.code === "INVALID_USER_RATING" &&
-        error.message === USER_RATING_ERROR_MESSAGE
+        error.message === "Introduce una nota entre 0 y 10, en medios puntos."
     );
   }
 });

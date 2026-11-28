@@ -37,7 +37,9 @@ import {
   isServerTimestamp,
   setOwnedSteamResponse,
   setRawgAdditionsResponse,
+  setRawgConfigured,
   getRawgAdditionsCalls,
+  FakeGamesApiError,
 } from "./repository-helpers.mjs";
 
 const repo = await loadRepository();
@@ -455,6 +457,41 @@ test("AC-G20 · a failed import writes nothing and importAdditions retries witho
   assert.ok(isServerTimestamp(parent.dlcsSyncedAt));
 });
 
+test("AC-G20 · manual games and an unconfigured RAWG client issue 0 /additions requests", async () => {
+  seedGame("manual", baseGameDoc({ title: "Juego local", rawgId: null }));
+  seedGame(
+    "5286",
+    baseGameDoc({
+      source: "rawg",
+      rawgId: 5286,
+      title: "The Witcher 3",
+      dlcsSyncedAt: null,
+    })
+  );
+
+  const manual = await repo.ensureDlcsLoaded("manual");
+
+  assert.equal(manual.imported, false);
+  assert.equal(manual.added, 0);
+  assert.equal(
+    getRawgAdditionsCalls().length,
+    0,
+    "rawgId:null performs 0 /additions requests"
+  );
+
+  setRawgConfigured(false);
+  const unconfigured = await repo.ensureDlcsLoaded("5286");
+
+  assert.equal(unconfigured.imported, false);
+  assert.equal(unconfigured.added, 0);
+  assert.equal(
+    getRawgAdditionsCalls().length,
+    0,
+    "isRawgConfigured()===false performs 0 /additions requests"
+  );
+  assert.equal(countDlcDocs("5286"), 0, "no DLC docs without a RAWG client");
+});
+
 // -------------------------------------------------------------
 // AC-G21 / NFR-G06 — owned toggle recalculates parent counters
 // -------------------------------------------------------------
@@ -554,8 +591,17 @@ test("SESSION_EXPIRED · every entry point rejects without auth.currentUser", as
     error.name === "GamesRepositoryError" &&
     error.code === "SESSION_EXPIRED";
 
+  // Reads and subscriptions.
   await assert.rejects(repo.listGames(), isSessionExpired);
   await assert.rejects(repo.getGame("g1"), isSessionExpired);
+  assert.throws(() => repo.subscribeGames(() => {}), isSessionExpired);
+  assert.throws(() => repo.subscribeGame("g1", () => {}), isSessionExpired);
+  await assert.rejects(repo.listDlcs("g1"), isSessionExpired);
+  assert.throws(() => repo.subscribeDlcs("g1", () => {}), isSessionExpired);
+  await assert.rejects(repo.listCollections(), isSessionExpired);
+  assert.throws(() => repo.subscribeCollections(() => {}), isSessionExpired);
+
+  // Adds.
   await assert.rejects(
     repo.addManual({ title: "Juego local" }),
     isSessionExpired
@@ -568,7 +614,105 @@ test("SESSION_EXPIRED · every entry point rejects without auth.currentUser", as
     repo.syncSteamLibrary(STEAM_ID, []),
     isSessionExpired
   );
+  await assert.rejects(repo.ensureDetailCached("g1"), isSessionExpired);
   await assert.rejects(repo.deleteGame("g1"), isSessionExpired);
 
+  // Game mutations.
+  await assert.rejects(repo.setStatus("g1", "playing"), isSessionExpired);
+  await assert.rejects(repo.setPlaytime("g1", 10), isSessionExpired);
+  await assert.rejects(
+    repo.updatePersonal("g1", { userRating: 8 }),
+    isSessionExpired
+  );
+  await assert.rejects(repo.setFavorite("g1", true), isSessionExpired);
+  await assert.rejects(repo.setOwned("g1", true), isSessionExpired);
+  await assert.rejects(repo.setPlatform("g1", "Steam"), isSessionExpired);
+  await assert.rejects(repo.setStore("g1", "Steam"), isSessionExpired);
+  await assert.rejects(repo.incrementCompletion("g1"), isSessionExpired);
+  await assert.rejects(repo.decrementCompletion("g1"), isSessionExpired);
+  await assert.rejects(repo.setCollections("g1", []), isSessionExpired);
+
+  // DLC entry points.
+  await assert.rejects(
+    repo.ensureDlcsLoaded("g1"),
+    isSessionExpired
+  );
+  await assert.rejects(repo.importAdditions("g1"), isSessionExpired);
+  await assert.rejects(
+    repo.addDlcManual("g1", { title: "DLC local" }),
+    isSessionExpired
+  );
+  await assert.rejects(
+    repo.setDlcOwned("g1", "d1", true),
+    isSessionExpired
+  );
+  await assert.rejects(
+    repo.setDlcStatus("g1", "d1", "completed"),
+    isSessionExpired
+  );
+  await assert.rejects(
+    repo.setDlcFavorite("g1", "d1", true),
+    isSessionExpired
+  );
+  await assert.rejects(
+    repo.updateDlcPersonal("g1", "d1", { userRating: 8 }),
+    isSessionExpired
+  );
+  await assert.rejects(repo.deleteDlc("g1", "d1"), isSessionExpired);
+
+  // Collections entry points.
+  await assert.rejects(
+    repo.createCollection({ name: "Souls" }),
+    isSessionExpired
+  );
+  await assert.rejects(
+    repo.updateCollection("c1", { name: "Souls" }),
+    isSessionExpired
+  );
+  await assert.rejects(repo.deleteCollection("c1"), isSessionExpired);
+
+  assert.equal(batches.length, 0, "no batch may commit without a session");
   assert.equal(countGameDocs(), 0, "no writes without a session");
+  assert.equal(countDlcDocs("g1"), 0, "no DLC writes without a session");
+  assert.equal(
+    countCollectionDocs(),
+    0,
+    "no collection writes without a session"
+  );
+});
+
+// -------------------------------------------------------------
+// AC-G13 — Steam sync stays atomic when the proxy is offline
+// -------------------------------------------------------------
+
+test("AC-G13 · syncSteamLibrary propagates NETWORK and leaves stored docs untouched", async () => {
+  const existing = baseGameDoc({
+    source: "steam",
+    steamAppId: 730,
+    title: "Counter-Strike 2",
+    owned: true,
+    playtimeMinutes: 120,
+  });
+  seedGame("steam-730", existing);
+
+  setOwnedSteamResponse(() => {
+    throw new FakeGamesApiError("NETWORK", "No se pudo conectar.");
+  });
+
+  await assert.rejects(
+    repo.syncSteamLibrary(STEAM_ID, [existing]),
+    (error) => {
+      assert.equal(error.name, "GamesApiError");
+      assert.equal(error.code, "NETWORK");
+      return true;
+    }
+  );
+
+  assert.equal(batches.length, 0, "an offline sync commits no batch");
+  assert.equal(countGameDocs(), 1, "the library keeps its documents");
+  assert.deepEqual(
+    getStoredGame("steam-730"),
+    existing,
+    "the stored document is unchanged"
+  );
 });
