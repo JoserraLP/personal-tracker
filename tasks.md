@@ -99,7 +99,7 @@ T-G15 se lista antes que las suites y la auditoría porque la validan
 | T-G05 | tech-lead | `js/games/gamesState.js` | ALG-G01, ALG-G02, ALG-G03, ALG-G09, ALG-G10, ALG-G11, UI-G11, D-G08, D-G14, D-G15, REQ-G17 | — | Funciones puras `computeGamesStats`, `filterGames`, `sortGames`, `setStatus`, `incrementCompletion`, `decrementCompletion`, `parsePlaytimeHours`, `parseUserRating`, `findDuplicateGame`, `normalizeGameDoc` y mapas `STATUS_LABELS`, `DLC_STATUS_LABELS`, `OWNED_LABELS`, `GENRE_LABELS_ES`, `PLATFORM_OPTIONS`, `SORT_OPTIONS`; nulls al final, collación `es-ES`; AC-G09, AC-G11, AC-G15, AC-G16, AC-G17, AC-G24, AC-G26, AC-G27, AC-G28, AC-G37 | done |
 | T-G06 | dev-backend | `js/games/gamesRepository.js` | DB-G01..G04, SEC-G03, ALG-G04, ALG-G06, ALG-G08, ALG-G11, NFR-G06, REQ-G04, REQ-G07, REQ-G09, REQ-G17, D-G15 | T-G01, T-G05 | CRUD de `users/{uid}/games`, `dlcs` y `game_collections` vía `auth.currentUser`; `addFromRawg` upsert (AC-G07); `addManual` sin red (AC-G08); `syncSteamLibrary` con `findDuplicateGame` y lotes ≤400 (AC-G10, AC-G11); contadores DLC recalculados en el mismo batch y `dlcsSyncedAt` solo si termina bien (AC-G20, AC-G21); `ensureDetailCached` 30 días (AC-G31); backfill docs heredados (AC-G37); cascada de borrado (AC-G19, AC-G34); `SESSION_EXPIRED`; UTF-8 sin BOM | done |
 | T-G07 | dev-frontend | `js/games/gamesView.js` | UI-G01, UI-G02, UI-G03, UI-G04, ALG-G01, ALG-G05, REQ-G12, REQ-G14 | T-G03, T-G05 | `mountGames()`: 3 pestañas con `aria-selected`, stats en español (AC-G28), catálogo con búsqueda instantánea (debounce 300 ms, ≥2 chars) y avisos ALG-G05 (AC-G01, AC-G06), tarjetas (AC-G05), estados error/vacío (AC-G03) | done |
-| T-G08 | dev-frontend | `js/games/gamesView.js` | UI-G05, ALG-G02, ALG-G04, REQ-G13, D-G06, D-G07 | T-G07 | Mi biblioteca: filtros combinables, 7 órdenes, contador, Steam sync con validación SteamID64 (AC-G12) y resumen (AC-G10, AC-G36), aviso sin red (AC-G13), favorito (AC-G14), filtros visibles (AC-G26, AC-G27) | todo |
+| T-G08 | dev-frontend | `js/games/gamesView.js` | UI-G05, ALG-G02, ALG-G04, REQ-G13, D-G06, D-G07 | T-G07 | Mi biblioteca: filtros combinables, 7 órdenes, contador, Steam sync con validación SteamID64 (AC-G12) y resumen (AC-G10, AC-G36), aviso sin red (AC-G13), favorito (AC-G14), filtros visibles (AC-G26, AC-G27) | done |
 | T-G09 | dev-frontend | `js/games/gamesView.js` | UI-G06, ALG-G03, ALG-G06, ALG-G09, D-G13, REQ-G03, REQ-G05, REQ-G06, REQ-G07, REQ-G08 | T-G08 | Ficha `<dialog>`: metadatos (AC-G04), notas separadas, enlaces tienda/RAWG ocultos si null, guardado inmediato, horas con coma (AC-G16), partidas ±1 (AC-G15), fechas, nota 0–10 medios puntos (AC-G17), reseña spoiler (AC-G18), colecciones (AC-G19), caché 30 días (AC-G31), alta manual (AC-G08), aviso sin guardar (AC-G33) | todo |
 | T-G10 | dev-frontend | `js/games/gamesView.js` | UI-G07, UI-G08, ALG-G08, REQ-G09, REQ-G10, D-G04, D-G11 | T-G09 | Bloque DLCs: carga perezosa con `dlcsSyncedAt` y reintento si falla (AC-G20), contador «N de M» (AC-G21), filtros (AC-G22), fila completa, alta manual con notas → `userReview` (AC-G23), estados es | todo |
 | T-G11 | dev-frontend | `js/games/gamesView.js` | UI-G09, UI-G10, DB-G03, REQ-G02, REQ-G11 | T-G10 | Colecciones: crear/renombrar/describir/eliminar, recuento, filtrado; alta manual con validación es (AC-G08); AC-G19 | todo |
@@ -249,3 +249,16 @@ T-G15 se lista antes que las suites y la auditoría porque la validan
   `firebase deploy --only firestore:rules --dry-run` compilado sin errores ni
   warnings; AC-G29 y AC-G30 PASS con emulador Firestore +
   `@firebase/rules-unit-testing` (13/13 checks). Cerrada; liberada #129 (T-G14).
+- T-G08 (#123) completada: mi biblioteca de juegos en `js/games/gamesView.js`
+  con filtros combinables (estado all/favorites, plataforma, owned, género,
+  colección), «Limpiar filtros», 7 órdenes vía `sortGames`, contador
+  «1 juego»/«N juegos» (AC-G26, AC-G27); Steam sync con SteamID64 en
+  `localStorage` (`personal-tracker.steamId`, D-G06), validación local de 17
+  dígitos antes de red con error en `#games-steam-id-error` sin petición
+  (AC-G12), resumen por segmentos singular/plural en `#games-sync-status`
+  (AC-G10, AC-G36), avisos es-ES en `#games-steam-warning` (AC-G13), favorito
+  de tarjeta (AC-G14). 1 ronda de fixes (3 LOW de code-reviewer: fallback
+  es-ES para errores no-GamesApiError, listener `change` redundante,
+  `hydrateSteamId` valida con `extractSteamId`). Re-review APPROVED; qa:
+  6/6 AC PASS; suites `tests/games/` 45/45 en verde. Cerrada; liberada #124
+  (T-G09).

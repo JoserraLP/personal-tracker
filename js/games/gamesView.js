@@ -1,9 +1,10 @@
 /**
  * @file Games section view: catalog, library and collections.
  *
- * Covers UI-G01..UI-G04 (tabs, stats, catalog, cards), ALG-G01 (stats),
- * ALG-G05 (RAWG notices), REQ-G12 (library filters) and REQ-G14 (Steam
- * sync).
+ * Covers UI-G01..UI-G05 (tabs, stats, catalog, cards, library), ALG-G01
+ * (stats), ALG-G02 (library filters and sort), ALG-G04 (Steam sync),
+ * ALG-G05 (RAWG notices), REQ-G12 (library), REQ-G13 (filters and sort),
+ * REQ-G14 (Steam sync) and D-G06 (SteamID64 in `localStorage`).
  *
  * Conventions: ESM module, English code and comments, Spanish UI strings,
  * UTF-8 without BOM. Every listener registered here is removed again by
@@ -16,6 +17,7 @@ import {
   fetchTopRated,
   fetchRecentReleases,
   isRawgConfigured,
+  isSteamConfigured,
   validateSteamId,
   GamesApiError,
 } from './gamesApiClient.js';
@@ -81,6 +83,26 @@ const STEAM_SYNC_ERROR_MESSAGE =
   'No se pudo conectar con Steam. Inténtalo de nuevo más tarde.';
 const STEAM_SYNCING_MESSAGE = 'Sincronizando con Steam…';
 const SECTION_ERROR_MESSAGE = 'No se pudo cargar la sección de videojuegos.';
+
+/**
+ * Avisos de Steam en español (ALG-G05, AC-G13).
+ */
+const STEAM_MESSAGES = {
+  NO_STEAM_CONFIG: 'Falta STEAM_PROXY_URL: sincronización desactivada.',
+  NETWORK: STEAM_SYNC_ERROR_MESSAGE,
+  STEAM_ID_INVALID: STEAM_INVALID_ID_MESSAGE,
+  HTTP_404: 'El proxy de Steam no soporta /owned.',
+};
+
+/** Aviso en español cuando la sesión ya no es válida (SEC-G03). */
+const STEAM_SESSION_EXPIRED_MESSAGE =
+  'La sesión ha caducado. Vuelve a iniciar sesión.';
+
+/** Clave de `localStorage` con el SteamID64 del usuario (D-G06). */
+const STEAM_ID_STORAGE_KEY = 'personal-tracker.steamId';
+
+/** Un SteamID64 son exactamente 17 dígitos (D-G06, AC-G12). */
+const STEAM_ID_PATTERN = /^\d{17}$/;
 
 /* ------------------------------------------------------------------ */
 /* Module state                                                       */
@@ -303,6 +325,55 @@ function controlValue(control) {
   return String(control.value ?? '');
 }
 
+/**
+ * Returns the `localStorage` of the browser when it is usable (it can throw
+ * in private mode or when it is disabled).
+ * @returns {Storage|null}
+ */
+function browserStorage() {
+  try {
+    const candidate = globalThis.localStorage;
+    return candidate ?? null;
+  } catch (error) {
+    return null;
+  }
+}
+
+/**
+ * Reads the SteamID64 kept in `localStorage` (D-G06).
+ * @returns {string} the clean id, empty when absent or invalid.
+ */
+function readStoredSteamId() {
+  const storage = browserStorage();
+  if (!storage) return '';
+  try {
+    const raw = storage.getItem(STEAM_ID_STORAGE_KEY);
+    if (typeof raw !== 'string') return '';
+    const cleaned = raw.replace(/\s+/g, '');
+    return STEAM_ID_PATTERN.test(cleaned) ? cleaned : '';
+  } catch (error) {
+    return '';
+  }
+}
+
+/**
+ * Keeps a valid SteamID64 in `localStorage` (D-G06).
+ * @param {string} value
+ * @returns {boolean} true when the value was stored.
+ */
+function storeSteamId(value) {
+  const cleaned = String(value ?? '').replace(/\s+/g, '');
+  if (!STEAM_ID_PATTERN.test(cleaned)) return false;
+  const storage = browserStorage();
+  if (!storage) return false;
+  try {
+    storage.setItem(STEAM_ID_STORAGE_KEY, cleaned);
+    return true;
+  } catch (error) {
+    return false;
+  }
+}
+
 /* ------------------------------------------------------------------ */
 /* Formatting                                                         */
 /* ------------------------------------------------------------------ */
@@ -359,6 +430,20 @@ function formatAverage(value) {
   const numeric = toNumber(value);
   if (numeric === null) return '—';
   return numeric.toFixed(1).replace('.', ',');
+}
+
+/**
+ * Builds a segment of the sync summary with the plural rule of ALG-G04:
+ * 1 uses the exact singular («1 juego importado») and any other amount uses
+ * the plural («2 actualizados», «0 duplicados»).
+ * @param {number} count
+ * @param {string} singular
+ * @param {string} plural
+ * @returns {string}
+ */
+function pluralSegment(count, singular, plural) {
+  const amount = Number.isFinite(count) ? count : 0;
+  return `${amount} ${amount === 1 ? singular : plural}`;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1011,7 +1096,7 @@ async function performCatalogSearch(query) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Library (UI-G04, REQ-G12)                                          */
+/* Library (UI-G05, REQ-G13, ALG-G02)                                   */
 /* ------------------------------------------------------------------ */
 
 /**
@@ -1026,6 +1111,12 @@ function setupLibraryControls() {
   if (els.librarySort && controlValue(els.librarySort) === '') {
     els.librarySort.value = String(DEFAULT_SORT_KEY);
   }
+  // The sort key lives in the filters so the render always uses the same
+  // source of truth as the visible selector (ALG-G02, AC-G27).
+  libraryFilters = {
+    ...libraryFilters,
+    sort: controlValue(els.librarySort) || String(DEFAULT_SORT_KEY),
+  };
 
   debouncedLibrarySearch = debounce((value) => {
     libraryFilters = { ...libraryFilters, query: value };
@@ -1048,11 +1139,14 @@ function setupLibraryControls() {
   for (const [select, key] of bindings) {
     if (!select) continue;
     on(select, 'change', () => {
-      libraryFilters = { ...libraryFilters, [key]: controlValue(select) };
+      const value = controlValue(select);
+      libraryFilters = { ...libraryFilters, [key]: value };
       if (key === 'status') {
+        // «Favoritos» is the `isFavorite` pseudo-filter of ALG-G02; «Todos»
+        // (empty value or «all») removes it.
         libraryFilters = {
           ...libraryFilters,
-          favorite: controlValue(select) === 'favorites',
+          favorite: value === 'favorites',
         };
       }
       renderLibrary();
@@ -1060,7 +1154,13 @@ function setupLibraryControls() {
   }
 
   if (els.librarySort) {
-    on(els.librarySort, 'change', () => renderLibrary());
+    on(els.librarySort, 'change', () => {
+      libraryFilters = {
+        ...libraryFilters,
+        sort: controlValue(els.librarySort) || String(DEFAULT_SORT_KEY),
+      };
+      renderLibrary();
+    });
   }
 
   if (els.libraryClear) {
@@ -1118,7 +1218,10 @@ function rebuildGenreFilter() {
 }
 
 /**
- * Renders the filtered and sorted library.
+ * Renders the filtered and sorted library (ALG-G02, AC-G26, AC-G27).
+ *
+ * The filters are combined with AND by `filterGames` and the seven sort
+ * keys are applied by `sortGames` (nulls always last, es-ES collation).
  */
 function renderLibrary() {
   const filters = { ...DEFAULT_LIBRARY_FILTERS, ...libraryFilters };
@@ -1129,7 +1232,8 @@ function renderLibrary() {
     filtered = [];
     setMessage(els.libraryError, SECTION_ERROR_MESSAGE);
   }
-  const sortKey = controlValue(els.librarySort) || String(DEFAULT_SORT_KEY);
+  const sortKey =
+    String(libraryFilters.sort || controlValue(els.librarySort) || DEFAULT_SORT_KEY);
   let sorted = filtered;
   try {
     sorted = sortGames(filtered, sortKey) || filtered;
@@ -1152,16 +1256,18 @@ function renderLibrary() {
 }
 
 /* ------------------------------------------------------------------ */
-/* Steam synchronization (REQ-G14)                                     */
+/* Steam synchronization (REQ-G14, ALG-G04, D-G06, D-G07)               */
 /* ------------------------------------------------------------------ */
 
 /**
  * Validates a SteamID64 and returns the clean value (empty when invalid).
+ * The check is local: an invalid id never reaches the network (AC-G12).
  * @param {string} raw
  * @returns {string}
  */
 function extractSteamId(raw) {
   const cleaned = String(raw ?? '').replace(/\s+/g, '');
+  if (!STEAM_ID_PATTERN.test(cleaned)) return '';
   try {
     const validated = validateSteamId(cleaned);
     return typeof validated === 'string' ? validated.trim() : '';
@@ -1170,28 +1276,87 @@ function extractSteamId(raw) {
   }
 }
 
+/**
+ * Reads the Steam proxy configuration flag.
+ * @returns {boolean}
+ */
+function steamConfigured() {
+  const value = isSteamConfigured();
+  if (typeof value === 'boolean') return value;
+  if (value && typeof value === 'object') {
+    const source = /** @type {Record<string, unknown>} */ (value);
+    return Boolean(source.configured ?? source.ok ?? source.hasKey);
+  }
+  return Boolean(value);
+}
+
+/**
+ * Maps a Steam error to its Spanish notice (ALG-G05, AC-G13).
+ * @param {unknown} error
+ * @returns {string}
+ */
+function steamMessageFor(error) {
+  const code = errorCode(error);
+  if (code !== '') {
+    return STEAM_MESSAGES[code] ?? STEAM_SYNC_ERROR_MESSAGE;
+  }
+  // Repository errors never show their raw message: only the known Spanish
+  // notices are used (AC-G13).
+  const source = /** @type {Record<string, unknown>} */ (error || {});
+  const repositoryCode = String(source.code ?? '').toUpperCase();
+  if (repositoryCode === 'SESSION_EXPIRED') return STEAM_SESSION_EXPIRED_MESSAGE;
+  return STEAM_SYNC_ERROR_MESSAGE;
+}
+
+/**
+ * Fills the SteamID64 field with the id kept in `localStorage` (D-G06).
+ */
+function hydrateSteamId() {
+  if (!els.steamId) return;
+  if (controlValue(els.steamId).trim() !== '') return;
+  const stored = extractSteamId(readStoredSteamId());
+  if (stored !== '') els.steamId.value = stored;
+}
+
 function setupSteam() {
+  hydrateSteamId();
+
   if (els.steamId) {
     on(els.steamId, 'input', () => {
       setMessage(els.steamIdError, '');
+      const cleaned = controlValue(els.steamId).replace(/\s+/g, '');
+      // Only a valid SteamID64 is persisted (D-G06).
+      if (STEAM_ID_PATTERN.test(cleaned)) storeSteamId(cleaned);
     });
   }
   if (els.librarySync) {
     on(els.librarySync, 'click', handleSteamSync);
   }
+  if (!steamConfigured()) {
+    setMessage(els.steamWarning, STEAM_MESSAGES.NO_STEAM_CONFIG);
+  }
 }
 
 /**
- * Imports the Steam library of the given SteamID64.
+ * Imports the Steam library of the given SteamID64 (ALG-G04).
+ *
+ * The id is validated before any request (AC-G12), the summary is written
+ * in `#games-sync-status` with the plural rule of ALG-G04 (AC-G10, AC-G36)
+ * and the failures are shown in `#games-steam-warning` (AC-G13).
  */
 async function handleSteamSync() {
   if (steamBusy) return;
   setMessage(els.steamIdError, '');
+  setMessage(els.steamWarning, '');
+
   const cleanId = extractSteamId(controlValue(els.steamId));
   if (!cleanId) {
+    // AC-G12: no request is performed with an invalid SteamID64.
     setMessage(els.steamIdError, STEAM_INVALID_ID_MESSAGE);
     return;
   }
+  // D-G06: the id is kept for the next visit to the library.
+  storeSteamId(cleanId);
 
   steamBusy = true;
   if (els.librarySync) els.librarySync.disabled = true;
@@ -1203,15 +1368,31 @@ async function handleSteamSync() {
     const updated = Number(source.updated ?? 0);
     const duplicates = Number(source.duplicates ?? 0);
     const failed = Number(source.failed ?? 0);
-    let message = `${created} juegos importados · ${updated} actualizados · ${duplicates} duplicados`;
-    if (failed > 0) message += ` · ${failed} con errores`;
+    const segments = [
+      pluralSegment(created, 'juego importado', 'juegos importados'),
+      pluralSegment(updated, 'actualizado', 'actualizados'),
+      pluralSegment(duplicates, 'duplicado', 'duplicados'),
+    ];
+    let message = segments.join(' · ');
+    if (failed > 0) {
+      message += ` · ${pluralSegment(failed, 'error', 'errores')}`;
+    }
     setMessage(els.syncStatus, message);
     if (failed > 0) {
-      setMessage(els.steamWarning, `${failed} juegos no se pudieron importar de Steam.`);
+      setMessage(
+        els.steamWarning,
+        pluralSegment(
+          failed,
+          'juego no se pudo importar de Steam.',
+          'juegos no se pudieron importar de Steam.'
+        )
+      );
     }
   } catch (error) {
-    setMessage(els.steamIdError, STEAM_SYNC_ERROR_MESSAGE);
+    // AC-G13 / AC-G36: with the network down the summary is not shown and
+    // the error notice prevails.
     setMessage(els.syncStatus, '');
+    setMessage(els.steamWarning, steamMessageFor(error));
   } finally {
     steamBusy = false;
     if (els.librarySync) els.librarySync.disabled = false;
