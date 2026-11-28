@@ -33,6 +33,13 @@ export const firebaseConfig = {
 // Get it at https://www.themoviedb.org/settings/api
 export const TMDB_API_KEY = "f23a198de513705e5970b196de181edb";
 
+// RAWG API key (free, non-commercial) for game search, catalog and details.
+// Get it at https://rawg.io/apidocs, and restrict it by HTTP referrer to
+// your GitHub Pages domain from Google Cloud Console → Credentials.
+// With no value (""), exploration degrades to NO_API_KEY and stays disabled,
+// while Steam sync and manual entry keep working.
+export const RAWG_API_KEY = "91fe3e3720524e4c873839065722c917";
+
 // Google Books API key (optional).
 // It works the same without a key, with a lower request limit.
 // If you use it, restrict it by HTTP referrer to your GitHub Pages domain
