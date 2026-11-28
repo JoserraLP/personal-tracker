@@ -80,6 +80,38 @@ T-S15 se lista antes de T-S14 porque la auditoría valida su benchmark (NFR-S01)
 | T-S15 | tech-lead | `js/series/seriesState.js` (benchmark, sin cambios de API) | NFR-S01, ALG-S01, ALG-S02 | T-S03, T-S09 | Benchmark con 500 documentos sintéticos sobre `computeSeriesStats`, `filterSeries` y `sortSeries`: p95 ≤100 ms (`performance.now()`, 20 repeticiones) y render inicial de `#series-section` ≤1 s tras pulsar «Series»; ambos valores anotados en el PR; sin regresiones en AC-S24, AC-S25 ni AC-S26 | done |
 | T-S14 | code-reviewer | (solo lectura) `openspec/changes/series/*.md` + `git diff` | todos los `*-S*` | T-S11, T-S13, T-S15 | Auditoría sin hallazgos abiertos de ambigüedad/testabilidad/cobertura AC (AC-S01..AC-S36 con tarea propietaria); cero inconsistencias de IDs entre specs-delta y tasks | done |
 
+## Cambio «games» (Videojuegos) — delta aprobado
+
+Fuente de verdad: `openspec/changes/games/specs-delta.md` (namespace `*-G*`).
+Micro-tareas de 1–2 ficheros, un solo escritor por fichero, dependencias
+explícitas. Reflejo de `openspec/changes/games/tasks.md` (T-G01..T-G19,
+pendientes). Specs citadas por ID (`rg "API-G01" openspec/changes/games/`).
+T-G07..T-G11 comparten `js/games/gamesView.js`: en cadena, no en paralelo.
+T-G15 se lista antes que las suites y la auditoría porque la validan
+(NFR-G01).
+
+| Task | Owner | Files | Spec refs | Depends | Done when (resumen BDD) | Status |
+|---|---|---|---|---|---|---|
+| T-G01 | dev-backend | `js/games/gamesApiClient.js` | API-G01..G08, ALG-G05, ALG-G07, NFR-G04, REQ-G01 | — | Cliente ESM unificado RAWG+Steam: exporta las 13 funciones de specs-delta; `key=RAWG_API_KEY` y `dates` de 365 días en RAWG; `rawgUrl`/`storeUrl` (AC-G04); adaptador Steam defensivo (`appid\|appId`, `playtime_forever\|playtimeMinutes`, `rtime_last_played\|lastPlayedAt`); sin clave ⇒ `NO_API_KEY` sin red; 404 de additions ⇒ `[]`; `GamesApiError` con `code`; timeout 10 s; caché ≤50; AC-G01, AC-G02, AC-G05, AC-G06, AC-G12, AC-G13 | todo |
+| T-G02 | tech-lead | `js/config.js` | D-G01, REQ-G01 | — | Verificación sin cambios de lógica: `RAWG_API_KEY` ya existe en `js/config.js:36`; solo comentario de origen (rawg.io/apidocs) y de restricción por referrer junto a la degradación; resto de claves, `firebaseConfig` y `APP_VERSION` intactos; UTF-8 sin BOM; AC-G01 | todo |
+| T-G03 | dev-frontend | `index.html` | UI-G01..G10, REQ-C2 | — | `#nav-games` y esqueleto completo de `#games-section` (stats, 3 pestañas con paneles, catálogo, filtros + SteamID64, grids, colecciones, alta manual, `<dialog id="game-detail">` con bloque DLCs) con IDs estables + `css/games.css`; `#movies-section`, `#series-section` y `#app-empty` intactos; AC-G32 | todo |
+| T-G04 | dev-frontend | `css/games.css` | UI-G12, NFR-G02 | T-G03 | Estilos de sección, pestañas, stats, tarjetas, grids, filas `dlc-row` con interruptor, estados vacío/error y diálogo; contraste AA ≥4,5:1 texto normal / ≥3:1 texto grande; sin romper el shell; AC-G35 | todo |
+| T-G05 | tech-lead | `js/games/gamesState.js` | ALG-G01, ALG-G02, ALG-G03, ALG-G09, ALG-G10, ALG-G11, UI-G11, D-G08, D-G14, D-G15, REQ-G17 | — | Funciones puras `computeGamesStats`, `filterGames`, `sortGames`, `setStatus`, `incrementCompletion`, `decrementCompletion`, `parsePlaytimeHours`, `parseUserRating`, `findDuplicateGame`, `normalizeGameDoc` y mapas `STATUS_LABELS`, `DLC_STATUS_LABELS`, `OWNED_LABELS`, `GENRE_LABELS_ES`, `PLATFORM_OPTIONS`, `SORT_OPTIONS`; nulls al final, collación `es-ES`; AC-G09, AC-G11, AC-G15, AC-G16, AC-G17, AC-G24, AC-G26, AC-G27, AC-G28, AC-G37 | todo |
+| T-G06 | dev-backend | `js/games/gamesRepository.js` | DB-G01..G04, SEC-G03, ALG-G04, ALG-G06, ALG-G08, ALG-G11, NFR-G06, REQ-G04, REQ-G07, REQ-G09, REQ-G17, D-G15 | T-G01, T-G05 | CRUD de `users/{uid}/games`, `dlcs` y `game_collections` vía `auth.currentUser`; `addFromRawg` upsert (AC-G07); `addManual` sin red (AC-G08); `syncSteamLibrary` con `findDuplicateGame` y lotes ≤400 (AC-G10, AC-G11); contadores DLC recalculados en el mismo batch y `dlcsSyncedAt` solo si termina bien (AC-G20, AC-G21); `ensureDetailCached` 30 días (AC-G31); backfill docs heredados (AC-G37); cascada de borrado (AC-G19, AC-G34); `SESSION_EXPIRED`; UTF-8 sin BOM | todo |
+| T-G07 | dev-frontend | `js/games/gamesView.js` | UI-G01, UI-G02, UI-G03, UI-G04, ALG-G01, ALG-G05, REQ-G12, REQ-G14 | T-G03, T-G05 | `mountGames()`: 3 pestañas con `aria-selected`, stats en español (AC-G28), catálogo con búsqueda instantánea (debounce 300 ms, ≥2 chars) y avisos ALG-G05 (AC-G01, AC-G06), tarjetas (AC-G05), estados error/vacío (AC-G03) | todo |
+| T-G08 | dev-frontend | `js/games/gamesView.js` | UI-G05, ALG-G02, ALG-G04, REQ-G13, D-G06, D-G07 | T-G07 | Mi biblioteca: filtros combinables, 7 órdenes, contador, Steam sync con validación SteamID64 (AC-G12) y resumen (AC-G10, AC-G36), aviso sin red (AC-G13), favorito (AC-G14), filtros visibles (AC-G26, AC-G27) | todo |
+| T-G09 | dev-frontend | `js/games/gamesView.js` | UI-G06, ALG-G03, ALG-G06, ALG-G09, D-G13, REQ-G03, REQ-G05, REQ-G06, REQ-G07, REQ-G08 | T-G08 | Ficha `<dialog>`: metadatos (AC-G04), notas separadas, enlaces tienda/RAWG ocultos si null, guardado inmediato, horas con coma (AC-G16), partidas ±1 (AC-G15), fechas, nota 0–10 medios puntos (AC-G17), reseña spoiler (AC-G18), colecciones (AC-G19), caché 30 días (AC-G31), alta manual (AC-G08), aviso sin guardar (AC-G33) | todo |
+| T-G10 | dev-frontend | `js/games/gamesView.js` | UI-G07, UI-G08, ALG-G08, REQ-G09, REQ-G10, D-G04, D-G11 | T-G09 | Bloque DLCs: carga perezosa con `dlcsSyncedAt` y reintento si falla (AC-G20), contador «N de M» (AC-G21), filtros (AC-G22), fila completa, alta manual con notas → `userReview` (AC-G23), estados es | todo |
+| T-G11 | dev-frontend | `js/games/gamesView.js` | UI-G09, UI-G10, DB-G03, REQ-G02, REQ-G11 | T-G10 | Colecciones: crear/renombrar/describir/eliminar, recuento, filtrado; alta manual con validación es (AC-G08); AC-G19 | todo |
+| T-G12 | dev-frontend | `js/app.js` | UI-G01, REQ-D2 (MOD), REQ-D3 (MOD) | T-G11 | `#nav-games` alterna `#games-section` excluyente con películas y series, `aria-expanded`, `#app-empty` conservado; AC-G25 | todo |
+| T-G13 | devops | `firestore.rules` | SEC-G01, SEC-G02, SEC-G03, REQ-F2 (MOD) | — | `match /games/{document=**}` y `/game_collections` owner-only sin `isValid*`; resto intacto; dry-run sin errores; AC-G29, AC-G30 | todo |
+| T-G14 | devops | `firestore.indexes.json` | DB-G05, REQ-G15, REQ-F2 (MOD) | T-G13 | 6 índices compuestos de DB-G05 (`collectionGroup:"games"`), sin redundantes; dry-run sin errores | todo |
+| T-G15 | tech-lead | `js/games/gamesState.js` (benchmark, sin cambios de API) | NFR-G01, ALG-G01, ALG-G02 | T-G05, T-G09 | Benchmark 500 docs: p95 ≤100 ms y render ≤1 s anotados en el PR; sin regresiones AC-G26, AC-G27, AC-G28 | todo |
+| T-G16 | dev-backend | `tests/games/gamesApiClient.test.mjs`, `tests/games/helpers.mjs` | REQ-G16, NFR-G07, AC-G01, AC-G02, AC-G05, AC-G06, AC-G12, AC-G13 | T-G01, T-G02 | Suite con `mock.module` y fetch falso: `NO_API_KEY` sin red, URLs con `key`/`dates`, mapeo de errores, additions 404 ⇒ `[]`, helpers Steam, `validateSteamId`; `node --experimental-test-module-mocks --test tests/games/` en verde | todo |
+| T-G17 | tech-lead | `tests/games/gamesState.test.mjs` | REQ-G16, NFR-G07, AC-G09, AC-G11, AC-G15, AC-G16, AC-G17, AC-G24, AC-G26, AC-G27, AC-G28, AC-G37 | T-G05 | Suite sin red: etiquetas, `findDuplicateGame`, transiciones (idempotencia AC-G15), parsers, filtros, 7 órdenes con nulls al final, stats exactas AC-G28, `normalizeGameDoc` (AC-G37); en verde | todo |
+| T-G18 | dev-backend | `tests/games/gamesRepository.test.mjs`, `tests/games/repository-helpers.mjs` | REQ-G16, NFR-G06, AC-G07, AC-G10, AC-G11, AC-G19, AC-G20, AC-G21, AC-G23, AC-G34 | T-G06 | Doble Firestore en memoria + `mock.module`: upsert, sync Steam, dedup, colecciones, import DLC en un lote, toggle, alta manual DLC, cascada, `SESSION_EXPIRED`; en verde | todo |
+| T-G19 | code-reviewer | (solo lectura) `openspec/changes/games/*.md` + `git diff` | todos `*-G*` | T-G12, T-G14, T-G15, T-G16, T-G17, T-G18 | Auditoría sin hallazgos abiertos; cobertura AC-G01..AC-G37; cero inconsistencias de IDs; UTF-8 sin BOM | todo |
+
 ## Estado
 
 - BASE, P-1, P-2, P-3, P-3b y P-4 completados. Árbol podado y verificado.
@@ -142,3 +174,11 @@ T-S15 se lista antes de T-S14 porque la auditoría valida su benchmark (NFR-S01)
   usuario; su limpieza se hará en la próxima fase de especificación.
 - Árbol listo para prueba local en `http://localhost:5500` antes del reset de
   Git por el usuario.
+- Delta `openspec/changes/games/` aprobado: T-G01..T-G19 añadidas a este
+  fichero (estado `todo`) y en GitHub Issues con etiqueta `ready` para las
+  tareas sin dependencias (T-G01, T-G02, T-G03, T-G05, T-G13) y `blocked`
+  para las dependientes. Mapa de issues (cambio `games`): T-G01=#116,
+  T-G02=#117, T-G03=#118, T-G04=#119, T-G05=#120, T-G06=#121, T-G07=#122,
+  T-G08=#123, T-G09=#124, T-G10=#125, T-G11=#126, T-G12=#127, T-G13=#128,
+  T-G14=#129, T-G15=#130, T-G16=#131, T-G17=#132, T-G18=#133, T-G19=#134.
+  Las issues bloqueadas se liberan cerrando su dependencia.
