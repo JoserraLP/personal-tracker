@@ -1,0 +1,1254 @@
+/* =============================================================
+   Personal Tracker — estilos de la sección de libros.
+
+   Alcance (T-B04, UI-B12 / NFR-B02, NFR-B03):
+
+   - Sección `#books-section` y su cabecera.
+   - Barra de estadísticas (`#books-stats`).
+   - Pestañas (`role="tablist"`) y paneles.
+   - Buscadores, filtros y formularios (catálogo, biblioteca,
+     estanterías y alta manual).
+   - Rejillas responsivas y tarjeta de libro
+     (`<article class="book-card">`).
+   - Barras de progreso (tarjeta y ficha).
+   - Filas de nota/cita (`<article class="note-row">`).
+   - Estados vacíos, de error y de aviso.
+   - Diálogo de ficha (`<dialog id="book-detail">`) con foco
+     inicial visible en el título.
+
+   Depende de los tokens de `css/app.css` (`--bg`, `--panel`,
+   `--text`, `--muted`, `--accent`, `--error`, `--border`,
+   `--radius`); aquí no se redefine ninguno, de modo que el shell
+   queda intacto. Los tokens propios de la sección se declaran en
+   `.books-section` y `.book-detail` y heredan a sus hijos.
+
+   Nada de este fichero redefine reglas de `css/app.css`,
+   `css/movies.css`, `css/series.css` ni `css/games.css`: los
+   selectores están prefijados con `books-`, `book-` o `note-`, de
+   modo que el shell y las otras secciones no se rompen.
+
+   Contrato con la vista (T-B07 / T-B09):
+
+   - El texto del badge de estado lo pone la vista en español
+     (UI-B11); para teñirlo se acepta el atributo `data-status`
+     con el valor interno (`to_read`, `reading`, `read`,
+     `abandoned`, `wishlist`). Sin ese atributo el badge usa el
+     aspecto neutro por defecto.
+   - Portadas (D-B06, AC-B05): si el libro no tiene portada o la
+     carga de la imagen falla, la vista debe quitar el atributo
+     `src` (o marcar la imagen con `data-missing="true"`). En
+     ambos casos se ve el marcador de posición de esta hoja
+     (`--books-cover-placeholder`) y nunca el icono de imagen
+     rota: con `src` ausente el navegador no dibuja ninguna
+     imagen de error.
+   - El relleno de las barras de progreso se controla con el ancho
+     de `__progress-fill` (de 0% a 100%).
+
+   Accesibilidad (UI-B12, NFR-B02): anillo de foco visible en
+   todos los controles, foco inicial del diálogo resaltado,
+   contraste AA (≥4,5:1 en texto normal, ≥3:1 en texto grande,
+   iconos de control y anillo de foco) y `focus-visible`
+   consistente. Los colores de esta hoja están medidos sobre las
+   superficies de la sección: `--text` 15,9:1, `--muted` 7,2:1,
+   `--accent` 8,7:1, `--error` 8,0:1, `--books-warning` 13,0:1 y
+   `--books-success` 11,4:1 sobre `--books-surface`; el borde
+   fuerte de control queda en 3,8:1 (UI no textual ≥3:1).
+   ============================================================= */
+
+/* -------------------------------------------------------------
+   Tokens locales de la sección
+   ------------------------------------------------------------- */
+
+.books-section,
+.book-detail {
+  /* Superficies (más oscuras que `--panel` para distinguirse).
+     `--books-surface` reutiliza el token `--bg` del shell. */
+  --books-surface: var(--bg, #171512);
+  --books-surface-raised: #2a2620;
+  --books-surface-sunken: #131110;
+
+  /* Bordes: `--books-border` decorativo, `--books-border-strong`
+     para los contornos de controles (cumple 3:1 de UI no textual). */
+  --books-border: #3a352e;
+  --books-border-strong: #7a7266;
+
+  /* Semánticos (contraste AA sobre las superficies anteriores). */
+  --books-warning: #ffd479;
+  --books-success: #7ee0a8;
+
+  /* Marcador de posición de la portada (D-B06, AC-B05): SVG en
+     línea con el rótulo «Sin portada». Sustituye al icono de
+     imagen rota cuando el libro no tiene portada o la imagen
+     falla. */
+  --books-cover-placeholder: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 300' width='200' height='300'%3E%3Crect width='200' height='300' fill='%232a2620'/%3E%3Cg fill='none' stroke='%238a8175' stroke-width='5'%3E%3Crect x='52' y='78' width='96' height='132' rx='8'/%3E%3Cpath d='M100 78v132'/%3E%3C/g%3E%3Ctext x='100' y='246' fill='%23c9c2b6' font-family='system-ui,sans-serif' font-size='20' text-anchor='middle'%3ESin portada%3C/text%3E%3C/svg%3E");
+
+  color-scheme: dark;
+}
+
+/* -------------------------------------------------------------
+   Base de la sección
+   ------------------------------------------------------------- */
+
+/* Se usa el id estable `#books-section` de index.html: así el
+   selector de clase `.books-section` no se repite (el bloque de
+   tokens ya lo usa) y la cascada queda equivalente. */
+#books-section {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.books-section__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.books-section__title {
+  margin: 0;
+  font-size: 1.3rem;
+  line-height: 1.2;
+}
+
+/* Anillo de foco visible para todo control de la sección
+   (UI-B12, NFR-B02). Los controles con fondo propio lo refinan
+   abajo. */
+.books-section :focus-visible,
+.book-detail :focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* Los paneles (`role="tabpanel"`) son alcanzables con el teclado:
+   se separan un poco más el anillo para que no pegue al borde. */
+.books-section [role="tabpanel"]:focus-visible {
+  outline-offset: 4px;
+}
+
+/* -------------------------------------------------------------
+   Botones dentro de la sección
+   ------------------------------------------------------------- */
+
+.books-section .btn,
+.book-detail .btn {
+  width: auto;
+  max-width: 100%;
+}
+
+.books-section .btn--secondary,
+.book-detail .btn--secondary {
+  background: var(--books-surface-raised);
+  color: var(--text);
+  border-color: var(--books-border-strong);
+}
+
+.books-section .btn--secondary:hover,
+.book-detail .btn--secondary:hover {
+  background: #35302a;
+  border-color: var(--accent);
+}
+
+.books-section .btn--danger,
+.book-detail .btn--danger {
+  background: transparent;
+  color: var(--error);
+  border-color: var(--error);
+}
+
+.books-section .btn--danger:hover,
+.book-detail .btn--danger:hover {
+  background: rgb(255 138 128 / 0.14);
+}
+
+/* Botón deshabilitado (p. ej. «En biblioteca»): no es una espera. */
+.books-section .btn:disabled,
+.book-detail .btn:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+/* -------------------------------------------------------------
+   Avisos: error (`role="alert"`), aviso (`role="status"`) y
+   estado informativo.
+   ------------------------------------------------------------- */
+
+.books-message {
+  margin: 0;
+  padding: 10px 14px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+
+.books-message--error {
+  color: var(--error);
+  background: rgb(255 138 128 / 0.12);
+  border-color: rgb(255 138 128 / 0.45);
+}
+
+.books-message--warning {
+  color: var(--books-warning);
+  background: rgb(255 212 121 / 0.12);
+  border-color: rgb(255 212 121 / 0.45);
+}
+
+.books-message--status {
+  color: var(--books-success);
+  background: rgb(126 224 168 / 0.12);
+  border-color: rgb(126 224 168 / 0.45);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Estado vacío */
+.books-empty {
+  margin: 0;
+  padding: 24px 16px;
+  text-align: center;
+  color: var(--muted);
+  background: var(--books-surface);
+  border: 1px dashed var(--books-border-strong);
+  border-radius: var(--radius);
+}
+
+/* -------------------------------------------------------------
+   Barra de estadísticas (UI-B02)
+   ------------------------------------------------------------- */
+
+.books-stats {
+  padding: 14px 16px;
+  background: var(--books-surface);
+  border: 1px solid var(--books-border);
+  border-radius: var(--radius);
+}
+
+.books-stats__list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 12px;
+  margin: 0;
+}
+
+.books-stats__item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.books-stats__label {
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  overflow-wrap: anywhere;
+}
+
+.books-stats__value {
+  margin: 0;
+  font-size: 1.25rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+/* -------------------------------------------------------------
+   Pestañas (UI-B01)
+   ------------------------------------------------------------- */
+
+.books-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  border-bottom: 1px solid var(--books-border);
+}
+
+.books-tab {
+  appearance: none;
+  font: inherit;
+  font-weight: 600;
+  color: var(--muted);
+  background: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 8px 8px 0 0;
+  padding: 10px 14px;
+  cursor: pointer;
+}
+
+.books-tab:hover {
+  color: var(--text);
+  background: var(--books-surface-raised);
+}
+
+.books-tab[aria-selected="true"] {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+}
+
+/* -------------------------------------------------------------
+   Paneles
+   ------------------------------------------------------------- */
+
+.books-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.books-panel__subtitle {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.books-panel__results,
+.books-panel__sections {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+/* -------------------------------------------------------------
+   Buscadores, filtros y formularios
+   ------------------------------------------------------------- */
+
+.books-search {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 460px;
+  width: 100%;
+}
+
+.books-label {
+  color: var(--muted);
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.books-input {
+  font: inherit;
+  color: var(--text);
+  background: var(--books-surface-sunken);
+  border: 1px solid var(--books-border-strong);
+  border-radius: 10px;
+  padding: 10px 12px;
+  width: 100%;
+  min-width: 0;
+}
+
+.books-input::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+
+.books-input:hover {
+  border-color: #8a8175;
+}
+
+.books-input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-color: var(--accent);
+}
+
+.books-input:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* Campo corto de página (tarjeta y ficha). */
+.books-input--page {
+  width: 96px;
+  flex: 0 0 auto;
+}
+
+/* Etiqueta + control en la misma línea (checkbox de spoilers). */
+.books-checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: 0.9rem;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.books-checkbox input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent);
+}
+
+.books-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.books-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 12px;
+  padding: 14px 16px;
+  background: var(--books-surface);
+  border: 1px solid var(--books-border);
+  border-radius: var(--radius);
+}
+
+.books-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.books-field--actions {
+  align-self: end;
+}
+
+/* Campo en línea (etiqueta oculta + control). */
+.books-field--inline {
+  flex: 0 0 auto;
+  gap: 0;
+}
+
+.books-count {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.books-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  background: var(--books-surface);
+  border: 1px solid var(--books-border);
+  border-radius: var(--radius);
+}
+
+.books-form--manual {
+  border-color: var(--books-border-strong);
+}
+
+/* Formulario de nota o cita (dentro de la ficha). */
+.books-form--note {
+  background: var(--books-surface-raised);
+}
+
+/* -------------------------------------------------------------
+   Temáticas del catálogo (UI-B03): chips
+   ------------------------------------------------------------- */
+
+.books-genres {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.books-genres__list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.books-chip {
+  appearance: none;
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text);
+  background: var(--books-surface-raised);
+  border: 1px solid var(--books-border-strong);
+  border-radius: 999px;
+  padding: 6px 12px;
+  cursor: pointer;
+}
+
+.books-chip:hover {
+  background: #35302a;
+  border-color: var(--accent);
+}
+
+/* Chip activo: `aria-pressed` refleja el estado real. */
+.books-chip[aria-pressed="true"] {
+  color: var(--accent);
+  background: rgb(138 180 248 / 0.16);
+  border-color: var(--accent);
+}
+
+/* -------------------------------------------------------------
+   Rejillas de tarjetas
+   ------------------------------------------------------------- */
+
+.books-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 16px;
+  align-items: start;
+}
+
+/* -------------------------------------------------------------
+   Tarjeta de libro (UI-B04)
+   ------------------------------------------------------------- */
+
+.book-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--books-surface);
+  border: 1px solid var(--books-border);
+  border-radius: var(--radius);
+  overflow: hidden;
+  transition: border-color 120ms ease, transform 120ms ease;
+}
+
+.book-card:hover {
+  border-color: var(--books-border-strong);
+  transform: translateY(-2px);
+}
+
+/* Botón principal: portada + título + autor + año + nota. */
+.book-card__open {
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+/* Capa del marcador de posición de la portada (D-B06, AC-B05):
+   queda detrás de la imagen real y se ve cuando el libro no tiene
+   portada o la imagen se marca como ausente. Nunca se muestra el
+   icono de imagen rota. */
+.book-card__open::before {
+  content: "";
+  display: block;
+  width: 100%;
+  aspect-ratio: 2 / 3;
+  background-color: var(--books-surface-raised);
+  background-image: var(--books-cover-placeholder);
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 100% 100%;
+  border-bottom: 1px solid var(--books-border);
+}
+
+.book-card__cover {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 1;
+  display: block;
+  width: 100%;
+  aspect-ratio: 2 / 3;
+  object-fit: cover;
+  border-bottom: 1px solid var(--books-border);
+}
+
+/* Sin portada: la imagen se oculta y el marcador queda a la vista. */
+.book-card__cover[data-missing="true"] {
+  visibility: hidden;
+}
+
+.book-card__title {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  padding: 10px 12px 0;
+  font-size: 0.95rem;
+  font-weight: 600;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.book-card__author {
+  padding: 2px 12px 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
+.book-card__year {
+  padding: 2px 12px 0;
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.book-card__rating {
+  padding: 2px 12px 10px;
+  color: var(--accent);
+  font-size: 0.85rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.book-card__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 0 12px 8px;
+}
+
+/* Badge de estado (texto en español, ver UI-B11). */
+.book-card__status {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  color: var(--text);
+  background: var(--books-surface-raised);
+  border: 1px solid var(--books-border-strong);
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.book-card__status[data-status="to_read"] {
+  color: var(--muted);
+  border-color: var(--books-border-strong);
+}
+
+.book-card__status[data-status="reading"] {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.book-card__status[data-status="read"] {
+  color: var(--books-success);
+  border-color: var(--books-success);
+}
+
+.book-card__status[data-status="abandoned"] {
+  color: var(--muted);
+  border-color: var(--muted);
+}
+
+.book-card__status[data-status="wishlist"] {
+  color: var(--books-warning);
+  border-color: var(--books-warning);
+}
+
+/* Badge «En propiedad» (UI-B04). */
+.book-card__owned {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  color: var(--books-success);
+  background: rgb(126 224 168 / 0.12);
+  border: 1px solid var(--books-success);
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.book-card__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: auto;
+  padding: 10px 12px 12px;
+  border-top: 1px solid var(--books-border);
+}
+
+.book-card__actions .btn {
+  flex: 1 1 auto;
+  padding: 8px 10px;
+  font-size: 0.85rem;
+}
+
+/* Actualización rápida de página (UI-B04). */
+.book-card__page {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px;
+  width: 100%;
+}
+
+.book-card__page .books-label {
+  flex: 1 1 100%;
+}
+
+/* Favorito (UI-B04): `aria-pressed` refleja el estado real. */
+.book-card__actions .btn[aria-pressed="true"],
+.book-detail .btn[aria-pressed="true"] {
+  color: var(--accent);
+  background: rgb(138 180 248 / 0.16);
+  border-color: var(--accent);
+}
+
+/* -------------------------------------------------------------
+   Barras de progreso (UI-B04, UI-B06)
+   ------------------------------------------------------------- */
+
+.book-card__progress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 0 12px 10px;
+}
+
+.book-card__progress-bar,
+.book-detail__progress {
+  position: relative;
+  display: block;
+  flex: 1 1 auto;
+  min-width: 40px;
+  height: 8px;
+  overflow: hidden;
+  background: var(--books-surface-sunken);
+  border: 1px solid var(--books-border);
+  border-radius: 999px;
+}
+
+.book-detail__progress {
+  min-width: 120px;
+  height: 10px;
+  border-color: var(--books-border-strong);
+}
+
+.book-card__progress-fill,
+.book-detail__progress-fill {
+  display: block;
+  width: 0;
+  height: 100%;
+  background: var(--accent);
+  border-radius: inherit;
+  transition: width 160ms ease;
+}
+
+.book-card__progress-text,
+.book-detail__progress-text {
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* -------------------------------------------------------------
+   Estanterías (UI-B09)
+   ------------------------------------------------------------- */
+
+.books-collections {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.books-collection {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  background: var(--books-surface);
+  border: 1px solid var(--books-border);
+  border-radius: var(--radius);
+}
+
+.books-collection__data {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.books-collection__name {
+  margin: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.books-collection__count {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.books-collection__description {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
+.books-collection__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.books-collection__actions .btn {
+  padding: 8px 12px;
+  font-size: 0.85rem;
+}
+
+/* -------------------------------------------------------------
+   Diálogo de ficha (UI-B06, UI-B07)
+   ------------------------------------------------------------- */
+
+/* Igual que la sección, se usa el id estable `#book-detail` de
+   index.html para no repetir el selector de clase del bloque de
+   tokens. */
+#book-detail {
+  width: min(920px, calc(100vw - 32px));
+  max-height: min(88vh, 900px);
+  padding: 0;
+  color: var(--text);
+  background: var(--books-surface);
+  border: 1px solid var(--books-border-strong);
+  border-radius: var(--radius);
+  box-shadow: 0 20px 60px rgb(0 0 0 / 0.5);
+  overflow: hidden;
+}
+
+.book-detail[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.book-detail::backdrop {
+  background: rgb(0 0 0 / 0.65);
+}
+
+.book-detail__header {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 16px;
+  background: var(--books-surface-raised);
+  border-bottom: 1px solid var(--books-border);
+  overflow: hidden;
+}
+
+.book-detail__headline {
+  position: relative;
+  display: flex;
+  flex: 1 1 320px;
+  align-items: flex-start;
+  gap: 16px;
+  min-width: 0;
+}
+
+/* Capa del marcador de posición de la portada de la ficha
+   (D-B06, AC-B05). */
+.book-detail__headline::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 132px;
+  aspect-ratio: 2 / 3;
+  background-color: var(--books-surface-sunken);
+  background-image: var(--books-cover-placeholder);
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 100% 100%;
+  border: 1px solid var(--books-border);
+  border-radius: 10px;
+}
+
+.book-detail__cover {
+  position: relative;
+  z-index: 1;
+  flex: 0 0 auto;
+  width: 132px;
+  aspect-ratio: 2 / 3;
+  object-fit: cover;
+  border: 1px solid var(--books-border);
+  border-radius: 10px;
+}
+
+/* Sin portada: la imagen se oculta y el marcador queda a la vista. */
+.book-detail__cover[data-missing="true"] {
+  visibility: hidden;
+}
+
+.book-detail__headline-text {
+  min-width: 0;
+}
+
+/* Foco inicial del diálogo (UI-B12, AC-B34): anillo visible al
+   recibir el foco mediante `focus()` (no solo con
+   `:focus-visible`). */
+.book-detail__title {
+  margin: 0;
+  font-size: 1.4rem;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+.book-detail__title:focus,
+.book-detail__title:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+  border-radius: 4px;
+}
+
+/* El subtítulo del libro y los encabezados de bloque comparten
+   clase: se distinguen por el elemento. */
+p.book-detail__subtitle {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 0.95rem;
+  font-style: italic;
+  overflow-wrap: anywhere;
+}
+
+h3.book-detail__subtitle,
+h4.book-detail__subtitle {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.book-detail__authors {
+  margin: 6px 0 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.book-detail__facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.book-detail__year,
+.book-detail__publisher,
+.book-detail__pages,
+.book-detail__language {
+  color: var(--muted);
+}
+
+.book-detail__isbn {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+/* «Saga {nombre} · Libro {n}» (UI-B06). */
+.book-detail__series {
+  margin: 6px 0 0;
+  color: var(--accent);
+  font-size: 0.9rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.book-detail__genres {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
+/* Nota externa en su escala 0–5 (D-B09). */
+.book-detail__external-rating {
+  margin: 8px 0 0;
+  color: var(--accent);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.book-detail__body {
+  display: grid;
+  flex: 1 1 auto;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 16px;
+  min-height: 0;
+  padding: 16px;
+  overflow-y: auto;
+}
+
+.book-detail__block {
+  display: flex;
+  flex-direction: column;
+  align-content: start;
+  gap: 12px;
+  min-width: 0;
+  padding: 14px;
+  background: var(--books-surface-raised);
+  border: 1px solid var(--books-border);
+  border-radius: var(--radius);
+}
+
+/* El bloque de notas y citas ocupa el ancho completo de la ficha. */
+.book-detail__block--notes {
+  grid-column: 1 / -1;
+}
+
+.book-detail__description {
+  margin: 0;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.book-detail__links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+}
+
+.book-detail__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 16px;
+}
+
+.book-detail__row > .books-field {
+  flex: 1 1 150px;
+}
+
+.book-detail__row--actions {
+  align-items: center;
+}
+
+.book-detail__reread-count {
+  font-size: 1.3rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.book-detail__warning {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 8px 12px;
+  color: var(--books-warning);
+  background: rgb(255 212 121 / 0.12);
+  border: 1px solid rgb(255 212 121 / 0.45);
+  border-radius: 10px;
+  font-size: 0.85rem;
+}
+
+.book-detail__warning-text {
+  margin: 0;
+  font-weight: 600;
+}
+
+.book-detail__collections {
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--books-border);
+  border-radius: 10px;
+}
+
+.book-detail__collections > legend {
+  padding: 0 6px;
+}
+
+.book-detail__collections-list {
+  display: grid;
+  gap: 8px;
+  max-height: 170px;
+  overflow-y: auto;
+}
+
+.book-detail__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.book-detail__notes-count {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+}
+
+/* -------------------------------------------------------------
+   Notas y citas (UI-B07, UI-B08)
+   ------------------------------------------------------------- */
+
+.books-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.note-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px;
+  background: var(--books-surface);
+  border: 1px solid var(--books-border);
+  border-radius: var(--radius);
+}
+
+.note-row__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0;
+}
+
+/* «p. 42» o «Sin página». */
+.note-row__page {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  color: var(--text);
+  background: var(--books-surface-raised);
+  border: 1px solid var(--books-border-strong);
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.note-row__chapter {
+  flex: 1 1 160px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.note-row__quote {
+  margin: 0;
+  font-style: italic;
+  overflow-wrap: anywhere;
+}
+
+.note-row__comment {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+
+.note-row__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: auto;
+}
+
+.note-row__actions .btn {
+  padding: 6px 10px;
+  font-size: 0.8rem;
+}
+
+/* Cita favorita (UI-B08): `aria-pressed` refleja el estado real. */
+.note-row__actions .btn[aria-pressed="true"] {
+  color: var(--accent);
+  background: rgb(138 180 248 / 0.16);
+  border-color: var(--accent);
+}
+
+/* -------------------------------------------------------------
+   Responsive
+   ------------------------------------------------------------- */
+
+@media (max-width: 720px) {
+  .book-detail__body {
+    grid-template-columns: 1fr;
+  }
+
+  .book-detail__cover {
+    width: 104px;
+  }
+
+  .book-detail__headline::before {
+    width: 104px;
+  }
+}
+
+@media (max-width: 560px) {
+  .books-grid {
+    grid-template-columns: repeat(auto-fill, minmax(124px, 1fr));
+    gap: 12px;
+  }
+
+  .books-stats__list {
+    grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+  }
+
+  .books-filters {
+    grid-template-columns: 1fr;
+  }
+
+  #book-detail {
+    width: calc(100vw - 16px);
+    max-height: 92vh;
+  }
+
+  .book-detail__headline {
+    flex-direction: column;
+  }
+
+  .book-detail__cover {
+    width: 92px;
+  }
+
+  .book-detail__headline::before {
+    width: 92px;
+  }
+
+  .book-detail__actions .btn,
+  .books-collection__actions .btn {
+    width: 100%;
+  }
+}
+
+/* Respeta la preferencia de movimiento reducido. */
+@media (prefers-reduced-motion: reduce) {
+  .book-card,
+  .book-card__progress-fill,
+  .book-detail__progress-fill {
+    transition: none;
+  }
+
+  .book-card:hover {
+    transform: none;
+  }
+}
