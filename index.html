@@ -12,6 +12,7 @@
   <link rel="stylesheet" href="./css/app.css">
   <link rel="stylesheet" href="./css/movies.css">
   <link rel="stylesheet" href="./css/series.css">
+  <link rel="stylesheet" href="./css/games.css">
 </head>
 <body>
   <main class="shell">
@@ -55,6 +56,10 @@
              `#series-section` de forma excluyente con `#movies-section`
              y mantiene `aria-expanded` al día (T-S11). -->
         <button id="nav-series" class="app-nav__item" type="button" aria-expanded="false" aria-controls="series-section">Series</button>
+        <!-- Tercera categoría (REQ-D2 MOD, UI-G01). El botón alterna
+             `#games-section` de forma excluyente con `#movies-section` y
+             `#series-section` y mantiene `aria-expanded` al día (T-G12). -->
+        <button id="nav-games" class="app-nav__item" type="button" aria-expanded="false" aria-controls="games-section">Videojuegos</button>
       </nav>
 
       <div id="app-main" class="app-main">
@@ -975,6 +980,576 @@
                 <!-- Renombrar también permite editar la descripción (UI-S10). -->
                 <button id="series-collection-rename" class="btn btn--secondary" type="button" data-series-role="collection-rename">Renombrar</button>
                 <button id="series-collection-delete" class="btn btn--danger" type="button" data-series-role="collection-delete">Eliminar</button>
+              </div>
+            </li>
+          </template>
+        </section>
+
+        <!-- =============================================================
+             Sección de videojuegos (UI-G01..UI-G10).
+             Esqueleto en HTML: los datos los inyecta `js/games/gamesView.js`.
+             Todos los ids de la tabla de UI-G01..UI-G10 son estables (REQ-C2)
+             y no deben renombrarse. La sección arranca oculta: la alterna
+             `#nav-games` (REQ-D2 MOD, T-G12).
+             ============================================================= -->
+        <section id="games-section" class="games-section" hidden aria-labelledby="games-heading">
+          <header class="games-section__header">
+            <h2 id="games-heading" class="games-section__title">Videojuegos</h2>
+            <!-- Alta manual (UI-G10, REQ-G02): operativa sin RAWG ni Steam. -->
+            <button id="games-manual-open" class="btn btn--secondary" type="button">Añadir manualmente</button>
+          </header>
+
+          <!-- Avisos generales de la sección (UI-G10, ALG-G05). -->
+          <p id="games-error" class="games-message games-message--error" role="alert" hidden></p>
+          <p id="games-rawg-warning" class="games-message games-message--warning" role="status" hidden></p>
+          <p id="games-steam-warning" class="games-message games-message--warning" role="status" hidden></p>
+
+          <!-- UI-G02: barra de estadísticas, siempre visible sobre las pestañas. -->
+          <section id="games-stats" class="games-stats" aria-labelledby="games-stats-heading">
+            <h3 id="games-stats-heading" class="sr-only">Estadísticas de videojuegos</h3>
+            <dl class="games-stats__list">
+              <div class="games-stats__item">
+                <dt class="games-stats__label">Completados</dt>
+                <dd id="games-stats-completed" class="games-stats__value">—</dd>
+              </div>
+              <div class="games-stats__item">
+                <dt class="games-stats__label">En curso</dt>
+                <dd id="games-stats-playing" class="games-stats__value">—</dd>
+              </div>
+              <div class="games-stats__item">
+                <dt class="games-stats__label">Juegos en propiedad</dt>
+                <dd id="games-stats-owned" class="games-stats__value">—</dd>
+              </div>
+              <div class="games-stats__item">
+                <dt class="games-stats__label">DLCs en propiedad</dt>
+                <dd id="games-stats-owned-dlcs" class="games-stats__value">—</dd>
+              </div>
+              <div class="games-stats__item">
+                <dt class="games-stats__label">Horas</dt>
+                <dd id="games-stats-hours" class="games-stats__value">—</dd>
+              </div>
+              <div class="games-stats__item">
+                <dt class="games-stats__label">Mi nota media</dt>
+                <dd id="games-stats-avg-user" class="games-stats__value">—</dd>
+              </div>
+              <!-- La nota externa es la de Metacritic o RAWG, no la personal. -->
+              <div class="games-stats__item">
+                <dt class="games-stats__label" title="Nota media Metacritic/RAWG">Nota media externa</dt>
+                <dd id="games-stats-avg-external" class="games-stats__value" title="Nota media Metacritic/RAWG">—</dd>
+              </div>
+            </dl>
+          </section>
+
+          <!-- UI-G01: pestañas de la sección. -->
+          <div class="games-tabs" role="tablist" aria-label="Secciones de videojuegos">
+            <button id="games-tab-catalog" class="games-tab" type="button" role="tab" aria-selected="true" aria-controls="games-panel-catalog">Explorar catálogo</button>
+            <button id="games-tab-library" class="games-tab" type="button" role="tab" aria-selected="false" aria-controls="games-panel-library" tabindex="-1">Mi biblioteca</button>
+            <button id="games-tab-collections" class="games-tab" type="button" role="tab" aria-selected="false" aria-controls="games-panel-collections" tabindex="-1">Mis colecciones</button>
+          </div>
+
+          <!-- UI-G03: explorar catálogo (búsqueda instantánea + 3 listas). -->
+          <section id="games-panel-catalog" class="games-panel" role="tabpanel" aria-labelledby="games-tab-catalog" tabindex="0">
+            <div class="games-search">
+              <label class="games-label" for="games-catalog-search">Buscar en el catálogo</label>
+              <input id="games-catalog-search" class="games-input" type="search" name="catalogQuery" placeholder="Busca por título (mínimo 2 caracteres)" autocomplete="off" minlength="2">
+            </div>
+
+            <p id="games-catalog-error" class="games-message games-message--error" role="alert" hidden></p>
+
+            <!-- Con búsqueda activa se muestran los resultados y se ocultan las listas. -->
+            <div id="games-catalog-results" class="games-panel__results" hidden>
+              <h3 class="games-panel__subtitle">Resultados de la búsqueda</h3>
+              <div id="games-catalog-grid" class="games-grid"></div>
+              <p id="games-catalog-empty" class="games-empty" hidden>Sin resultados para «X».</p>
+            </div>
+
+            <div id="games-catalog-sections" class="games-panel__sections">
+              <section class="games-list" aria-labelledby="games-catalog-popular-heading">
+                <h3 id="games-catalog-popular-heading" class="games-panel__subtitle">Populares</h3>
+                <div id="games-catalog-popular" class="games-grid"></div>
+              </section>
+              <section class="games-list" aria-labelledby="games-catalog-top-rated-heading">
+                <h3 id="games-catalog-top-rated-heading" class="games-panel__subtitle">Mejor valoradas (Metacritic)</h3>
+                <div id="games-catalog-top-rated" class="games-grid"></div>
+              </section>
+              <section class="games-list" aria-labelledby="games-catalog-recent-heading">
+                <h3 id="games-catalog-recent-heading" class="games-panel__subtitle">Lanzamientos recientes</h3>
+                <div id="games-catalog-recent" class="games-grid"></div>
+              </section>
+            </div>
+          </section>
+
+          <!-- UI-G05: mi biblioteca (buscador, filtros combinables, orden y Steam). -->
+          <section id="games-panel-library" class="games-panel" role="tabpanel" aria-labelledby="games-tab-library" tabindex="0" hidden>
+            <div class="games-filters" role="group" aria-label="Filtros de la biblioteca">
+              <div class="games-field">
+                <label class="games-label" for="games-library-search">Buscar en mi biblioteca</label>
+                <input id="games-library-search" class="games-input" type="search" name="libraryQuery" placeholder="Busca por título" autocomplete="off">
+              </div>
+              <div class="games-field">
+                <label class="games-label" for="games-library-status">Estado</label>
+                <!-- «Todos» = sin filtro de estado (pseudofiltro «all» de ALG-G02);
+                     «Favoritos» = pseudofiltro `isFavorite == true`. -->
+                <select id="games-library-status" class="games-input" name="status">
+                  <option value="" selected>Todos</option>
+                  <option value="playing">Jugando</option>
+                  <option value="backlog">Pendientes</option>
+                  <option value="completed">Completados</option>
+                  <option value="dropped">Abandonados</option>
+                  <option value="wishlist">Lista de deseos</option>
+                  <option value="favorites">Favoritos</option>
+                </select>
+              </div>
+              <div class="games-field">
+                <label class="games-label" for="games-library-platform">Plataforma</label>
+                <!-- «Todas» + las opciones de `PLATFORM_OPTIONS` (js/games/gamesState.js, UI-G11). -->
+                <select id="games-library-platform" class="games-input" name="platform">
+                  <option value="">Todas</option>
+                </select>
+              </div>
+              <div class="games-field">
+                <label class="games-label" for="games-library-owned">Propiedad</label>
+                <select id="games-library-owned" class="games-input" name="owned">
+                  <option value="" selected>Todos</option>
+                  <option value="owned">En propiedad</option>
+                  <option value="not-owned">Sin propiedad</option>
+                </select>
+              </div>
+              <div class="games-field">
+                <label class="games-label" for="games-library-genre">Género</label>
+                <!-- «Todos» + los géneros presentes, con las etiquetas de
+                     `GENRE_LABELS_ES` (js/games/gamesState.js, UI-G11). -->
+                <select id="games-library-genre" class="games-input" name="genre">
+                  <option value="">Todos</option>
+                </select>
+              </div>
+              <div class="games-field">
+                <label class="games-label" for="games-library-collection">Colección</label>
+                <!-- «Todas» + los nombres de las colecciones del usuario (DB-G03). -->
+                <select id="games-library-collection" class="games-input" name="collection">
+                  <option value="">Todas</option>
+                </select>
+              </div>
+              <div class="games-field">
+                <label class="games-label" for="games-library-sort">Ordenar por</label>
+                <!-- Las 7 claves de ALG-G02, con «Fecha de añadido» por defecto. -->
+                <select id="games-library-sort" class="games-input" name="sort">
+                  <option value="addedAt" selected>Fecha de añadido</option>
+                  <option value="lastPlayedAt">Último jugado</option>
+                  <option value="playtimeMinutes">Horas jugadas</option>
+                  <option value="userRating">Mi puntuación</option>
+                  <option value="metacritic">Nota Metacritic</option>
+                  <option value="releaseYear">Año de estreno</option>
+                  <option value="title">Título (A-Z)</option>
+                </select>
+              </div>
+              <div class="games-field games-field--actions">
+                <button id="games-library-clear" class="btn btn--secondary" type="button">Limpiar filtros</button>
+              </div>
+            </div>
+
+            <!-- Bloque de sincronización con Steam (UI-G05, ALG-G04). -->
+            <div id="games-steam-sync" class="games-steam-sync" role="group" aria-labelledby="games-steam-sync-heading">
+              <h3 id="games-steam-sync-heading" class="games-panel__subtitle">Sincronización con Steam</h3>
+              <div class="games-field">
+                <label class="games-label" for="games-steam-id">SteamID64</label>
+                <input id="games-steam-id" class="games-input" type="text" name="steamId" placeholder="7656119…" inputmode="numeric" maxlength="17" autocomplete="off" pattern="[0-9]{17}">
+                <p class="games-hint">ID de 17 dígitos de tu perfil público de Steam.</p>
+              </div>
+              <p id="games-steam-id-error" class="games-message games-message--error" role="alert" hidden></p>
+              <div class="games-field games-field--actions">
+                <button id="games-library-sync" class="btn btn--secondary" type="button">Sincronizar con Steam</button>
+              </div>
+              <!-- Resumen de la sincronización: «1 juego importado · 2 actualizados · 0 duplicados» (AC-G36). -->
+              <p id="games-sync-status" class="games-message games-message--status" role="status" hidden></p>
+            </div>
+
+            <p id="games-library-count" class="games-count">0 juegos</p>
+            <p id="games-library-error" class="games-message games-message--error" role="alert" hidden></p>
+            <div id="games-library-grid" class="games-grid"></div>
+            <p id="games-library-empty" class="games-empty" hidden>No hay juegos que coincidan con los filtros.</p>
+          </section>
+
+          <!-- UI-G09: mis colecciones. -->
+          <section id="games-panel-collections" class="games-panel" role="tabpanel" aria-labelledby="games-tab-collections" tabindex="0" hidden>
+            <form id="games-collections-form" class="games-form">
+              <h3 class="games-panel__subtitle">Nueva colección</h3>
+              <div class="games-field">
+                <label class="games-label" for="games-collection-name">Nombre</label>
+                <input id="games-collection-name" class="games-input" type="text" name="name" maxlength="60" required>
+              </div>
+              <div class="games-field">
+                <label class="games-label" for="games-collection-description">Descripción</label>
+                <textarea id="games-collection-description" class="games-input" name="description" rows="2" maxlength="300"></textarea>
+              </div>
+              <div class="games-field games-field--actions">
+                <button id="games-collection-submit" class="btn" type="submit">Crear colección</button>
+              </div>
+            </form>
+
+            <p id="games-collections-empty" class="games-empty">Aún no tienes colecciones.</p>
+            <ul id="games-collections-list" class="games-collections"></ul>
+          </section>
+
+          <!-- UI-G10: alta manual de juegos (sin conexión o sin resultados en RAWG). -->
+          <form id="games-manual-form" class="games-form games-form--manual" hidden>
+            <h3 class="games-panel__subtitle">Añadir juego manualmente</h3>
+            <div class="games-field">
+              <label class="games-label" for="games-manual-title">Título (obligatorio)</label>
+              <input id="games-manual-title" class="games-input" type="text" name="title" maxlength="200" required>
+            </div>
+            <div class="games-field">
+              <label class="games-label" for="games-manual-year">Año de estreno</label>
+              <input id="games-manual-year" class="games-input" type="number" name="releaseYear" min="1970" max="2100" step="1" inputmode="numeric">
+            </div>
+            <div class="games-field">
+              <label class="games-label" for="games-manual-platform">Plataforma</label>
+              <!-- Las opciones se rellenan desde `PLATFORM_OPTIONS` (UI-G11). -->
+              <select id="games-manual-platform" class="games-input" name="platform">
+                <option value="">Sin plataforma</option>
+              </select>
+            </div>
+            <div class="games-field">
+              <label class="games-label" for="games-manual-status">Estado</label>
+              <!-- Los 5 estados internos con su etiqueta en español (UI-G11). -->
+              <select id="games-manual-status" class="games-input" name="status">
+                <option value="backlog" selected>Pendiente</option>
+                <option value="playing">Jugando</option>
+                <option value="completed">Completado</option>
+                <option value="dropped">Abandonado</option>
+                <option value="wishlist">Lista de deseos</option>
+              </select>
+            </div>
+            <p id="games-manual-error" class="games-message games-message--error" role="alert" hidden></p>
+            <div class="games-field games-field--actions">
+              <button id="games-manual-submit" class="btn" type="submit">Guardar juego</button>
+            </div>
+          </form>
+
+          <!-- =============================================================
+               UI-G06: ficha de juego en un `<dialog>` nativo (D-G05).
+               El diálogo gestiona ESC y la capa modal; el foco inicial
+               va al título (`#game-detail-title`, `tabindex="-1"`).
+               El bloque de DLCs (UI-G07) vive dentro de la ficha.
+               ============================================================= -->
+          <dialog id="game-detail" class="game-detail" aria-labelledby="game-detail-title">
+            <div class="game-detail__header">
+              <img id="game-detail-background" class="game-detail__background" alt="" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" hidden>
+              <div class="game-detail__headline">
+                <img id="game-detail-cover" class="game-detail__cover" alt="" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" hidden>
+                <div class="game-detail__headline-text">
+                  <h2 id="game-detail-title" class="game-detail__title" tabindex="-1">Cargando…</h2>
+                  <p class="game-detail__facts">
+                    <span id="game-detail-release" class="game-detail__release"></span>
+                  </p>
+                </div>
+              </div>
+              <button id="game-detail-close" class="btn btn--secondary" type="button">Cerrar</button>
+            </div>
+
+            <div class="game-detail__body">
+              <!-- Bloque «catálogo»: metadatos de RAWG y de la tienda (API-G05, AC-G04). -->
+              <section class="game-detail__block" aria-labelledby="game-detail-info-heading">
+                <h3 id="game-detail-info-heading" class="sr-only">Datos del juego</h3>
+                <p id="game-detail-overview" class="game-detail__overview"></p>
+                <dl class="game-detail__facts-list">
+                  <dt class="games-label">Plataformas</dt>
+                  <dd id="game-detail-platforms" class="game-detail__platforms"></dd>
+                  <dt class="games-label">Desarrollador</dt>
+                  <dd id="game-detail-developers" class="game-detail__developers"></dd>
+                  <dt class="games-label">Editor</dt>
+                  <dd id="game-detail-publishers" class="game-detail__publishers"></dd>
+                  <dt class="games-label">Géneros</dt>
+                  <dd id="game-detail-genres" class="game-detail__genres"></dd>
+                  <dt class="games-label">Etiquetas del catálogo</dt>
+                  <dd id="game-detail-rawg-tags" class="game-detail__rawg-tags"></dd>
+                </dl>
+                <p class="game-detail__facts">
+                  <span id="game-detail-playtime-avg" class="game-detail__playtime-avg">— h de media</span>
+                  <span id="game-detail-metacritic" class="game-detail__metacritic">—</span>
+                  <span id="game-detail-rawg-rating" class="game-detail__rawg-rating">—</span>
+                </p>
+                <p class="game-detail__links">
+                  <!-- Ambos enlaces se ocultan si la URL es `null` (AC-G04). -->
+                  <a id="game-detail-store-link" class="btn btn--secondary" href="#" target="_blank" rel="noopener noreferrer" hidden>Ver en tienda</a>
+                  <a id="game-detail-rawg-link" class="btn btn--secondary" href="#" target="_blank" rel="noopener noreferrer" hidden>Ver en RAWG</a>
+                </p>
+              </section>
+
+              <!-- Bloque «seguimiento»: estado, favorito, propiedad, horas y notas. -->
+              <section class="game-detail__block" aria-labelledby="game-detail-tracking-heading">
+                <h3 id="game-detail-tracking-heading" class="game-detail__subtitle">Seguimiento</h3>
+
+                <div class="game-detail__row">
+                  <div class="games-field">
+                    <label class="games-label" for="game-detail-status">Estado</label>
+                    <select id="game-detail-status" class="games-input" name="status">
+                      <option value="backlog">Pendiente</option>
+                      <option value="playing">Jugando</option>
+                      <option value="completed">Completado</option>
+                      <option value="dropped">Abandonado</option>
+                      <option value="wishlist">Lista de deseos</option>
+                    </select>
+                  </div>
+                  <div class="games-field">
+                    <span class="games-label" id="game-detail-favorite-label">Favorito</span>
+                    <button id="game-detail-favorite" class="btn btn--secondary" type="button" aria-pressed="false" aria-labelledby="game-detail-favorite-label">
+                      <span aria-hidden="true">★</span>
+                      <span data-game-role="favorite-label">Marcar como favorito</span>
+                    </button>
+                  </div>
+                  <div class="games-field">
+                    <label class="games-checkbox">
+                      <input id="game-detail-owned" type="checkbox" name="owned">
+                      En propiedad
+                    </label>
+                  </div>
+                </div>
+
+                <div class="game-detail__row">
+                  <div class="games-field">
+                    <label class="games-label" for="game-detail-platform">Plataforma principal</label>
+                    <!-- Las opciones se rellenan desde `PLATFORM_OPTIONS` (UI-G11). -->
+                    <select id="game-detail-platform" class="games-input" name="platform">
+                      <option value="">Sin plataforma</option>
+                    </select>
+                  </div>
+                  <div class="games-field">
+                    <label class="games-label" for="game-detail-storefront">Tienda</label>
+                    <!-- Las opciones se rellenan con el diccionario de tiendas (UI-G11). -->
+                    <select id="game-detail-storefront" class="games-input" name="store">
+                      <option value="">Sin tienda</option>
+                    </select>
+                  </div>
+                  <div class="games-field">
+                    <label class="games-label" for="game-detail-playtime-input">Horas jugadas</label>
+                    <!-- Admite coma decimal («12,5») y valores no válidos, que la
+                         vista rechaza con el mensaje de ALG-G03 (AC-G16). -->
+                    <input id="game-detail-playtime-input" class="games-input" type="text" name="playtimeHours" inputmode="decimal" placeholder="0" pattern="[0-9]+([.,][0-9]+)?">
+                  </div>
+                </div>
+
+                <div class="game-detail__row">
+                  <div class="games-field">
+                    <span class="games-label">Partidas completadas</span>
+                    <span id="game-detail-completion-count" class="game-detail__completion-count">0 partidas</span>
+                  </div>
+                  <div class="games-field">
+                    <button id="game-detail-completion-inc" class="btn btn--secondary" type="button">+1 partida</button>
+                    <button id="game-detail-completion-dec" class="btn btn--secondary" type="button">−1 partida</button>
+                  </div>
+                </div>
+
+                <div class="game-detail__row">
+                  <div class="games-field">
+                    <label class="games-label" for="game-detail-started">Fecha de inicio</label>
+                    <input id="game-detail-started" class="games-input" type="date" name="startedAt">
+                  </div>
+                  <div class="games-field">
+                    <label class="games-label" for="game-detail-completed">Fecha de finalización</label>
+                    <input id="game-detail-completed" class="games-input" type="date" name="completedAt">
+                  </div>
+                  <div class="games-field">
+                    <span class="games-label">Última partida</span>
+                    <p id="game-detail-last-played" class="game-detail__last-played">Última vez: —</p>
+                  </div>
+                </div>
+
+                <div class="games-field">
+                  <label class="games-label" for="game-detail-user-rating">Mi nota (0-10, medios puntos)</label>
+                  <!-- Admite «7,5» y «7.5»; la vista valida el rango (ALG-G09, AC-G17). -->
+                  <input id="game-detail-user-rating" class="games-input" type="text" name="userRating" inputmode="decimal" placeholder="Sin nota" pattern="[0-9]{1,2}([.,][0-9]{1,2})?">
+                </div>
+
+                <div class="games-field">
+                  <label class="games-label" for="game-detail-review">Mi reseña</label>
+                  <textarea id="game-detail-review" class="games-input" name="userReview" rows="4" maxlength="2000"></textarea>
+                  <label class="games-checkbox">
+                    <input id="game-detail-spoilers" type="checkbox" name="hasSpoilers">
+                    Mi reseña contiene spoilers
+                  </label>
+                  <div id="game-detail-spoiler-warning" class="game-detail__warning" hidden>
+                    <p class="game-detail__warning-text">Contiene spoilers</p>
+                    <button id="game-detail-spoiler-reveal" class="btn btn--secondary" type="button">Mostrar reseña</button>
+                  </div>
+                </div>
+
+                <div class="games-field">
+                  <label class="games-label" for="game-detail-tags">Etiquetas (separadas por comas)</label>
+                  <input id="game-detail-tags" class="games-input" type="text" name="tags" maxlength="600">
+                </div>
+
+                <fieldset class="game-detail__collections">
+                  <legend class="games-label">Colecciones</legend>
+                  <!-- Un checkbox por colección del usuario (DB-G03). -->
+                  <div id="game-detail-collections" class="game-detail__collections-list"></div>
+                </fieldset>
+
+                <!-- Aviso de cambios pendientes: visible solo con cambios sin guardar (AC-G33). -->
+                <p id="game-detail-dirty-warning" class="game-detail__warning" hidden>Cambios sin guardar</p>
+
+                <div class="game-detail__actions">
+                  <button id="game-detail-save" class="btn" type="button">Guardar</button>
+                  <button id="game-detail-refresh" class="btn btn--secondary" type="button">Actualizar datos</button>
+                  <!-- El borrado pide confirmación con «¿Eliminar este juego de tu biblioteca?» (AC-G34). -->
+                  <button id="game-detail-delete" class="btn btn--danger" type="button">Eliminar</button>
+                </div>
+              </section>
+
+              <!-- =========================================================
+                   UI-G07: bloque de DLCs y Expansiones dentro de la ficha.
+                   ========================================================= -->
+              <section id="game-detail-dlcs" class="game-detail__block game-detail__block--dlcs" aria-labelledby="game-detail-dlcs-heading">
+                <div class="game-detail__row game-detail__row--actions">
+                  <h3 id="game-detail-dlcs-heading" class="game-detail__subtitle">DLCs y Expansiones</h3>
+                  <p id="game-detail-dlcs-count" class="game-detail__dlcs-count">0 de 0 DLCs en propiedad</p>
+                </div>
+
+                <div class="game-detail__row">
+                  <div class="games-field">
+                    <label class="games-label" for="game-detail-dlcs-filter">Filtrar DLCs</label>
+                    <select id="game-detail-dlcs-filter" class="games-input" name="dlcFilter">
+                      <option value="all" selected>Todos</option>
+                      <option value="owned">En propiedad</option>
+                      <option value="missing">Pendientes de comprar</option>
+                    </select>
+                  </div>
+                  <div class="games-field games-field--actions">
+                    <!-- «Buscar expansiones» reintenta la importación fallida (AC-G20). -->
+                    <button id="game-detail-dlcs-refresh" class="btn btn--secondary" type="button">Buscar expansiones</button>
+                    <button id="game-detail-dlc-add" class="btn btn--secondary" type="button">Añadir DLC manualmente</button>
+                  </div>
+                </div>
+
+                <p id="game-detail-dlcs-error" class="games-message games-message--error" role="alert" hidden>No se pudieron cargar los DLCs. Inténtalo de nuevo.</p>
+                <div id="game-detail-dlcs-list" class="game-detail__dlcs-list"></div>
+                <p id="game-detail-dlcs-empty" class="games-empty" hidden>Este juego no tiene DLCs registrados.</p>
+
+                <!-- Alta manual de DLC (UI-G07, AC-G23): las notas se guardan como `userReview`. -->
+                <form id="game-detail-dlc-form" class="games-form games-form--dlc" hidden>
+                  <h4 class="game-detail__subtitle">Añadir DLC manualmente</h4>
+                  <div class="games-field">
+                    <label class="games-label" for="game-detail-dlc-title">Título del DLC (obligatorio)</label>
+                    <input id="game-detail-dlc-title" class="games-input" type="text" name="title" maxlength="200" required>
+                  </div>
+                  <div class="games-field">
+                    <label class="games-label" for="game-detail-dlc-release">Fecha de lanzamiento</label>
+                    <input id="game-detail-dlc-release" class="games-input" type="date" name="releaseDate">
+                  </div>
+                  <div class="games-field">
+                    <label class="games-label" for="game-detail-dlc-notes">Notas</label>
+                    <textarea id="game-detail-dlc-notes" class="games-input" name="notes" rows="2" maxlength="2000"></textarea>
+                  </div>
+                  <p id="game-detail-dlc-error" class="games-message games-message--error" role="alert" hidden></p>
+                  <div class="games-field games-field--actions">
+                    <button id="game-detail-dlc-submit" class="btn" type="submit">Guardar DLC</button>
+                  </div>
+                </form>
+              </section>
+            </div>
+          </dialog>
+
+          <!-- =============================================================
+               Plantilla de la tarjeta de juego (UI-G04), compartida por
+               catálogo y biblioteca. Al clonarla, la vista da a cada
+               instancia ids únicos (p. ej. `game-card-open-<gameId>`)
+               para no duplicar ids y localiza los elementos por los
+               atributos `data-game-role`.
+               ============================================================= -->
+          <template id="game-card-template">
+            <article class="game-card" data-game-role="card">
+              <button id="game-card-open" class="game-card__open" type="button" data-game-role="open">
+                <img class="game-card__cover" data-game-role="cover" alt="" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" loading="lazy" decoding="async">
+                <span class="game-card__title" data-game-role="title"></span>
+                <span class="game-card__year" data-game-role="year"></span>
+                <span class="game-card__rating" data-game-role="rating"></span>
+              </button>
+              <p class="game-card__meta">
+                <!-- Badge de estado en español (UI-G11). -->
+                <span class="game-card__status" data-game-role="status"></span>
+                <span id="game-card-owned" class="game-card__owned" data-game-role="owned" hidden>En propiedad</span>
+                <span id="game-card-hours" class="game-card__hours" data-game-role="hours" hidden>0 h</span>
+              </p>
+              <div class="game-card__actions">
+                <!-- Solo catálogo: alta inmediata con `status:"backlog"`; si el
+                     juego ya está en la biblioteca, la vista desactiva el botón
+                     y cambia su etiqueta a «En biblioteca» (UI-G04). -->
+                <button id="game-card-add" class="btn btn--secondary" type="button" data-game-role="add">Añadir</button>
+                <!-- Solo biblioteca: alterna `isFavorite` (AC-G14). -->
+                <button id="game-card-favorite" class="btn btn--secondary" type="button" aria-pressed="false" data-game-role="favorite" hidden>
+                  <span aria-hidden="true">★</span>
+                  <span data-game-role="favorite-label">Favorito</span>
+                </button>
+              </div>
+            </article>
+          </template>
+
+          <!-- =============================================================
+               Plantilla de la fila de DLC (UI-G08). Al clonarla, la vista da
+               a cada instancia ids únicos (p. ej. `dlc-row-title-<dlcId>`)
+               para no duplicar ids y localiza los elementos por los
+               atributos `data-game-role`.
+               ============================================================= -->
+          <template id="game-dlc-row-template">
+            <article class="dlc-row" data-game-role="dlc">
+              <img id="dlc-row-cover" class="dlc-row__cover" data-game-role="cover" alt="" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" loading="lazy" decoding="async">
+              <div class="dlc-row__main">
+                <p class="dlc-row__head">
+                  <span id="dlc-row-title" class="dlc-row__title" data-game-role="title"></span>
+                  <span id="dlc-row-year" class="dlc-row__year" data-game-role="year"></span>
+                </p>
+                <div class="dlc-row__actions">
+                  <!-- Interruptor «Lo tengo» / «No lo tengo» de un clic (AC-G21). -->
+                  <button id="dlc-row-owned" class="btn btn--secondary dlc-row__owned" type="button" aria-pressed="false" data-game-role="owned">
+                    <span data-game-role="owned-label">No lo tengo</span>
+                  </button>
+                  <label class="games-field games-field--inline">
+                    <span class="sr-only">Estado del DLC</span>
+                    <select id="dlc-row-status" class="games-input" data-game-role="status">
+                      <option value="pending">Pendiente</option>
+                      <option value="playing">Jugando</option>
+                      <option value="completed">Completado</option>
+                      <option value="skipped">Omitido</option>
+                    </select>
+                  </label>
+                  <button id="dlc-row-favorite" class="btn btn--secondary" type="button" aria-pressed="false" aria-label="Marcar DLC como favorito" data-game-role="favorite">
+                    <span aria-hidden="true">★</span>
+                  </button>
+                  <label class="games-field games-field--inline">
+                    <span class="sr-only">Nota del DLC (0-10, medios puntos)</span>
+                    <input id="dlc-row-rating" class="games-input games-input--rating" type="text" name="userRating" inputmode="decimal" placeholder="Sin nota" data-game-role="rating">
+                  </label>
+                  <button id="dlc-row-review-btn" class="btn btn--secondary" type="button" data-game-role="review-btn">Comentario</button>
+                  <button id="dlc-row-delete" class="btn btn--danger" type="button" data-game-role="delete">Eliminar</button>
+                </div>
+                <div class="dlc-row__review" data-game-role="review" hidden>
+                  <label class="sr-only" for="dlc-row-review">Comentario del DLC</label>
+                  <textarea id="dlc-row-review" class="games-input" rows="3" maxlength="2000" data-game-role="review-text"></textarea>
+                  <button id="dlc-row-review-save" class="btn" type="button" data-game-role="review-save">Guardar</button>
+                </div>
+              </div>
+            </article>
+          </template>
+
+          <!-- =============================================================
+               Plantilla de una colección (UI-G09): nombre, recuento y
+               acciones. Al clonarla, la vista da a cada instancia ids
+               únicos (p. ej. `games-collection-open-<collectionId>`) para
+               no duplicar ids y localiza los elementos por los atributos
+               `data-game-role`.
+               ============================================================= -->
+          <template id="games-collection-item-template">
+            <li id="games-collection-item" class="games-collection" data-game-role="collection-item">
+              <div class="games-collection__data">
+                <p class="games-collection__name" data-game-role="collection-name"></p>
+                <p class="games-collection__count" data-game-role="collection-count">0 juegos</p>
+                <p class="games-collection__description" data-game-role="collection-description"></p>
+              </div>
+              <div class="games-collection__actions">
+                <button id="games-collection-open" class="btn btn--secondary" type="button" data-game-role="collection-open">Ver juegos</button>
+                <!-- Renombrar también permite editar la descripción (UI-G09). -->
+                <button id="games-collection-rename" class="btn btn--secondary" type="button" data-game-role="collection-rename">Renombrar</button>
+                <button id="games-collection-delete" class="btn btn--danger" type="button" data-game-role="collection-delete">Eliminar</button>
               </div>
             </li>
           </template>
