@@ -12,6 +12,10 @@
 //     «Mi Biblioteca» with instant search, combinable filters,
 //     sorting, counter and library cards with favorite toggle and
 //     quick page update.
+//   - T-B09 (UI-B06, ALG-B03, ALG-B04, ALG-B06, ALG-B12, REQ-B03,
+//     REQ-B05..B09): `<dialog id="book-detail">` with the metadata of
+//     the book, the immediate tracking writes, the personal fields
+//     («Guardar»), the metadata refresh and the deletion.
 //
 // Conventions: ESM module, English identifiers and comments, Spanish
 // (es-ES) user-facing strings, UTF-8 without BOM. Every listener
@@ -19,7 +23,6 @@
 //
 // Blocks owned by later tasks of the chain are marked with
 // `TODO(T-B0x)`:
-//   - T-B09: `<dialog id="book-detail">` (book detail).
 //   - T-B10: «Notas y Citas» block inside the detail.
 //   - T-B11: shelves (`Mis Estanterías`).
 //   - T-B12: manual add enhancements (ISBN lookup, extra validation).
@@ -28,21 +31,27 @@
 import {
   browseBooksBySubject,
   isGoogleBooksConfigured,
+  openLibraryCoverUrl,
   searchBooks,
 } from "./booksApiClient.js";
 
 import {
   BOOK_GENRE_LABELS_ES,
   CATALOG_SUBJECTS,
+  CURRENT_PAGE_ERROR_MESSAGE,
   DEFAULT_SORT_KEY,
   FORMAT_LABELS,
+  PAGE_NUMBER_ERROR_MESSAGE,
   SORT_OPTIONS,
   STATUS_LABELS,
+  USER_RATING_ERROR_MESSAGE,
   computeBooksStats,
   computeProgressPercent,
   filterBooks,
   findDuplicateBook,
   parsePageNumber,
+  parseUserRating,
+  setStatus as planStatusChange,
   sortBooks,
 } from "./booksState.js";
 
@@ -50,10 +59,20 @@ import {
   addFromCatalog,
   addManual,
   applyPage,
+  deleteBook,
+  ensureDetailCached,
+  getBook,
+  incrementReread,
   listBooks,
   listCollections,
+  setBookStatus,
+  setCollections,
   setFavorite,
+  setFormat,
+  setOwned,
+  subscribeBook,
   subscribeBooks,
+  updatePersonal,
 } from "./booksRepository.js";
 
 /* ------------------------------------------------------------------ */
@@ -130,9 +149,6 @@ const LIBRARY_ERROR_MESSAGE = "No se pudo filtrar la biblioteca.";
 /** Error notice after a failed favorite toggle (UI-B04, AC-B18). */
 const FAVORITE_ERROR_MESSAGE = "No se pudo actualizar el favorito.";
 
-/** Error notice after a failed page update (UI-B04, AC-B40). */
-const PAGE_ERROR_MESSAGE = "Introduce un número de página válido.";
-
 /** Success notice after a quick page update (AC-B40). */
 const PAGE_SUCCESS_MESSAGE = "Página actualizada.";
 
@@ -141,6 +157,59 @@ const EMPTY_LIBRARY_MESSAGE = "Todavía no tienes libros en tu biblioteca.";
 
 /** Empty message when the filters exclude every book (AC-B26). */
 const NO_MATCHES_MESSAGE = "No hay libros que coincidan con los filtros.";
+
+/* ------------------------------------------------------------------ */
+/* Detail dialog (UI-B06, T-B09)                                       */
+/* ------------------------------------------------------------------ */
+
+/** Title shown while the detail of a book is loading (UI-B06). */
+const DETAIL_LOADING_TITLE = "Cargando…";
+
+/** Notice shown when the book of the catalog is not in the library yet. */
+const DETAIL_NOT_IN_LIBRARY_MESSAGE =
+  "Este libro todavía no está en tu biblioteca. Añádelo para poder seguirlo.";
+
+/** Error notice when the detail of a book cannot be loaded. */
+const DETAIL_LOAD_ERROR_MESSAGE = "No se pudo abrir la ficha del libro.";
+
+/** Error notice after a failed immediate write (ALG-B12). */
+const DETAIL_WRITE_ERROR_MESSAGE = "No se pudo guardar el cambio.";
+
+/** Error notice when the metadata cannot be refreshed (ALG-B06). */
+const DETAIL_REFRESH_ERROR_MESSAGE =
+  "No se pudieron actualizar los datos del libro.";
+
+/** Success notice after saving the personal fields (AC-B35). */
+const DETAIL_SAVE_SUCCESS_MESSAGE = "Cambios guardados.";
+
+/** Success notice after a quick page update (AC-B40). */
+const DETAIL_PAGE_SUCCESS_MESSAGE = "Página actualizada.";
+
+/** Success notice after refreshing the metadata (AC-B32). */
+const DETAIL_REFRESH_SUCCESS_MESSAGE = "Datos actualizados.";
+
+/** Notice when a book has no external metadata to refresh (AC-B32). */
+const DETAIL_MANUAL_REFRESH_MESSAGE =
+  "Este libro se añadió manualmente: no hay datos externos que actualizar.";
+
+/** Success notice after deleting the book (AC-B35). */
+const DETAIL_DELETE_SUCCESS_MESSAGE = "Libro eliminado de tu biblioteca.";
+
+/** Notice shown when the pending changes are discarded on close (AC-B35). */
+const DETAIL_DISCARD_MESSAGE = "Se han descartado los cambios sin guardar.";
+
+/** Confirmation before deleting a book (AC-B35). */
+const DETAIL_DELETE_CONFIRM_MESSAGE =
+  "¿Eliminar este libro de tu biblioteca?";
+
+/** Label of the favorite button when the book is not a favorite (AC-B18). */
+const DETAIL_FAVORITE_LABEL = "Marcar como favorito";
+
+/** Label of the favorite button when the book is a favorite (AC-B18). */
+const DETAIL_UNFAVORITE_LABEL = "Quitar favorito";
+
+/** Empty shelves notice of the detail (ALG-B09). */
+const DETAIL_NO_COLLECTIONS_MESSAGE = "Todavía no tienes estanterías.";
 
 /** Label of the «Añadir» button of a catalog card (UI-B04). */
 const ADD_LABEL = "Añadir";
@@ -263,6 +332,44 @@ const libraryBooks = new WeakMap();
  *   a new render (ALG-B02).
  */
 const cardScopes = new WeakMap();
+
+/**
+ * @typedef {Object} BookDetailState
+ * @property {string} docId Firestore id of the book ("" when the book is
+ *   not in the library).
+ * @property {Record<string, unknown>|null} book Last known document.
+ * @property {boolean} inLibrary The book can be written.
+ * @property {HTMLElement|null} trigger Element that opened the dialog.
+ * @property {boolean} busy A write is in flight.
+ * @property {boolean} dirty There are unsaved personal changes.
+ * @property {boolean} spoilerRevealed The review is visible.
+ * @property {Array<Record<string, unknown>>} collections Shelves of the user.
+ * @property {number} token Guard token of the asynchronous loads.
+ */
+
+/**
+ * Creates the initial state of the detail dialog (UI-B06).
+ * @returns {BookDetailState}
+ */
+function createDetailState() {
+  return {
+    docId: "",
+    book: null,
+    inLibrary: false,
+    trigger: null,
+    busy: false,
+    dirty: false,
+    spoilerRevealed: false,
+    collections: [],
+    token: 0,
+  };
+}
+
+/** @type {BookDetailState} State of the detail dialog (UI-B06). */
+let detail = createDetailState();
+
+/** @type {(() => void)|null} Live subscription of the open book. */
+let detailUnsubscribe = null;
 
 /* ------------------------------------------------------------------ */
 /* Generic helpers                                                    */
@@ -573,6 +680,52 @@ function cacheElements() {
   els.manualError = byId("books-manual-error");
   els.manualSubmit = byId("books-manual-submit");
   els.isbnError = byId("books-isbn-error");
+
+  // Detail dialog (UI-B06).
+  els.detail = byId("book-detail");
+  els.detailCover = byId("book-detail-cover");
+  els.detailTitle = byId("book-detail-title");
+  els.detailSubtitle = byId("book-detail-subtitle");
+  els.detailAuthors = byId("book-detail-authors");
+  els.detailYear = byId("book-detail-year");
+  els.detailPublisher = byId("book-detail-publisher");
+  els.detailPages = byId("book-detail-pages");
+  els.detailLanguage = byId("book-detail-language");
+  els.detailIsbn = byId("book-detail-isbn");
+  els.detailSeries = byId("book-detail-series");
+  els.detailGenres = byId("book-detail-genres");
+  els.detailDescription = byId("book-detail-description");
+  els.detailExternalRating = byId("book-detail-external-rating");
+  els.detailOlLink = byId("book-detail-ol-link");
+  els.detailStatus = byId("book-detail-status");
+  els.detailFavorite = byId("book-detail-favorite");
+  els.detailOwned = byId("book-detail-owned");
+  els.detailFormat = byId("book-detail-format");
+  els.detailProgress = byId("book-detail-progress");
+  els.detailCurrentPage = byId("book-detail-current-page");
+  els.detailTotalPages = byId("book-detail-total-pages");
+  els.detailPageApply = byId("book-detail-page-apply");
+  els.detailRereadCount = byId("book-detail-reread-count");
+  els.detailRereadInc = byId("book-detail-reread-inc");
+  els.detailStarted = byId("book-detail-started");
+  els.detailFinished = byId("book-detail-finished");
+  els.detailUserRating = byId("book-detail-user-rating");
+  els.detailReview = byId("book-detail-review");
+  els.detailSpoilers = byId("book-detail-spoilers");
+  els.detailSpoilerWarning = byId("book-detail-spoiler-warning");
+  els.detailSpoilerReveal = byId("book-detail-spoiler-reveal");
+  els.detailTags = byId("book-detail-tags");
+  els.detailCollections = byId("book-detail-collections");
+  els.detailDirtyWarning = byId("book-detail-dirty-warning");
+  els.detailSave = byId("book-detail-save");
+  els.detailRefresh = byId("book-detail-refresh");
+  els.detailDelete = byId("book-detail-delete");
+  els.detailClose = byId("book-detail-close");
+
+  // The message nodes of the dialog are created by the view: `index.html`
+  // does not ship them and the stable ids are never invented here.
+  els.detailError = null;
+  els.detailNotice = null;
 
   // The success notice is created by the view: `index.html` only ships
   // the error nodes (`role="alert"`) and the Google Books notice
@@ -975,7 +1128,7 @@ function createBookCard(item, mode) {
 
   if (openElement) {
     on(openElement, "click", () => {
-      // TODO(T-B09): opens the `<dialog id="book-detail">` dialog.
+      // The ficha is a modal dialog (UI-B06, AC-B34).
       void openBookDetail(item, mode, openElement);
     }, scope);
   }
@@ -1089,6 +1242,17 @@ function patchLibraryCard(card, patch) {
 }
 
 /**
+ * Removes a book from the local snapshot so its card disappears at once
+ * (AC-B35).
+ * @param {string} bookId
+ */
+function removeLibraryBook(bookId) {
+  if (bookId === "") return;
+  library = library.filter((book) => bookIdOf(book) !== bookId);
+  renderLibrary();
+}
+
+/**
  * Toggles the favorite flag of a library card with an immediate write
  * (UI-B04, AC-B18, ALG-B12). The `aria-pressed` attribute only changes
  * when the write succeeds.
@@ -1163,39 +1327,31 @@ async function handleApplyPage(card, button) {
   const raw = controlValue(input).trim();
   const totalPages = book.totalPages ?? null;
 
-  // The validation is local (ALG-B04): an invalid or empty page is
-  // never saved, the Spanish notice is shown instead.
-  if (raw === "") {
-    setMessage(els.libraryError, PAGE_ERROR_MESSAGE);
-    return;
-  }
-
+  // The validation is local (ALG-B04): only an invalid or out-of-range
+  // page shows an error. An empty field means «no page» (null) and it
+  // clears the current page.
   let page;
   try {
     page = parsePageNumber(raw, totalPages);
   } catch (error) {
-    setMessage(els.libraryError, repositoryMessage(error, PAGE_ERROR_MESSAGE));
+    setMessage(els.libraryError, repositoryMessage(error, PAGE_NUMBER_ERROR_MESSAGE));
     return;
   }
 
-  if (page === null) {
-    setMessage(els.libraryError, PAGE_ERROR_MESSAGE);
-    return;
-  }
+  const currentPage = page ?? 0;
 
   target.disabled = true;
   if (input) input.disabled = true;
 
   try {
-    await applyPage(bookId, page);
-    const currentPage = page;
+    await applyPage(bookId, currentPage);
     const percent = computeProgressPercent(currentPage, totalPages);
     patchLibraryCard(card, { currentPage, progressPercent: percent });
     updateCardProgress(card, currentPage, totalPages);
     setMessage(els.libraryError, "");
     showStatusNotice(PAGE_SUCCESS_MESSAGE);
   } catch (error) {
-    setMessage(els.libraryError, repositoryMessage(error, PAGE_ERROR_MESSAGE));
+    setMessage(els.libraryError, repositoryMessage(error, PAGE_NUMBER_ERROR_MESSAGE));
   } finally {
     target.disabled = false;
     if (input) input.disabled = false;
@@ -1269,16 +1425,1074 @@ function refreshCatalogAddButtons() {
   });
 }
 
+/* ------------------------------------------------------------------ */
+/* Detail dialog (UI-B06, ALG-B03, ALG-B04, ALG-B06, ALG-B12, T-B09)    */
+/* ------------------------------------------------------------------ */
+
 /**
- * Opens the detail dialog of a book (UI-B06).
- * TODO(T-B09): the dialog shows the metadata and the tracking block.
+ * Creates (once) the `role="alert"` and the `role="status"` nodes of
+ * the dialog. They have no id: the stable ids of `index.html` are never
+ * invented here.
+ */
+function ensureDetailMessageNodes() {
+  const dialog = els.detail;
+  if (!dialog) return false;
+  const body = dialog.querySelector(".book-detail__body");
+  if (!body) return false;
+
+  if (!els.detailError) {
+    const node = document.createElement("p");
+    node.className = "books-message books-message--error";
+    node.setAttribute("role", "alert");
+    node.hidden = true;
+    body.insertBefore(node, body.firstChild);
+    els.detailError = node;
+    cleanups.push(() => node.remove());
+  }
+
+  if (!els.detailNotice) {
+    const node = document.createElement("p");
+    node.className = "books-message books-message--status";
+    node.setAttribute("role", "status");
+    node.hidden = true;
+    body.insertBefore(node, body.firstChild);
+    els.detailNotice = node;
+    cleanups.push(() => node.remove());
+  }
+
+  return true;
+}
+
+/**
+ * Shows an error inside the dialog (es-ES).
+ * @param {string} message
+ */
+function showDetailError(message) {
+  setMessage(els.detailError, message);
+}
+
+/**
+ * Shows a notice inside the dialog (es-ES).
+ * @param {string} message
+ */
+function showDetailNotice(message) {
+  setMessage(els.detailNotice, message);
+}
+
+/** Clears the error of the dialog. */
+function clearDetailError() {
+  setMessage(els.detailError, "");
+}
+
+/** Clears the notice of the dialog. */
+function clearDetailNotice() {
+  setMessage(els.detailNotice, "");
+}
+
+/**
+ * Spanish message of an error of the dialog (ALG-B06): the API errors
+ * use their own message and the repository errors theirs.
+ * @param {unknown} error
+ * @param {string} fallback
+ * @returns {string}
+ */
+function detailErrorMessage(error, fallback) {
+  const code = errorCode(error);
+  if (code !== "" && OPEN_LIBRARY_MESSAGES[code]) return OPEN_LIBRARY_MESSAGES[code];
+  return repositoryMessage(error, fallback);
+}
+
+/**
+ * Label of a genre in Spanish (UI-B11).
+ * @param {unknown} value
+ * @returns {string}
+ */
+function genreLabel(value) {
+  const name = typeof value === "string" ? value.trim() : "";
+  if (name === "") return "";
+  const label = BOOK_GENRE_LABELS_ES[name];
+  return typeof label === "string" ? label : name;
+}
+
+/**
+ * Cover of the dialog (API-B07, AC-B05): the URL of the document or,
+ * as a fallback, the one built by `openLibraryCoverUrl`. A broken cover
+ * falls back to the placeholder of the stylesheet (D-B06).
+ * @param {Record<string, unknown>} book
+ */
+function renderDetailCover(book) {
+  const cover = els.detailCover;
+  if (!cover) return;
+  const source = isPlainObject(book) ? book : {};
+
+  let url = typeof source.coverUrl === "string" ? source.coverUrl.trim() : "";
+  if (url === "") {
+    const isbn = typeof source.isbn13 === "string" ? source.isbn13 : "";
+    const fallback = openLibraryCoverUrl(null, isbn);
+    url = typeof fallback === "string" ? fallback : "";
+  }
+
+  if (url === "") {
+    cover.removeAttribute("src");
+    cover.setAttribute("alt", "");
+    cover.setAttribute("data-missing", "true");
+    setVisible(cover, false);
+    return;
+  }
+
+  const title = typeof source.title === "string" ? source.title.trim() : "";
+  cover.setAttribute("src", url);
+  cover.setAttribute("alt", title === "" ? "Portada" : `Portada de ${title}`);
+  cover.removeAttribute("data-missing");
+  setVisible(cover, true);
+}
+
+/**
+ * Renders the catalog block of the dialog (UI-B06, AC-B04). Every field
+ * is tolerant to missing data: the block is hidden instead of showing
+ * `null`, `undefined` or a broken dash.
+ * @param {Record<string, unknown>} book
+ */
+function renderDetailMetadata(book) {
+  const source = isPlainObject(book) ? book : {};
+
+  const title = typeof source.title === "string" ? source.title.trim() : "";
+  setText(els.detailTitle, title === "" ? UNKNOWN_TITLE : title);
+
+  const subtitle = typeof source.subtitle === "string" ? source.subtitle.trim() : "";
+  setText(els.detailSubtitle, subtitle);
+  setVisible(els.detailSubtitle, subtitle !== "");
+
+  const authors = Array.isArray(source.authors)
+    ? source.authors.filter((name) => typeof name === "string" && name.trim() !== "")
+    : [];
+  setText(els.detailAuthors, authors.join(", "));
+  setVisible(els.detailAuthors, authors.length > 0);
+
+  const publishYear =
+    typeof source.publishYear === "number" && Number.isFinite(source.publishYear)
+      ? String(source.publishYear)
+      : "";
+  setText(els.detailYear, publishYear);
+
+  const publisher = typeof source.publisher === "string" ? source.publisher.trim() : "";
+  setText(els.detailPublisher, publisher);
+
+  const totalPages =
+    typeof source.totalPages === "number" &&
+    Number.isFinite(source.totalPages) &&
+    source.totalPages > 0
+      ? formatIntegerEs(source.totalPages)
+      : "";
+  setText(els.detailPages, totalPages);
+
+  const language = typeof source.language === "string" ? source.language.trim() : "";
+  setText(els.detailLanguage, language);
+
+  // «ISBN-13: … · ISBN-10: …» (hidden when there is no ISBN).
+  const isbn13 = typeof source.isbn13 === "string" ? source.isbn13.trim() : "";
+  const isbn10 = typeof source.isbn10 === "string" ? source.isbn10.trim() : "";
+  const isbnParts = [];
+  if (isbn13 !== "") isbnParts.push(`ISBN-13: ${isbn13}`);
+  if (isbn10 !== "") isbnParts.push(`ISBN-10: ${isbn10}`);
+  setText(els.detailIsbn, isbnParts.join(" · "));
+  setVisible(els.detailIsbn, isbnParts.length > 0);
+
+  // «Saga {name} · Libro {n}» (hidden when there is no saga).
+  const seriesName = typeof source.seriesName === "string" ? source.seriesName.trim() : "";
+  const seriesIndex =
+    typeof source.seriesIndex === "number" && Number.isFinite(source.seriesIndex)
+      ? source.seriesIndex
+      : null;
+  const seriesParts = [];
+  if (seriesName !== "") seriesParts.push(`Saga ${seriesName}`);
+  if (seriesIndex !== null) seriesParts.push(`Libro ${seriesIndex}`);
+  setText(els.detailSeries, seriesParts.join(" · "));
+  setVisible(els.detailSeries, seriesParts.length > 0);
+
+  const genres = Array.isArray(source.genres)
+    ? source.genres.map((genre) => genreLabel(genre)).filter((genre) => genre !== "")
+    : [];
+  setText(els.detailGenres, genres.join(", "));
+  setVisible(els.detailGenres, genres.length > 0);
+
+  const description =
+    typeof source.description === "string" ? source.description.trim() : "";
+  setText(els.detailDescription, description);
+  setVisible(els.detailDescription, description !== "");
+
+  // «4,3 (1.205 valoraciones)» or «—» (AC-B04).
+  const externalRating =
+    typeof source.externalRating === "number" && Number.isFinite(source.externalRating)
+      ? source.externalRating
+      : null;
+  const ratingsCount =
+    typeof source.ratingsCount === "number" && Number.isFinite(source.ratingsCount)
+      ? source.ratingsCount
+      : null;
+  let ratingText = EMPTY_VALUE;
+  if (externalRating !== null) {
+    ratingText =
+      ratingsCount !== null && ratingsCount > 0
+        ? `${formatExternalRating(externalRating)} (${formatIntegerEs(ratingsCount)} valoraciones)`
+        : formatExternalRating(externalRating);
+  }
+  setText(els.detailExternalRating, ratingText);
+
+  // «Ver en Open Library» (hidden when there is no `catalogUrl`).
+  const catalogUrl = typeof source.catalogUrl === "string" ? source.catalogUrl.trim() : "";
+  if (els.detailOlLink) {
+    if (catalogUrl === "") {
+      els.detailOlLink.removeAttribute("href");
+      setVisible(els.detailOlLink, false);
+    } else {
+      els.detailOlLink.setAttribute("href", catalogUrl);
+      setVisible(els.detailOlLink, true);
+    }
+  }
+
+  renderDetailCover(source);
+}
+
+/**
+ * Date of a timestamp in the format of `<input type="date">`.
+ * @param {unknown} value
+ * @returns {string}
+ */
+function dateInputValue(value) {
+  if (value === null || value === undefined) return "";
+  if (value instanceof Date) return toDateInputValue(value);
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return toDateInputValue(new Date(value));
+  }
+  if (typeof value === "string") {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? toDateInputValue(new Date(parsed)) : "";
+  }
+  if (isPlainObject(value)) {
+    const millis =
+      typeof value.toMillis === "function"
+        ? value.toMillis()
+        : typeof value.seconds === "number"
+          ? value.seconds * 1000
+          : Number.NaN;
+    return Number.isFinite(millis) ? toDateInputValue(new Date(millis)) : "";
+  }
+  return "";
+}
+
+/**
+ * Formats a date as `YYYY-MM-DD` (local time).
+ * @param {Date} date
+ * @returns {string}
+ */
+function toDateInputValue(date) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+/**
+ * Renders the personal fields of the dialog (ALG-B04, AC-B16, AC-B17).
+ * They are only repainted when there are no pending changes.
+ * @param {Record<string, unknown>} source
+ */
+function renderDetailPersonal(source) {
+  if (detail.dirty) return;
+
+  const rating =
+    typeof source.userRating === "number" && Number.isFinite(source.userRating)
+      ? source.userRating
+      : null;
+  if (els.detailUserRating) {
+    els.detailUserRating.value = rating === null ? "" : String(rating).replace(".", ",");
+  }
+  if (els.detailReview) {
+    els.detailReview.value = typeof source.userReview === "string" ? source.userReview : "";
+  }
+  if (els.detailSpoilers) els.detailSpoilers.checked = source.hasSpoilers === true;
+  const tags = Array.isArray(source.tags) ? source.tags : [];
+  if (els.detailTags) els.detailTags.value = tags.join(", ");
+  renderDetailSpoilerState();
+}
+
+/**
+ * Renders the tracking block of the dialog (UI-B06, REQ-B06..B09).
+ * @param {Record<string, unknown>} book
+ */
+function renderDetailTracking(book) {
+  const source = isPlainObject(book) ? book : {};
+
+  const status = typeof source.status === "string" ? source.status : "to_read";
+  if (els.detailStatus) els.detailStatus.value = status;
+
+  const favorite = source.isFavorite === true;
+  if (els.detailFavorite) {
+    els.detailFavorite.setAttribute("aria-pressed", favorite ? "true" : "false");
+    const label = els.detailFavorite.querySelector('[data-book-role="favorite-label"]');
+    if (label) setText(label, favorite ? DETAIL_UNFAVORITE_LABEL : DETAIL_FAVORITE_LABEL);
+  }
+
+  if (els.detailOwned) els.detailOwned.checked = source.owned === true;
+
+  const format = typeof source.format === "string" ? source.format : "";
+  if (els.detailFormat) els.detailFormat.value = format;
+
+  const currentPage =
+    typeof source.currentPage === "number" && Number.isFinite(source.currentPage)
+      ? source.currentPage
+      : 0;
+  const totalPages =
+    typeof source.totalPages === "number" && Number.isFinite(source.totalPages)
+      ? source.totalPages
+      : null;
+  if (els.detailCurrentPage) els.detailCurrentPage.value = String(currentPage);
+  if (els.detailTotalPages) {
+    // The total pages come from the metadata: they are not editable here.
+    els.detailTotalPages.value = totalPages === null ? "" : String(totalPages);
+    els.detailTotalPages.readOnly = true;
+  }
+
+  // Progress (AC-B12): the bar is hidden when the total pages are unknown.
+  const percent = computeProgressPercent(currentPage, totalPages);
+  if (els.detailProgress) {
+    setVisible(els.detailProgress, percent !== null);
+    if (percent !== null) {
+      els.detailProgress.setAttribute("aria-valuenow", String(percent));
+    }
+  }
+  const fill = els.detailProgress
+    ? els.detailProgress.querySelector('[data-book-role="progress-fill"]')
+    : null;
+  if (fill) fill.style.width = percent === null ? "0%" : `${percent}%`;
+  const progressText = els.detailProgress
+    ? els.detailProgress.querySelector('[data-book-role="progress-text"]')
+    : null;
+  if (progressText) setText(progressText, percent === null ? EMPTY_VALUE : `${percent} %`);
+
+  // Rereads (AC-B19): the counter never goes above 999.
+  const rereadCount =
+    typeof source.rereadCount === "number" && Number.isFinite(source.rereadCount)
+      ? source.rereadCount
+      : 0;
+  setText(els.detailRereadCount, `${formatIntegerEs(rereadCount)} relecturas`);
+
+  if (els.detailStarted) {
+    // The dates come from the transitions of ALG-B03: the repository
+    // does not expose a writer for them.
+    els.detailStarted.value = dateInputValue(source.startedAt);
+    els.detailStarted.readOnly = true;
+  }
+  if (els.detailFinished) {
+    els.detailFinished.value = dateInputValue(source.finishedAt);
+    els.detailFinished.readOnly = true;
+  }
+
+  renderDetailPersonal(source);
+  renderDetailCollections(source);
+}
+
+/**
+ * Renders the shelf checkboxes of the dialog (ALG-B09, DB-B03).
+ * @param {Record<string, unknown>} book
+ */
+function renderDetailCollections(book) {
+  const container = els.detailCollections;
+  if (!container) return;
+  const source = isPlainObject(book) ? book : {};
+  const assigned = Array.isArray(source.collectionIds) ? source.collectionIds : [];
+
+  clearNode(container);
+
+  if (detail.collections.length === 0) {
+    const note = document.createElement("p");
+    note.className = "books-empty";
+    note.textContent = DETAIL_NO_COLLECTIONS_MESSAGE;
+    container.appendChild(note);
+    return;
+  }
+
+  for (const collection of detail.collections) {
+    if (!isPlainObject(collection)) continue;
+    const id = typeof collection.id === "string" ? collection.id.trim() : "";
+    if (id === "") continue;
+    const name =
+      typeof collection.name === "string" && collection.name.trim() !== ""
+        ? collection.name.trim()
+        : id;
+
+    const label = document.createElement("label");
+    label.className = "books-checkbox";
+
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.name = "collectionIds";
+    input.value = id;
+    input.checked = assigned.includes(id);
+
+    const text = document.createElement("span");
+    text.textContent = name;
+
+    label.appendChild(input);
+    label.appendChild(text);
+    container.appendChild(label);
+  }
+}
+
+/**
+ * Shows the review behind the spoiler warning (AC-B17).
+ */
+function renderDetailSpoilerState() {
+  const hasSpoilers = els.detailSpoilers ? els.detailSpoilers.checked === true : false;
+  const revealed = detail.spoilerRevealed;
+  setVisible(els.detailSpoilerWarning, hasSpoilers && !revealed);
+  if (els.detailReview) els.detailReview.hidden = hasSpoilers && !revealed;
+}
+
+/**
+ * Enables or disables the controls of the dialog (UI-B06).
+ */
+function updateDetailControls() {
+  const editable = detail.inLibrary && !detail.busy;
+  const controls = [
+    els.detailStatus,
+    els.detailFavorite,
+    els.detailOwned,
+    els.detailFormat,
+    els.detailCurrentPage,
+    els.detailPageApply,
+    els.detailRereadInc,
+    els.detailSave,
+    els.detailRefresh,
+    els.detailDelete,
+  ];
+  for (const control of controls) {
+    if (control) control.disabled = !editable;
+  }
+  if (els.detailCollections) {
+    const boxes = els.detailCollections.querySelectorAll('input[type="checkbox"]');
+    for (const box of boxes) box.disabled = !editable;
+  }
+}
+
+/**
+ * Marks the dialog as busy while a write is in flight (`aria-busy`).
+ * @param {boolean} busy
+ */
+function setDetailBusy(busy) {
+  detail.busy = busy === true;
+  const dialog = els.detail;
+  if (dialog) {
+    if (detail.busy) dialog.setAttribute("aria-busy", "true");
+    else dialog.removeAttribute("aria-busy");
+  }
+  updateDetailControls();
+}
+
+/**
+ * Marks the personal fields as changed (AC-B35).
+ */
+function markDetailDirty() {
+  detail.dirty = true;
+  setVisible(els.detailDirtyWarning, true);
+}
+
+/**
+ * Hides the warning of pending changes (AC-B35).
+ */
+function clearDetailDirty() {
+  detail.dirty = false;
+  setVisible(els.detailDirtyWarning, false);
+}
+
+/**
+ * Runs an immediate write of the dialog (ALG-B12): the dialog is busy
+ * while it lasts and the error is shown in Spanish.
+ * @param {() => Promise<unknown>} action
+ * @param {string} [successMessage]
+ * @returns {Promise<boolean>} `true` when the write succeeded.
+ */
+async function runDetailWrite(action, successMessage) {
+  if (detail.busy) return false;
+  setDetailBusy(true);
+  try {
+    await action();
+    clearDetailError();
+    if (successMessage) showDetailNotice(successMessage);
+    return true;
+  } catch (error) {
+    showDetailError(detailErrorMessage(error, DETAIL_WRITE_ERROR_MESSAGE));
+    return false;
+  } finally {
+    setDetailBusy(false);
+  }
+}
+
+/**
+ * Saves the document of the dialog in the local snapshot.
+ * @param {Record<string, unknown>} patch
+ */
+function patchDetailBook(patch) {
+  if (detail.docId === "") return;
+  detail.book = { ...(detail.book ?? {}), ...patch };
+  patchLibraryBook(detail.docId, patch);
+}
+
+/**
+ * Changes the status of the book (immediate write, AC-B13).
+ */
+async function handleDetailStatusChange() {
+  const docId = detail.docId;
+  if (docId === "") return;
+  const status = controlValue(els.detailStatus);
+  if (status === "") return;
+
+  const ok = await runDetailWrite(async () => {
+    await setBookStatus(docId, status);
+  });
+  if (!ok) return;
+
+  // The patch of ALG-B03 is applied locally: the page, the progress and
+  // the dates are up to date without waiting for the subscription
+  // (AC-B13).
+  if (!isPlainObject(detail.book)) return;
+  try {
+    const patch = planStatusChange(detail.book, status, Date.now());
+    patchDetailBook(patch);
+    renderDetailTracking(detail.book);
+  } catch (error) {
+    // The subscription repaints the dialog with the stored document.
+  }
+}
+
+/**
+ * Marks the book as owned (immediate write, AC-B15).
+ */
+async function handleDetailOwnedChange() {
+  const docId = detail.docId;
+  if (docId === "") return;
+  const owned = els.detailOwned ? els.detailOwned.checked === true : false;
+
+  await runDetailWrite(async () => {
+    await setOwned(docId, owned);
+  });
+}
+
+/**
+ * Changes the format of the book (immediate write, AC-B15).
+ */
+async function handleDetailFormatChange() {
+  const docId = detail.docId;
+  if (docId === "") return;
+  const format = controlValue(els.detailFormat);
+
+  await runDetailWrite(async () => {
+    await setFormat(docId, format === "" ? null : format);
+  });
+}
+
+/**
+ * Toggles the favorite flag of the book (immediate write, AC-B18).
+ */
+async function handleDetailFavoriteToggle() {
+  const docId = detail.docId;
+  if (docId === "") return;
+  const current = els.detailFavorite
+    ? els.detailFavorite.getAttribute("aria-pressed") === "true"
+    : false;
+  const next = !current;
+
+  await runDetailWrite(async () => {
+    await setFavorite(docId, next);
+  });
+}
+
+/**
+ * Saves the current page of the book (immediate write, AC-B12, AC-B14).
+ */
+async function handleDetailPageApply() {
+  const docId = detail.docId;
+  if (docId === "") return;
+
+  const raw = controlValue(els.detailCurrentPage).trim();
+  const totalPages =
+    detail.book && typeof detail.book.totalPages === "number"
+      ? detail.book.totalPages
+      : null;
+
+  // The validation is local (ALG-B04): only an invalid or out-of-range
+  // page shows an error. An empty field means «no page» (null) and it
+  // clears the current page.
+  let page;
+  try {
+    page = parsePageNumber(raw, totalPages);
+  } catch (error) {
+    showDetailError(detailErrorMessage(error, CURRENT_PAGE_ERROR_MESSAGE));
+    return;
+  }
+
+  const currentPage = page ?? 0;
+
+  const ok = await runDetailWrite(async () => {
+    await applyPage(docId, currentPage);
+  }, DETAIL_PAGE_SUCCESS_MESSAGE);
+
+  if (!ok) return;
+
+  const percent = computeProgressPercent(currentPage, totalPages);
+  patchDetailBook({ currentPage, progressPercent: percent });
+  if (els.detailCurrentPage) els.detailCurrentPage.value = String(currentPage);
+  if (els.detailProgress) {
+    setVisible(els.detailProgress, percent !== null);
+    if (percent !== null) {
+      els.detailProgress.setAttribute("aria-valuenow", String(percent));
+    }
+  }
+  const fill = els.detailProgress
+    ? els.detailProgress.querySelector('[data-book-role="progress-fill"]')
+    : null;
+  if (fill) fill.style.width = percent === null ? "0%" : `${percent}%`;
+  const progressText = els.detailProgress
+    ? els.detailProgress.querySelector('[data-book-role="progress-text"]')
+    : null;
+  if (progressText) {
+    setText(progressText, percent === null ? EMPTY_VALUE : `${percent} %`);
+  }
+}
+
+/**
+ * Adds one reread to the book (immediate write, AC-B19).
+ */
+async function handleDetailRereadInc() {
+  const docId = detail.docId;
+  if (docId === "") return;
+
+  const ok = await runDetailWrite(async () => {
+    await incrementReread(docId);
+  });
+  if (!ok) return;
+
+  const current =
+    detail.book && typeof detail.book.rereadCount === "number"
+      ? detail.book.rereadCount
+      : 0;
+  // The cap of 999 lives in the planner of ALG-B03.
+  const next = Math.min(current + 1, 999);
+  patchDetailBook({ rereadCount: next });
+  setText(els.detailRereadCount, `${formatIntegerEs(next)} relecturas`);
+}
+
+/**
+ * Saves the shelves of the book (immediate write, ALG-B09).
+ */
+async function handleDetailCollectionsChange() {
+  const docId = detail.docId;
+  if (docId === "") return;
+  const container = els.detailCollections;
+  if (!container) return;
+
+  const boxes = container.querySelectorAll('input[type="checkbox"]');
+  const ids = [];
+  for (const box of boxes) {
+    if (box.checked) ids.push(String(box.value));
+  }
+
+  const ok = await runDetailWrite(async () => {
+    await setCollections(docId, ids);
+  });
+  if (!ok) return;
+  patchDetailBook({ collectionIds: ids });
+}
+
+/**
+ * Saves the rating, the review, the tags and the spoiler flag (the only
+ * changes that need «Guardar», AC-B35).
+ */
+async function handleDetailSave() {
+  const docId = detail.docId;
+  if (docId === "") return;
+
+  let rating = null;
+  try {
+    rating = parseUserRating(controlValue(els.detailUserRating));
+  } catch (error) {
+    showDetailError(detailErrorMessage(error, USER_RATING_ERROR_MESSAGE));
+    return;
+  }
+
+  const review = els.detailReview ? String(els.detailReview.value ?? "") : "";
+  const tags = els.detailTags ? String(els.detailTags.value ?? "") : "";
+  const spoilers = els.detailSpoilers ? els.detailSpoilers.checked === true : false;
+
+  const ok = await runDetailWrite(async () => {
+    await updatePersonal(docId, {
+      userRating: rating,
+      userReview: review,
+      tags,
+      hasSpoilers: spoilers,
+    });
+  }, DETAIL_SAVE_SUCCESS_MESSAGE);
+
+  if (!ok) return;
+
+  clearDetailDirty();
+  detail.spoilerRevealed = false;
+  patchDetailBook({
+    userRating: rating,
+    userReview: review,
+    tags,
+    hasSpoilers: spoilers,
+  });
+  renderDetailSpoilerState();
+}
+
+/**
+ * Refreshes the metadata of the book (ALG-B06, AC-B32): «Actualizar
+ * datos» forces exactly one request and updates `metadataCachedAt`.
+ */
+async function handleDetailRefresh() {
+  const docId = detail.docId;
+  if (docId === "") return;
+  if (detail.busy) return;
+
+  // A manual book has no external source: there is nothing to refresh
+  // and the success notice would lie (AC-B32, ALG-B06).
+  const source = isPlainObject(detail.book) ? detail.book : {};
+  const hasExternalSource =
+    (typeof source.openLibraryKey === "string" && source.openLibraryKey.trim() !== "") ||
+    (typeof source.googleBooksId === "string" && source.googleBooksId.trim() !== "");
+  if (source.source === "manual" || !hasExternalSource) {
+    clearDetailError();
+    showDetailNotice(DETAIL_MANUAL_REFRESH_MESSAGE);
+    return;
+  }
+
+  setDetailBusy(true);
+  try {
+    const result = await ensureDetailCached(docId, { force: true });
+    if (!result || !isPlainObject(result.book)) {
+      // Nothing came back: the success notice would lie (AC-B32).
+      showDetailError(DETAIL_REFRESH_ERROR_MESSAGE);
+      return;
+    }
+    detail.book = result.book;
+    renderDetailMetadata(result.book);
+    renderDetailTracking(result.book);
+    clearDetailError();
+    showDetailNotice(DETAIL_REFRESH_SUCCESS_MESSAGE);
+  } catch (error) {
+    showDetailError(detailErrorMessage(error, DETAIL_REFRESH_ERROR_MESSAGE));
+  } finally {
+    setDetailBusy(false);
+  }
+}
+
+/**
+ * Deletes the book after the es-ES confirmation (AC-B35).
+ */
+async function handleDetailDelete() {
+  const docId = detail.docId;
+  if (docId === "") return;
+
+  const confirmed = window.confirm(DETAIL_DELETE_CONFIRM_MESSAGE);
+  if (!confirmed) return;
+
+  const ok = await runDetailWrite(async () => {
+    await deleteBook(docId);
+  });
+  if (!ok) return;
+
+  // The focus goes back to the trigger before the card disappears
+  // (AC-B34): once the card is removed the trigger is not connected.
+  const trigger = detail.trigger;
+  if (trigger && typeof trigger.focus === "function") trigger.focus();
+
+  // The card disappears from the library at once (the subscription
+  // updates the list too).
+  removeLibraryBook(docId);
+  showStatusNotice(DETAIL_DELETE_SUCCESS_MESSAGE);
+  closeBookDetail();
+}
+
+/**
+ * Marks the personal fields as changed (AC-B35).
+ */
+function handleDetailPersonalInput() {
+  markDetailDirty();
+  renderDetailSpoilerState();
+}
+
+/**
+ * Reveals the review hidden behind the spoiler warning (AC-B17).
+ */
+function handleDetailSpoilerReveal() {
+  detail.spoilerRevealed = true;
+  renderDetailSpoilerState();
+  if (els.detailReview && typeof els.detailReview.focus === "function") {
+    els.detailReview.focus();
+  }
+}
+
+/**
+ * Loads the shelves of the user for the dialog (ALG-B09).
+ * @returns {Promise<void>}
+ */
+async function loadDetailCollections() {
+  try {
+    const collections = await listCollections();
+    detail.collections = Array.isArray(collections) ? collections : [];
+  } catch (error) {
+    detail.collections = [];
+  }
+  if (detail.book) renderDetailCollections(detail.book);
+}
+
+/**
+ * Subscribes to the book of the dialog so the external changes are
+ * reflected (ALG-B12).
+ * @param {string} docId
+ */
+function subscribeDetail(docId) {
+  if (detailUnsubscribe) {
+    detailUnsubscribe();
+    detailUnsubscribe = null;
+  }
+  try {
+    detailUnsubscribe = subscribeBook(
+      docId,
+      (book) => {
+        if (!isPlainObject(book)) return;
+        detail.book = book;
+        renderDetailMetadata(book);
+        renderDetailTracking(book);
+      },
+      (error) => {
+        showDetailError(detailErrorMessage(error, DETAIL_LOAD_ERROR_MESSAGE));
+      }
+    );
+  } catch (error) {
+    showDetailError(detailErrorMessage(error, DETAIL_LOAD_ERROR_MESSAGE));
+  }
+}
+
+/**
+ * Moves the initial focus to the title of the dialog (AC-B34).
+ */
+function focusDetailTitle() {
+  const title = els.detailTitle;
+  if (!title) return;
+  if (!title.hasAttribute("tabindex")) title.setAttribute("tabindex", "-1");
+  if (typeof title.focus === "function") title.focus();
+}
+
+/**
+ * Opens the detail dialog of a book (UI-B06, AC-B04, AC-B34).
  * @param {Record<string, unknown>} item
  * @param {"catalog"|"library"} mode
  * @param {HTMLElement|null} trigger
  * @returns {Promise<void>}
  */
 async function openBookDetail(item, mode, trigger) {
-  // TODO(T-B09)
+  const dialog = els.detail;
+  if (!dialog) return;
+
+  const source = isPlainObject(item) ? item : {};
+  const duplicate = mode === "library" ? source : findDuplicateBook(library, source);
+  const docId = bookIdOf(duplicate ?? {});
+
+  detail = {
+    ...createDetailState(),
+    docId,
+    inLibrary: docId !== "",
+    trigger: trigger ?? null,
+  };
+
+  ensureDetailMessageNodes();
+  clearDetailError();
+  clearDetailNotice();
+  clearDetailDirty();
+
+  // The card already holds the metadata: the dialog paints at once.
+  setText(els.detailTitle, DETAIL_LOADING_TITLE);
+  renderDetailMetadata(source);
+  renderDetailTracking(source);
+  renderDetailCollections(source);
+  updateDetailControls();
+
+  if (!dialog.open) {
+    try {
+      dialog.showModal();
+    } catch (error) {
+      // Browser without modal dialog support: it opens anyway.
+      dialog.setAttribute("open", "");
+    }
+  }
+
+  // The initial focus goes to the title (AC-B34).
+  focusDetailTitle();
+
+  if (docId === "") {
+    showDetailNotice(DETAIL_NOT_IN_LIBRARY_MESSAGE);
+    await loadDetailCollections();
+    return;
+  }
+
+  const token = ++detail.token;
+
+  // The live subscription keeps the dialog up to date (ALG-B12).
+  subscribeDetail(docId);
+
+  try {
+    const book = await getBook(docId);
+    if (detail.token !== token) return;
+    if (isPlainObject(book)) {
+      detail.book = book;
+      renderDetailMetadata(book);
+      renderDetailTracking(book);
+    }
+  } catch (error) {
+    if (detail.token !== token) return;
+    showDetailError(detailErrorMessage(error, DETAIL_LOAD_ERROR_MESSAGE));
+  }
+
+  await loadDetailCollections();
+  if (detail.token !== token) return;
+
+  // The metadata cache decides if the network is used (ALG-B06): a
+  // complete or fresh document never triggers a request (AC-B32).
+  try {
+    const result = await ensureDetailCached(docId);
+    if (detail.token !== token) return;
+    if (result && isPlainObject(result.book)) {
+      detail.book = result.book;
+      renderDetailMetadata(result.book);
+    }
+  } catch (error) {
+    if (detail.token !== token) return;
+    // A 404 or a network error keeps the data of the document and shows
+    // the Spanish notice (ALG-B06, AC-B04).
+    showDetailError(detailErrorMessage(error, DETAIL_REFRESH_ERROR_MESSAGE));
+  }
+}
+
+/**
+ * Closes the dialog.
+ */
+function closeBookDetail() {
+  const dialog = els.detail;
+  if (dialog && dialog.open) dialog.close();
+}
+
+/**
+ * When the dialog closes: the pending changes are discarded and the
+ * focus returns to the element that opened it (AC-B34, AC-B35).
+ */
+function onDetailClosed() {
+  if (detailUnsubscribe) {
+    detailUnsubscribe();
+    detailUnsubscribe = null;
+  }
+  const trigger = detail.trigger;
+  const wasDirty = detail.dirty;
+  detail = createDetailState();
+  clearDetailError();
+  clearDetailNotice();
+  clearDetailDirty();
+  if (wasDirty) showStatusNotice(DETAIL_DISCARD_MESSAGE);
+  if (trigger && trigger.isConnected && typeof trigger.focus === "function") {
+    trigger.focus();
+  }
+}
+
+/**
+ * Wires the dialog of the book (UI-B06). Every listener is removed by
+ * `unmountBooks`.
+ */
+function setupDetailDialog() {
+  ensureDetailMessageNodes();
+
+  if (els.detail) {
+    on(els.detail, "close", onDetailClosed);
+  }
+  if (els.detailClose) {
+    on(els.detailClose, "click", () => closeBookDetail());
+  }
+  if (els.detailStatus) {
+    on(els.detailStatus, "change", () => {
+      void handleDetailStatusChange();
+    });
+  }
+  if (els.detailFavorite) {
+    on(els.detailFavorite, "click", () => {
+      void handleDetailFavoriteToggle();
+    });
+  }
+  if (els.detailOwned) {
+    on(els.detailOwned, "change", () => {
+      void handleDetailOwnedChange();
+    });
+  }
+  if (els.detailFormat) {
+    on(els.detailFormat, "change", () => {
+      void handleDetailFormatChange();
+    });
+  }
+  if (els.detailPageApply) {
+    on(els.detailPageApply, "click", () => {
+      void handleDetailPageApply();
+    });
+  }
+  if (els.detailRereadInc) {
+    on(els.detailRereadInc, "click", () => {
+      void handleDetailRereadInc();
+    });
+  }
+  if (els.detailCollections) {
+    on(els.detailCollections, "change", () => {
+      void handleDetailCollectionsChange();
+    });
+  }
+  if (els.detailUserRating) {
+    on(els.detailUserRating, "input", handleDetailPersonalInput);
+  }
+  if (els.detailReview) {
+    on(els.detailReview, "input", handleDetailPersonalInput);
+  }
+  if (els.detailTags) {
+    on(els.detailTags, "input", handleDetailPersonalInput);
+  }
+  if (els.detailSpoilers) {
+    on(els.detailSpoilers, "change", handleDetailPersonalInput);
+  }
+  if (els.detailSpoilerReveal) {
+    on(els.detailSpoilerReveal, "click", handleDetailSpoilerReveal);
+  }
+  if (els.detailSave) {
+    on(els.detailSave, "click", () => {
+      void handleDetailSave();
+    });
+  }
+  if (els.detailRefresh) {
+    on(els.detailRefresh, "click", () => {
+      void handleDetailRefresh();
+    });
+  }
+  if (els.detailDelete) {
+    on(els.detailDelete, "click", () => {
+      void handleDetailDelete();
+    });
+  }
+  if (els.detailCover) {
+    on(els.detailCover, "error", () => {
+      const cover = els.detailCover;
+      if (!cover) return;
+      cover.removeAttribute("src");
+      cover.setAttribute("data-missing", "true");
+      cover.setAttribute("alt", "");
+      setVisible(cover, false);
+    });
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -2033,6 +3247,7 @@ export function mountBooks() {
   setupCatalog();
   setupLibraryControls();
   setupManualForm();
+  setupDetailDialog();
 
   subscribeToLibrary();
 
@@ -2048,6 +3263,10 @@ export function unmountBooks() {
   }
   if (debouncedLibrarySearch && debouncedLibrarySearch.cancel) {
     debouncedLibrarySearch.cancel();
+  }
+  if (detailUnsubscribe) {
+    detailUnsubscribe();
+    detailUnsubscribe = null;
   }
   while (cleanups.length > 0) {
     const cleanup = cleanups.pop();
