@@ -4,6 +4,8 @@
 // NO_API_KEY without network, RAWG URLs with `key` and the 365-day
 // `dates` window, GamesApiError mapping, additions 404 → empty list,
 // Steam URL helpers and validateSteamId without network.
+// Plus AC-SP1..AC-SP3 (API-SP01): `playtimeHours` → minutes, legacy
+// minute fields used verbatim and `/owned` field mapping.
 // =============================================================
 
 import assert from "node:assert/strict";
@@ -377,4 +379,111 @@ test("AC-G02 · detail URL keeps the key and exposes derived rawgUrl/storeUrl", 
     "https://store.steampowered.com/app/1145360/"
   );
   assert.equal(detail.avgPlaytimeHours, 12);
+});
+
+// -------------------------------------------------------------
+// AC-SP1..AC-SP3 — API-SP01: `GET /owned` hours normalization
+// -------------------------------------------------------------
+
+/**
+ * Calls `fetchOwnedSteamGames` against the stubbed proxy and returns
+ * the normalized `games`. Asserts exactly one request so a failing
+ * test can never fall through to the real network.
+ *
+ * @param {Awaited<ReturnType<typeof loadGamesClient>>} client
+ * @param {Record<string, unknown>[]} games
+ */
+async function fetchOwnedGames(client, games) {
+  const calls = installFetchMock({ games });
+  const result = await client.fetchOwnedSteamGames(VALID_STEAM_ID);
+  assert.equal(calls.length, 1, "exactly one GET /owned request");
+  assert.equal(
+    calls[0].url,
+    `${TEST_STEAM_PROXY}/owned?steamid=${VALID_STEAM_ID}`
+  );
+  return result.games;
+}
+
+test("AC-SP1 · playtimeHours converts to minutes and an invalid source yields 0, never NaN", async () => {
+  const client = await loadGamesClient({
+    rawgApiKey: TEST_API_KEY,
+    steamProxyUrl: TEST_STEAM_PROXY,
+  });
+
+  const games = await fetchOwnedGames(client, [
+    { appid: 1, name: "Horas decimales", playtimeHours: 12.5 },
+    { appid: 2, name: "Fracción", playtimeHours: 0.1 },
+    { appid: 3, name: "Respaldo legacy", playtimeHours: null, playtime_forever: 90 },
+    { appid: 4, name: "Sin horas" },
+    { appid: 5, name: "No numérico", playtimeHours: "abc" },
+    { appid: 6, name: "Negativo", playtimeHours: -2 },
+  ]);
+
+  assert.deepEqual(
+    games.map((game) => game.playtimeMinutes),
+    [750, 6, 90, 0, 0, 0],
+    "12.5 h → 750 min, 0.1 h → 6 min, fallback keeps legacy minutes as-is"
+  );
+
+  for (const game of games) {
+    assert.ok(
+      Number.isInteger(game.playtimeMinutes),
+      `playtimeMinutes must be an integer, got ${String(game.playtimeMinutes)}`
+    );
+    assert.ok(game.playtimeMinutes >= 0, "playtimeMinutes is never negative");
+  }
+});
+
+test("AC-SP2 · legacy playtime_forever is used verbatim and playtimeHours wins without double conversion", async () => {
+  const client = await loadGamesClient({
+    rawgApiKey: TEST_API_KEY,
+    steamProxyUrl: TEST_STEAM_PROXY,
+  });
+
+  const games = await fetchOwnedGames(client, [
+    { appid: 10, name: "Solo legacy", playtime_forever: 90 },
+    { appid: 11, name: "Ambas fuentes", playtimeHours: 2, playtime_forever: 90 },
+    { appid: 12, name: "Respaldo playtimeMinutes", playtimeMinutes: 45 },
+    { appid: 13, name: "Cero legacy", playtime_forever: 0 },
+  ]);
+
+  assert.deepEqual(
+    games.map((game) => game.playtimeMinutes),
+    [90, 120, 45, 0],
+    "90 legacy minutes stay 90 (never 5.400); playtimeHours wins when present"
+  );
+});
+
+test("AC-SP3 · appid/name/rtime_last_played map to steamAppId/name/ISO lastPlayedAt", async () => {
+  const client = await loadGamesClient({
+    rawgApiKey: TEST_API_KEY,
+    steamProxyUrl: TEST_STEAM_PROXY,
+  });
+
+  const games = await fetchOwnedGames(client, [
+    {
+      appid: 730,
+      name: "Counter-Strike 2",
+      rtime_last_played: 1700000000,
+      playtimeHours: 1.5,
+    },
+    { appid: 731, name: "Sin rtime" },
+    { appid: 732, name: "Rtime inválido", rtime_last_played: "abc" },
+    { appId: 733, name: 12345, playtimeHours: 0 },
+  ]);
+
+  assert.equal(games.length, 4);
+
+  assert.equal(games[0].steamAppId, 730);
+  assert.equal(games[0].name, "Counter-Strike 2");
+  assert.equal(games[0].lastPlayedAt, "2023-11-14T22:13:20.000Z");
+  assert.equal(games[0].playtimeMinutes, 90, "1.5 h → 90 min");
+
+  assert.equal(games[1].lastPlayedAt, null, "absent rtime_last_played → null");
+  assert.equal(games[2].lastPlayedAt, null, "invalid rtime_last_played → null");
+
+  assert.equal(games[3].steamAppId, 733, "the `appId` alias is accepted");
+  assert.equal(games[3].name, "", "a non-text name normalizes to «»");
+  assert.equal(games[3].lastPlayedAt, null);
+  assert.equal(games[3].playtimeMinutes, 0, "no valid source → 0, never NaN");
 });

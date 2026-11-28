@@ -112,6 +112,25 @@ T-G15 se lista antes que las suites y la auditoría porque la validan
 | T-G18 | dev-backend | `tests/games/gamesRepository.test.mjs`, `tests/games/repository-helpers.mjs` | REQ-G16, NFR-G06, AC-G07, AC-G10, AC-G11, AC-G19, AC-G20, AC-G21, AC-G23, AC-G34 | T-G06 | Doble Firestore en memoria + `mock.module`: upsert, sync Steam, dedup, colecciones, import DLC en un lote, toggle, alta manual DLC, cascada, `SESSION_EXPIRED` en todos los puntos de entrada + cero lotes si NETWORK (AC-G13); 13/13 en verde; 2 rondas de fixes | done |
 | T-G19 | code-reviewer | (solo lectura) `openspec/changes/games/*.md` + `git diff` | todos `*-G*` | T-G12, T-G14, T-G15, T-G16, T-G17, T-G18 | Auditoría sin hallazgos abiertos; cobertura AC-G01..AC-G37; cero inconsistencias de IDs; UTF-8 sin BOM | done |
 
+## Cambio «steam-playtime» (horas Steam) — delta aprobado
+
+Fuente de verdad: `openspec/changes/steam-playtime/specs-delta.md` (namespace
+`SP`; MOD de API-G07 → API-SP01 y ALG-G04 → ALG-SP01). Micro-tareas de 1–2
+ficheros, un solo escritor por fichero, dependencias explícitas. Reflejo de
+`openspec/changes/steam-playtime/tasks.md` (SP-T01..SP-T06, pendientes). Specs
+citadas por ID (`rg "API-SP01" openspec/changes/steam-playtime/`).
+`syncSteamLibrary` no se modifica (su merge ya cumple ALG-SP01); el único
+cambio de repositorio es el export nuevo `syncSteamPlaytime`.
+
+| Task | Owner | Files | Spec refs | Depends | Done when (resumen BDD) | Status |
+|---|---|---|---|---|---|---|
+| SP-T01 | dev-backend | `js/games/gamesApiClient.js` | API-SP01, AC-SP1, AC-SP2, AC-SP3 | — | Adaptador lee `playtimeHours` y calcula `playtimeMinutes = Math.round(horas * 60)` (12,5 ⇒ 750; 0,1 ⇒ 6) con respaldo `playtime_forever` → `playtimeMinutes` sin reconvertir (90 ⇒ 90); sin fuente válida ⇒ 0, nunca `NaN`; mapeos `steamAppId`/`name`/`lastPlayedAt` ISO intactos | done |
+| SP-T02 | dev-backend | `js/games/gamesRepository.js` | ALG-SP01, AC-SP4, AC-SP5, AC-SP6 | SP-T01 | Nuevo export `syncSteamPlaytime(gameId, steamId)`: sesión y ids validados, `fetchOwnedSteamGames`, coincidencia por `steamAppId` o `titleNormalized`, parche con `buildSteamMergePatch` (horas y última partida con máximo, `owned:true`, `steamAppId`) preservando `status`/`userRating`/`userReview`/`isFavorite`/`collectionIds`; devuelve `{ updated, playtimeMinutes }`; `syncSteamLibrary` intacto | done |
+| SP-T03 | dev-frontend | `index.html`, `css/games.css` | UI-SP01 (AC-SP7) | — | Botón `game-detail-steam-sync` («Sincronizar horas con Steam») y área `game-detail-steam-sync-status` junto a `#game-detail-playtime-input` en `#game-detail`; estilos AA con foco visible | done |
+| SP-T04 | dev-frontend | `js/games/gamesView.js` | UI-SP01 (AC-SP8..AC-SP10), D-G06 | SP-T02, SP-T03 | Cableado: SteamID64 de `localStorage` sin pedirlo; sin id ⇒ mensaje es-ES y cero peticiones; con id ⇒ `syncSteamPlaytime`, refresco del diálogo y biblioteca, horas con coma; guarda de ocupado y errores es-ES junto al campo | done |
+| SP-T05 | qa-engineer | `tests/games/gamesApiClient.test.mjs`, `tests/games/gamesRepository.test.mjs`, `tests/games/gamesView.test.mjs` | AC-SP1..AC-SP6 | SP-T01..SP-T04 | Tests nuevos/actualizados de conversión, respaldo, mapeos, merge máximo, resumen y botón de la ficha; `node --test tests/games/*.test.mjs` en verde sin regresiones | done |
+| SP-T06 | code-reviewer | (solo lectura) `openspec/changes/steam-playtime/*.md` + `git diff` | API-SP01, ALG-SP01, UI-SP01, NFR-SP01, AC-SP1..AC-SP10 | SP-T05 | Auditoría sin hallazgos abiertos, `AC-SP1..AC-SP10` con tarea propietaria, cero inconsistencias entre las dos tablas de tareas, UTF-8 sin BOM (APPROVED, 2 rondas: fixes LOW punto final/cap + patch en transacción; nota AC-SP7 cubierta en el test AC-SP10) | done |
+
 ## Estado
 
 - BASE, P-1, P-2, P-3, P-3b y P-4 completados. Árbol podado y verificado.
@@ -330,3 +349,28 @@ T-G15 se lista antes que las suites y la auditoría porque la validan
   Re-auditoría: cobertura AC-G01..AC-G37 37/37 con tarea propietaria, cero
   IDs huérfanos, cero inconsistencias specs-delta/tasks, cero BOM ni tildes
   rotas. Cerrada.
+- Delta `steam-playtime` creado (SP-T01..SP-T06, pendientes): namespace `SP`, MOD de API-G07/ALG-G04 y nuevo UI-SP01 (botón `game-detail-steam-sync`); sin cambios en `firestore.rules` ni índices.
+- Delta `steam-playtime` completado (SP-T00..SP-T06 `done` en las dos
+  tablas): SP-T00 dejó el andamiaje del delta; SP-T01 adaptó
+  `playtimeHours` → `playtimeMinutes` (12,5 h ⇒ 750) con respaldo legacy
+  `playtime_forever` y normalización ISO de `lastPlayedAt` (el proxy envía
+  ISO y el adaptador antes lo descartaba a `null`), más cap 5.256.000 min;
+  AC-SP1..AC-SP3 PASS.
+- SP-T02 completada: `syncSteamPlaytime` construye el parche dentro de
+  `transactGame` (merge-max de horas y última partida, `owned:true`,
+  `steamAppId`) sin tocar `status`/`userRating`/`userReview`/`isFavorite`/
+  `collectionIds`; `syncSteamLibrary` intacto; AC-SP4..AC-SP6 PASS.
+- SP-T03 completada: botón «Sincronizar horas con Steam»
+  (`#game-detail-steam-sync`) y área `#game-detail-steam-sync-status`
+  junto a las horas de la ficha, con estilos AA y foco visible; AC-SP7
+  PASS.
+- SP-T04 completada: cableado en `js/games/gamesView.js` con el SteamID64
+  de `localStorage` (cero peticiones si falta), refresco del diálogo y de
+  la biblioteca con horas en coma, mensajes es-ES verbatim y guarda de
+  ocupado (`disabled` + `aria-busy`); AC-SP8..AC-SP10 PASS.
+- SP-T05 completada: suites `tests/games/` 76/76 en verde (apiClient 17,
+  repository 19, state 18, ac-g25 7, gamesView 15), con la nota AC-SP7
+  cubierta por el test AC-SP10.
+- SP-T06 completada: auditoría final APPROVED tras 2 rondas (fixes LOW:
+  punto final y cap, más parche dentro de la transacción). Commit local
+  sin `git push` a petición del usuario; issues #135-#140 cerradas.

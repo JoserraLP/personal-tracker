@@ -64,6 +64,7 @@ import {
   ensureDetailCached,
   deleteGame,
   syncSteamLibrary,
+  syncSteamPlaytime,
   listCollections,
   listDlcs,
   ensureDlcsLoaded,
@@ -197,6 +198,19 @@ const MANUAL_MIN_YEAR = 1970;
 const MANUAL_MAX_YEAR = 2100;
 
 /* ------------------------------------------------------------------ */
+/* Steam playtime sync constants (UI-SP01)                             */
+/* ------------------------------------------------------------------ */
+
+/** Aviso cuando falta el SteamID64 guardado (UI-SP01, AC-SP9). */
+const DETAIL_STEAM_MISSING_ID_MESSAGE =
+  'Configura tu SteamID64 en «Mi biblioteca» para sincronizar las horas.';
+/** Aviso cuando el juego no está en la biblioteca de Steam (UI-SP01). */
+const DETAIL_STEAM_NOT_FOUND_MESSAGE =
+  'No se encontró el juego en tu biblioteca de Steam.';
+/** Prefijo del aviso de éxito tras sincronizar las horas (UI-SP01, AC-SP8). */
+const DETAIL_STEAM_UPDATED_PREFIX = 'Horas actualizadas: ';
+
+/* ------------------------------------------------------------------ */
 /* DLC block constants (UI-G07, UI-G08, ALG-G08, D-G04, D-G11)          */
 /* ------------------------------------------------------------------ */
 
@@ -255,6 +269,8 @@ let activeTab = 'catalog';
 let searchToken = 0;
 let sectionToken = 0;
 let steamBusy = false;
+/** @type {boolean} A Steam playtime sync of the open game is in flight. */
+let detailSteamBusy = false;
 let cardCounter = 0;
 /** @type {string|null} Id of the collection being edited (null = create mode). */
 let collectionEditingId = null;
@@ -797,6 +813,8 @@ function cacheElements() {
   els.detailPlatform = byId('game-detail-platform');
   els.detailStorefront = byId('game-detail-storefront');
   els.detailPlaytimeInput = byId('game-detail-playtime-input');
+  els.detailSteamSync = byId('game-detail-steam-sync');
+  els.detailSteamSyncStatus = byId('game-detail-steam-sync-status');
   els.detailCompletionCount = byId('game-detail-completion-count');
   els.detailCompletionInc = byId('game-detail-completion-inc');
   els.detailCompletionDec = byId('game-detail-completion-dec');
@@ -2650,6 +2668,41 @@ function clearDetailMessages() {
 }
 
 /**
+ * Writes the result of the Steam playtime sync in the status line of the
+ * playtime field (UI-SP01, AC-SP8..AC-SP10).
+ * @param {string} message
+ * @param {'success'|'error'} state
+ */
+function showSteamSyncStatus(message, state) {
+  const node = els.detailSteamSyncStatus;
+  if (!node) return;
+  node.textContent = typeof message === 'string' ? message : '';
+  node.setAttribute('data-state', state === 'error' ? 'error' : 'success');
+  node.hidden = false;
+}
+
+/**
+ * Clears the status line of the Steam playtime sync (UI-SP01).
+ */
+function clearSteamSyncStatus() {
+  const node = els.detailSteamSyncStatus;
+  if (!node) return;
+  node.textContent = '';
+  node.removeAttribute('data-state');
+  node.hidden = true;
+}
+
+/**
+ * Marks the Steam playtime sync of the open game as busy: the button is
+ * disabled with `aria-busy` while the request is in flight (AC-SP10).
+ * @param {boolean} busy
+ */
+function setDetailSteamBusy(busy) {
+  detailSteamBusy = busy === true;
+  updateDetailControls();
+}
+
+/**
  * Spanish notice for an error of the dialog.
  * @param {unknown} error
  * @param {string} [fallback]
@@ -2697,6 +2750,16 @@ function updateDetailControls() {
 
   if (els.detailRefresh) {
     els.detailRefresh.disabled = detail.busy || !detail.inLibrary;
+  }
+
+  // Botón de sincronización de horas con Steam (UI-SP01): solo está
+  // operativo para un juego de la biblioteca y nunca mientras hay una
+  // sincronización en vuelo (AC-SP10).
+  if (els.detailSteamSync) {
+    els.detailSteamSync.disabled =
+      detailSteamBusy || detail.busy || !detail.inLibrary;
+    if (detailSteamBusy) els.detailSteamSync.setAttribute('aria-busy', 'true');
+    else els.detailSteamSync.removeAttribute('aria-busy');
   }
 
   updateDlcControls();
@@ -2807,6 +2870,8 @@ async function openGameDetail(doc, mode, trigger) {
 
   renderDetailSkeleton();
   clearDetailMessages();
+  // El aviso de la sincronización con Steam pertenece al juego abierto.
+  clearSteamSyncStatus();
   resetDlcBlock();
 
   if (!dialog.open) {
@@ -3059,6 +3124,65 @@ async function handleDetailPlaytimeChange() {
 }
 
 /**
+ * «Sincronizar horas con Steam»: refreshes the playtime of the open game
+ * from `GET /owned` with the SteamID64 kept in `localStorage` (UI-SP01,
+ * AC-SP8, AC-SP9, AC-SP10).
+ *
+ * The id is never asked in the dialog: it is read from `localStorage`
+ * (D-G06). Without a stored id no request is performed (AC-SP9) and the
+ * status line points to the SteamID64 field of «Mi biblioteca».
+ * @returns {Promise<void>}
+ */
+async function handleDetailSteamSync() {
+  // AC-SP10: a second click never duplicates the request in flight.
+  if (detailSteamBusy) return;
+
+  const docId = detail.docId;
+  const steamId = extractSteamId(readStoredSteamId());
+  if (steamId === '') {
+    // AC-SP9: no request is performed without a stored SteamID64.
+    showSteamSyncStatus(DETAIL_STEAM_MISSING_ID_MESSAGE, 'error');
+    return;
+  }
+  if (!docId) return;
+
+  setDetailSteamBusy(true);
+  clearSteamSyncStatus();
+  try {
+    const result = await syncSteamPlaytime(docId, steamId);
+    const source = /** @type {Record<string, unknown>} */ (result || {});
+    if (source.updated !== true) {
+      // The game is not in the Steam library: nothing is written.
+      showSteamSyncStatus(DETAIL_STEAM_NOT_FOUND_MESSAGE, 'error');
+      return;
+    }
+
+    const playtimeMinutes = toNumber(source.playtimeMinutes) ?? 0;
+    if (detail.game) {
+      detail.game = { ...detail.game, playtimeMinutes };
+    }
+    // El diálogo y la biblioteca muestran las horas nuevas sin recargar
+    // la página (AC-SP8).
+    renderDetailTracking(detail.game ?? {});
+    games = games.map((game) =>
+      documentId(game) === docId ? { ...game, playtimeMinutes } : game
+    );
+    renderLibrary();
+    showSteamSyncStatus(
+      `${DETAIL_STEAM_UPDATED_PREFIX}${formatHours(playtimeMinutes / 60)}.`,
+      'success'
+    );
+  } catch (error) {
+    // AC-SP10: the failure is shown in Spanish next to the playtime field.
+    showSteamSyncStatus(steamMessageFor(error), 'error');
+  } finally {
+    setDetailSteamBusy(false);
+    // The status only lives while the dialog is open.
+    if (!els.detail?.open) clearSteamSyncStatus();
+  }
+}
+
+/**
  * «+1 partida» (saved immediately, ALG-G03, AC-G15).
  * @returns {Promise<void>}
  */
@@ -3266,6 +3390,8 @@ function onDetailDialogClose() {
   detail = createDetailState();
   resetDlcBlock();
   clearDetailMessages();
+  // El aviso de la sincronización con Steam se limpia al cerrar la ficha.
+  clearSteamSyncStatus();
   if (trigger && trigger.isConnected && typeof trigger.focus === 'function') {
     trigger.focus();
   }
@@ -3360,6 +3486,11 @@ function setupGameDetail() {
   if (els.detailPlaytimeInput) {
     on(els.detailPlaytimeInput, 'change', () => {
       void handleDetailPlaytimeChange();
+    });
+  }
+  if (els.detailSteamSync) {
+    on(els.detailSteamSync, 'click', () => {
+      void handleDetailSteamSync();
     });
   }
   if (els.detailCompletionInc) {
@@ -4358,6 +4489,7 @@ export function mountGames() {
   collectionEditingId = null;
   collectionCancelButton = null;
   detail = createDetailState();
+  detailSteamBusy = false;
   dlcState = createDlcState();
 
   setupTabs();

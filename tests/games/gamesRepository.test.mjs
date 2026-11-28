@@ -12,6 +12,9 @@
 //   AC-G21  Owned toggle recalculates parent counters.
 //   AC-G23  Manual DLC notes stored in `userReview`.
 //   AC-G34  Cascade delete of the game and its DLCs.
+//   AC-SP4  Single-game Steam sync: max merge, personal fields kept.
+//   AC-SP5  Never downgrade, title match, no-match/no-write, errors.
+//   AC-SP6  Bulk sync counters count created and updated apart.
 //   SESSION_EXPIRED without an authenticated session.
 // =============================================================
 
@@ -36,6 +39,7 @@ import {
   fakeTimestamp,
   isServerTimestamp,
   setOwnedSteamResponse,
+  getOwnedSteamCalls,
   setRawgAdditionsResponse,
   setRawgConfigured,
   getRawgAdditionsCalls,
@@ -715,4 +719,295 @@ test("AC-G13 · syncSteamLibrary propagates NETWORK and leaves stored docs untou
     existing,
     "the stored document is unchanged"
   );
+});
+
+// -------------------------------------------------------------
+// AC-SP4 — single-game Steam sync: max merge, personal fields kept
+// -------------------------------------------------------------
+
+test("AC-SP4 · syncSteamPlaytime merges with max and preserves the personal fields", async () => {
+  seedGame(
+    "steam-730",
+    baseGameDoc({
+      source: "steam",
+      steamAppId: 730,
+      title: "Counter-Strike 2",
+      titleNormalized: "counter-strike 2",
+      owned: true,
+      platform: "Steam",
+      store: "Steam",
+      playtimeMinutes: 60,
+      lastPlayedAt: fakeTimestamp(1_600_000_000_000),
+      status: "playing",
+      userRating: 8,
+      userReview: "Genial",
+      isFavorite: true,
+      collectionIds: ["favs"],
+    })
+  );
+
+  setOwnedSteamResponse({
+    games: [
+      {
+        steamAppId: 730,
+        name: "Counter-Strike 2",
+        playtimeMinutes: 750,
+        lastPlayedAt: 1_700_000_000, // epoch seconds
+      },
+    ],
+  });
+
+  const result = await repo.syncSteamPlaytime("steam-730", STEAM_ID);
+
+  assert.deepEqual(result, { updated: true, playtimeMinutes: 750 });
+
+  const doc = getStoredGame("steam-730");
+  assert.equal(doc.playtimeMinutes, 750, "max(60, 750) wins");
+  assert.equal(doc.owned, true);
+  assert.equal(doc.steamAppId, 730);
+  assert.equal(
+    doc.lastPlayedAt.toMillis(),
+    1_700_000_000_000,
+    "lastPlayedAt moves to the newer proxy value"
+  );
+  assert.equal(doc.status, "playing", "personal status preserved");
+  assert.equal(doc.userRating, 8, "personal rating preserved");
+  assert.equal(doc.userReview, "Genial", "personal review preserved");
+  assert.equal(doc.isFavorite, true, "favorite preserved");
+  assert.deepEqual(doc.collectionIds, ["favs"], "collections preserved");
+  assert.equal(doc.platform, "Steam", "platform untouched");
+  assert.equal(doc.store, "Steam", "store untouched");
+  assert.ok(
+    isServerTimestamp(doc.updatedAt),
+    "updatedAt is serverTimestamp()"
+  );
+});
+
+// -------------------------------------------------------------
+// AC-SP5 — never downgrade, title match, no-match/no-write, errors
+// -------------------------------------------------------------
+
+test("AC-SP5 · syncSteamPlaytime never downgrades playtime or lastPlayedAt", async () => {
+  seedGame(
+    "steam-730",
+    baseGameDoc({
+      source: "steam",
+      steamAppId: 730,
+      title: "Counter-Strike 2",
+      titleNormalized: "counter-strike 2",
+      owned: true,
+      platform: "Steam",
+      store: "Steam",
+      playtimeMinutes: 60,
+      lastPlayedAt: fakeTimestamp(1_600_000_000_000),
+    })
+  );
+
+  setOwnedSteamResponse({
+    games: [
+      {
+        steamAppId: 730,
+        name: "Counter-Strike 2",
+        playtimeMinutes: 30,
+        lastPlayedAt: 1_500_000_000, // older than the stored value
+      },
+    ],
+  });
+
+  const result = await repo.syncSteamPlaytime("steam-730", STEAM_ID);
+
+  assert.deepEqual(
+    result,
+    { updated: true, playtimeMinutes: 60 },
+    "max(60, 30) keeps the stored 60"
+  );
+
+  const doc = getStoredGame("steam-730");
+  assert.equal(doc.playtimeMinutes, 60, "a smaller proxy value never downgrades");
+  assert.equal(
+    doc.lastPlayedAt.toMillis(),
+    1_600_000_000_000,
+    "lastPlayedAt does not regress"
+  );
+});
+
+test("AC-SP5 · syncSteamPlaytime locates a manual game by normalized title", async () => {
+  seedGame(
+    "manual-celeste",
+    baseGameDoc({
+      title: "Celeste",
+      titleNormalized: "celeste",
+      steamAppId: null,
+      playtimeMinutes: 0,
+    })
+  );
+
+  setOwnedSteamResponse({
+    games: [
+      {
+        steamAppId: 504230,
+        name: "Celeste",
+        playtimeMinutes: 90,
+        lastPlayedAt: 1_650_000_000,
+      },
+    ],
+  });
+
+  const result = await repo.syncSteamPlaytime("manual-celeste", STEAM_ID);
+
+  assert.deepEqual(result, { updated: true, playtimeMinutes: 90 });
+
+  const doc = getStoredGame("manual-celeste");
+  assert.equal(doc.steamAppId, 504230, "identity is consolidated");
+  assert.equal(doc.playtimeMinutes, 90);
+  assert.equal(doc.owned, true);
+  assert.equal(doc.source, "manual", "source stays intact");
+  assert.equal(countGameDocs(), 1, "no steam-504230 duplicate is created");
+});
+
+test("AC-SP5 · syncSteamPlaytime without a match returns updated:false and writes nothing", async () => {
+  const existing = baseGameDoc({
+    source: "steam",
+    steamAppId: 730,
+    title: "Counter-Strike 2",
+    titleNormalized: "counter-strike 2",
+    owned: true,
+    playtimeMinutes: 60,
+  });
+  seedGame("steam-730", existing);
+  const before = getStoredGame("steam-730");
+
+  setOwnedSteamResponse({
+    games: [
+      {
+        steamAppId: 999,
+        name: "Otro juego",
+        playtimeMinutes: 10,
+        lastPlayedAt: 1_700_000_000,
+      },
+    ],
+  });
+
+  const result = await repo.syncSteamPlaytime("steam-730", STEAM_ID);
+
+  assert.deepEqual(result, { updated: false });
+  assert.deepEqual(
+    getStoredGame("steam-730"),
+    before,
+    "the stored document is untouched"
+  );
+  assert.equal(batches.length, 0, "no writeBatch was committed");
+  assert.equal(getOwnedSteamCalls().length, 1, "exactly one /owned request");
+});
+
+test("AC-SP5 · syncSteamPlaytime rejects an invalid SteamID, an expired session and a missing game", async () => {
+  seedGame(
+    "steam-730",
+    baseGameDoc({
+      source: "steam",
+      steamAppId: 730,
+      title: "Counter-Strike 2",
+      titleNormalized: "counter-strike 2",
+      owned: true,
+      playtimeMinutes: 60,
+    })
+  );
+
+  const isApiError = (code) => (error) => {
+    assert.equal(error.name, "GamesApiError");
+    assert.equal(error.code, code);
+    return true;
+  };
+  const isRepoError = (code) => (error) => {
+    assert.equal(error.name, "GamesRepositoryError");
+    assert.equal(error.code, code);
+    return true;
+  };
+
+  await assert.rejects(
+    repo.syncSteamPlaytime("steam-730", "abc"),
+    isApiError("STEAM_ID_INVALID")
+  );
+  assert.equal(
+    getOwnedSteamCalls().length,
+    0,
+    "an invalid SteamID never reaches the proxy"
+  );
+
+  try {
+    setUser(null);
+    await assert.rejects(
+      repo.syncSteamPlaytime("steam-730", STEAM_ID),
+      isRepoError("SESSION_EXPIRED")
+    );
+  } finally {
+    setUser(UID);
+  }
+
+  setOwnedSteamResponse({ games: [] });
+  await assert.rejects(
+    repo.syncSteamPlaytime("ghost", STEAM_ID),
+    isRepoError("NOT_FOUND")
+  );
+  assert.equal(batches.length, 0, "the error paths commit no batch");
+  assert.equal(countGameDocs(), 1, "the library keeps its single document");
+});
+
+// -------------------------------------------------------------
+// AC-SP6 — bulk sync counters count created and updated apart
+// -------------------------------------------------------------
+
+test("AC-SP6 · syncSteamLibrary counts created and updated apart in a single batch", async () => {
+  seedGame(
+    "steam-730",
+    baseGameDoc({
+      source: "steam",
+      steamAppId: 730,
+      title: "Counter-Strike 2",
+      titleNormalized: "counter-strike 2",
+      owned: true,
+      platform: "Steam",
+      store: "Steam",
+      playtimeMinutes: 120,
+      lastPlayedAt: fakeTimestamp(1_600_000_000_000),
+    })
+  );
+
+  const snapshot = await repo.listGames();
+  setOwnedSteamResponse({
+    games: [
+      {
+        steamAppId: 730,
+        name: "Counter-Strike 2",
+        playtimeMinutes: 180,
+        lastPlayedAt: 1_700_000_000,
+      },
+      {
+        steamAppId: 620,
+        name: "Portal 2",
+        playtimeMinutes: 620,
+        lastPlayedAt: 1_690_000_000,
+      },
+    ],
+  });
+
+  const result = await repo.syncSteamLibrary(STEAM_ID, snapshot);
+
+  assert.deepEqual(result, {
+    created: 1,
+    updated: 1,
+    duplicates: 0,
+    failed: 0,
+  });
+  assert.equal(countGameDocs(), 2, "the new game joins the existing one");
+
+  const cs = getStoredGame("steam-730");
+  assert.equal(cs.playtimeMinutes, 180, "max(120, 180) on the matched doc");
+
+  const portal = getStoredGame("steam-620");
+  assert.equal(portal.playtimeMinutes, 620, "the created doc keeps the proxy value");
+  assert.equal(portal.owned, true);
+  assert.equal(portal.steamAppId, 620);
+
+  assert.equal(batches.length, 1, "update + create travel in one batch");
 });

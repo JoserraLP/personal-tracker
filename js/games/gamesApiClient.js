@@ -28,6 +28,8 @@ const MAX_PLATFORMS = 20;
 const MAX_PEOPLE = 10;
 const MAX_RAWG_TAGS = 20;
 const MAX_OVERVIEW_LENGTH = 2000;
+// Mirrors MAX_PLAYTIME_MINUTES of js/games/gamesRepository.js (100,000 hours).
+const MAX_PLAYTIME_MINUTES = 5256000;
 
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const STEAM_ID_PATTERN = /^\d{17}$/;
@@ -529,11 +531,50 @@ function toNonNegativeInteger(value) {
   return parsed < 0 ? 0 : parsed;
 }
 
-function toEpochSecondsOrNull(value) {
-  const parsed = asFiniteNumberOrNull(
-    typeof value === "string" && value.trim() !== "" ? Number(value) : value
-  );
-  return parsed !== null && parsed > 0 ? parsed : null;
+/**
+ * API-SP01: `playtimeHours` is a decimal hour count (12.5 h -> 750 min).
+ * Returns null when the field is absent or not numeric so the caller can
+ * fall back to the legacy fields, which are already expressed in minutes.
+ */
+function toPlaytimeMinutesFromHours(value) {
+  let hours = null;
+  if (typeof value === "number") {
+    hours = value;
+  } else if (typeof value === "string" && value.trim() !== "") {
+    hours = Number(value);
+  }
+  if (hours === null || !Number.isFinite(hours)) return null;
+  const minutes = Math.round(hours * 60);
+  if (minutes < 0) return 0;
+  return minutes > MAX_PLAYTIME_MINUTES ? MAX_PLAYTIME_MINUTES : minutes;
+}
+
+/**
+ * API-SP01: `lastPlayedAt` resolves to an ISO string or null.
+ *
+ * The proxy may deliver epoch seconds (`rtime_last_played`) or an
+ * ISO/date string (`lastPlayedAt`):
+ * - numeric epoch seconds → ISO;
+ * - numeric milliseconds (> 1e12) → ISO as-is;
+ * - a non-empty string accepted by `Date.parse` (ISO or `YYYY-MM-DD`)
+ *   → normalized ISO string;
+ * - absent, empty, non-numeric, non-date or non-positive → null.
+ */
+function toIsoDateStringOrNull(value) {
+  let millis = null;
+
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+    millis = value > 1e12 ? value : value * 1000;
+  } else if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Date.parse(value.trim());
+    if (!Number.isFinite(parsed)) return null;
+    millis = parsed;
+  }
+
+  if (millis === null) return null;
+
+  const date = new Date(millis);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
 
 function normalizeSteamOwnedGame(raw) {
@@ -543,13 +584,20 @@ function normalizeSteamOwnedGame(raw) {
   );
   if (appId === null) return null;
 
+  // API-SP01: decimal hours win; legacy minute fields are used as-is
+  // (playtime_forever = 90 means 90 minutes, never converted).
+  const playtimeFromHours = toPlaytimeMinutesFromHours(raw.playtimeHours);
+
   return {
     steamAppId: appId,
     name: typeof raw.name === "string" ? raw.name : "",
-    playtimeMinutes: toNonNegativeInteger(
-      pickField(raw, ["playtime_forever", "playtimeMinutes"])
-    ),
-    lastPlayedAt: toEpochSecondsOrNull(
+    playtimeMinutes:
+      playtimeFromHours !== null
+        ? playtimeFromHours
+        : toNonNegativeInteger(
+            pickField(raw, ["playtime_forever", "playtimeMinutes"])
+          ),
+    lastPlayedAt: toIsoDateStringOrNull(
       pickField(raw, ["rtime_last_played", "lastPlayedAt"])
     ),
   };

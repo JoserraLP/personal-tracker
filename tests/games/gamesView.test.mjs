@@ -1,13 +1,22 @@
 // T-G09 (issue #124) - QA de `js/games/gamesView.js` para AC-G04, AC-G08,
-// AC-G15, AC-G16, AC-G17, AC-G18, AC-G19, AC-G31 y AC-G33.
+// AC-G15, AC-G16, AC-G17, AC-G18, AC-G19, AC-G31, AC-G33, AC-SP8, AC-SP9,
+// AC-SP10 y NFR-SP01.
 //
 // Como `gamesView.js` importa Firebase, se verifica su código fuente con
 // `readFileSync` (patrón de `tests/series/ac-*.test.mjs`) y se comprueban las
 // funciones puras de `js/games/gamesState.js` con Node. Sin red, sin mocks.
+//
+// WAIVER AC-SP8..AC-SP10 / NFR-SP01: esta suite no dispone de harness de
+// navegador/DOM (no hay jsdom ni disparo de clicks reales), así que esos
+// criterios se comprueban sobre el código fuente con `readFileSync` +
+// `fnBody`/regex, el mismo patrón ya usado arriba para AC-G04..AC-G33: el
+// cableado del botón, las guardas de ocupado, los mensajes es-ES escritos en
+// `#game-detail-steam-sync-status` y el marcado de `index.html`.
 
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import {
   incrementCompletion,
@@ -438,4 +447,240 @@ test("AC-G33 - dirty warning shown on pending edits and discarded on close", () 
   const setup = fnBody(viewSrc, "function setupGameDetail()");
   assert.match(setup, /on\(els\.detail, 'close', onDetailDialogClose\)/);
   assert.ok(htmlSrc.includes('id="game-detail-close"'));
+});
+
+/* ------------------------------------------------------------------ */
+/* AC-SP8 · AC-SP9 · AC-SP10 · NFR-SP01 — «Sincronizar horas con Steam» */
+/* ------------------------------------------------------------------ */
+//
+// Verificación sobre fuente (waiver documentado en la cabecera): no hay
+// harness de DOM en esta suite, así que se comprueban el cableado, las
+// guardas, los mensajes es-ES y el marcado, no el evento de click real.
+
+test("AC-SP10 · the sync button is wired to #game-detail-steam-sync and guarded by detailSteamBusy", () => {
+  // Marcado: botón y línea de estado junto al campo de horas.
+  assert.ok(htmlSrc.includes('id="game-detail-steam-sync"'));
+  assert.ok(htmlSrc.includes('id="game-detail-steam-sync-status"'));
+  assert.ok(htmlSrc.includes("Sincronizar horas con Steam"), "etiqueta en español");
+
+  // Cableado del click en setupGameDetail.
+  const setup = fnBody(viewSrc, "function setupGameDetail()");
+  assert.match(
+    setup,
+    /on\(els\.detailSteamSync, 'click',/,
+    "el botón de la ficha escucha 'click'"
+  );
+  assert.ok(setup.includes("handleDetailSteamSync()"), "el click llama al handler");
+
+  // El elemento se cachea por su id.
+  assert.ok(viewSrc.includes("byId('game-detail-steam-sync')"));
+  assert.ok(viewSrc.includes("byId('game-detail-steam-sync-status')"));
+
+  // Guarda de ocupado: una segunda pulsación no duplica la petición.
+  const handler = fnBody(viewSrc, "async function handleDetailSteamSync()");
+  assert.match(
+    handler,
+    /if \(detailSteamBusy\) return;/,
+    "la segunda pulsación sale sin emitir nada"
+  );
+  assert.ok(
+    handler.indexOf("if (detailSteamBusy) return;") <
+      handler.indexOf("await syncSteamPlaytime("),
+    "la guarda está antes de la petición"
+  );
+
+  // setDetailSteamBusy desactiva el botón y marca aria-busy (AC-SP10).
+  const busy = fnBody(viewSrc, "function setDetailSteamBusy(busy)");
+  assert.ok(busy.includes("detailSteamBusy = busy === true"));
+  assert.ok(busy.includes("updateDetailControls();"));
+
+  const controls = fnBody(viewSrc, "function updateDetailControls()");
+  assert.match(
+    controls,
+    /els\.detailSteamSync\.disabled =\s*\n?\s*detailSteamBusy \|\| detail\.busy \|\| !detail\.inLibrary/,
+    "el botón queda disabled mientras está en vuelo"
+  );
+  assert.match(
+    controls,
+    /els\.detailSteamSync\.setAttribute\('aria-busy', 'true'\)/
+  );
+  assert.match(controls, /els\.detailSteamSync\.removeAttribute\('aria-busy'\)/);
+});
+
+test("AC-SP9 · without a stored SteamID64 the status is Spanish and no repository call happens", () => {
+  const missing =
+    "Configura tu SteamID64 en «Mi biblioteca» para sincronizar las horas.";
+  assert.match(
+    viewSrc,
+    /const DETAIL_STEAM_MISSING_ID_MESSAGE =\s*\n?\s*'Configura tu SteamID64 en «Mi biblioteca» para sincronizar las horas\.';/,
+    "constante del aviso de id ausente"
+  );
+  assert.ok(viewSrc.includes(missing), "mensaje exacto en español");
+
+  const handler = fnBody(viewSrc, "async function handleDetailSteamSync()");
+
+  // El id se lee de localStorage, no se pide en el diálogo (D-G06).
+  assert.ok(handler.includes("extractSteamId(readStoredSteamId())"));
+
+  // Rama del id ausente: aviso en 'error' y salida temprana.
+  const requestAt = handler.indexOf("setDetailSteamBusy(true)");
+  assert.notEqual(requestAt, -1, "debe haber una fase de petición");
+  const early = handler.slice(0, requestAt);
+  assert.match(
+    early,
+    /if \(steamId === ''\) \{\s*\n[\s\S]*?showSteamSyncStatus\(DETAIL_STEAM_MISSING_ID_MESSAGE, 'error'\);/,
+    "rama sin id: data-state 'error'"
+  );
+  assert.ok(
+    handler.indexOf("showSteamSyncStatus(DETAIL_STEAM_MISSING_ID_MESSAGE, 'error')") <
+      handler.indexOf("await syncSteamPlaytime("),
+    "el aviso llega antes que cualquier llamada"
+  );
+
+  // Cero llamadas al repositorio en esa rama: ninguna función de sync.
+  assert.doesNotMatch(
+    early,
+    /syncSteamPlaytime|syncSteamLibrary|fetchOwned|writeBatch|setPlaytime/,
+    "sin id guardado no se toca el repositorio"
+  );
+  assert.equal(
+    handler.split("await syncSteamPlaytime(").length - 1,
+    1,
+    "una sola petición en toda la función"
+  );
+
+  // El estado 'error' se escribe en la línea de estado.
+  const show = fnBody(viewSrc, "function showSteamSyncStatus(message, state)");
+  assert.match(show, /node\.setAttribute\('data-state', state === 'error' \? 'error' : 'success'\)/);
+  assert.match(show, /node\.hidden = false/);
+});
+
+test("AC-SP8 · a successful sync patches playtime and re-renders dialog plus library", () => {
+  assert.match(
+    viewSrc,
+    /const DETAIL_STEAM_UPDATED_PREFIX = 'Horas actualizadas: ';/,
+    "prefijo exacto del aviso de éxito"
+  );
+
+  const handler = fnBody(viewSrc, "async function handleDetailSteamSync()");
+
+  // Única llamada al repositorio, con el id guardado.
+  assert.ok(handler.includes("await syncSteamPlaytime(docId, steamId)"));
+  assert.equal(handler.split("await syncSteamPlaytime(").length - 1, 1);
+
+  // Éxito: updated === true.
+  assert.match(handler, /if \(source\.updated !== true\) \{/, "el éxito exige updated:true");
+
+  // playtimeMinutes parcheado en la ficha y en la biblioteca.
+  assert.ok(
+    handler.includes("const playtimeMinutes = toNumber(source.playtimeMinutes) ?? 0;"),
+    "minutos convertidos desde la respuesta"
+  );
+  assert.ok(
+    handler.includes("detail.game = { ...detail.game, playtimeMinutes };"),
+    "la ficha refleja las horas nuevas"
+  );
+  assert.ok(
+    handler.includes("documentId(game) === docId ? { ...game, playtimeMinutes } : game"),
+    "la biblioteca se actualiza en memoria"
+  );
+
+  // Re-dibujado sin recargar la página.
+  assert.ok(handler.includes("renderDetailTracking(detail.game ?? {});"));
+  assert.ok(handler.includes("renderLibrary();"));
+
+  // Aviso de éxito con las horas formateadas en es-ES.
+  const successBlock = handler.slice(handler.indexOf("renderLibrary();"));
+  assert.match(
+    successBlock,
+    /\$\{DETAIL_STEAM_UPDATED_PREFIX\}\$\{formatHours\(playtimeMinutes \/ 60\)\}\./,
+    "«Horas actualizadas: » + formatHours(minutos / 60) + «.»"
+  );
+  assert.match(successBlock, /'success'/, "estado 'success'");
+
+  // La escritura en Firestore es responsabilidad del repositorio (AC-SP4/SP5).
+  assert.ok(viewSrc.includes("syncSteamPlaytime,"), "importado del repositorio");
+});
+
+test("AC-SP10 · not-found and failures show Spanish notices through steamMessageFor", () => {
+  assert.match(
+    viewSrc,
+    /const DETAIL_STEAM_NOT_FOUND_MESSAGE =\s*\n?\s*'No se encontró el juego en tu biblioteca de Steam\.';/,
+    "constante «juego no encontrado» en español"
+  );
+  assert.ok(viewSrc.includes("No se encontró el juego en tu biblioteca de Steam."));
+
+  const handler = fnBody(viewSrc, "async function handleDetailSteamSync()");
+
+  // updated:false ⇒ aviso de error, sin escribir nada.
+  assert.match(
+    handler,
+    /if \(source\.updated !== true\) \{\s*\n[\s\S]*?showSteamSyncStatus\(DETAIL_STEAM_NOT_FOUND_MESSAGE, 'error'\);/,
+    "rama updated:false en data-state 'error'"
+  );
+
+  // Fallo de red o proxy ⇒ steamMessageFor y el botón se libera siempre.
+  assert.ok(handler.includes("showSteamSyncStatus(steamMessageFor(error), 'error');"));
+  assert.ok(handler.includes("setDetailSteamBusy(false);"), "el botón vuelve a operativo");
+  assert.match(handler, /\} finally \{/, "la guarda se libera en finally");
+
+  const mapper = fnBody(viewSrc, "function steamMessageFor(error)");
+  assert.match(mapper, /STEAM_MESSAGES\[code\] \?\? STEAM_SYNC_ERROR_MESSAGE/);
+  assert.ok(mapper.includes("SESSION_EXPIRED"), "códigos del repositorio traducidos");
+  assert.ok(
+    viewSrc.includes("No se pudo conectar con Steam. Inténtalo de nuevo más tarde."),
+    "fallback de error en español"
+  );
+
+  // La línea de estado se oculta y se limpia también al fallar.
+  const clear = fnBody(viewSrc, "function clearSteamSyncStatus()");
+  assert.match(clear, /node\.removeAttribute\('data-state'\)/);
+  assert.match(clear, /node\.hidden = true/);
+});
+
+test("AC-SP9 · the sync status is cleared on open and close, detailSteamBusy reset in mountGames", () => {
+  const open = fnBody(viewSrc, "async function openGameDetail(doc, mode, trigger)");
+  assert.ok(
+    open.includes("clearSteamSyncStatus();"),
+    "el aviso pertenece al juego abierto"
+  );
+
+  const close = fnBody(viewSrc, "function onDetailDialogClose()");
+  assert.ok(close.includes("clearSteamSyncStatus();"), "el aviso se limpia al cerrar");
+
+  const mount = fnBody(viewSrc, "export function mountGames()");
+  assert.ok(
+    mount.includes("detailSteamBusy = false;"),
+    "la guarda de ocupado se reinicia al montar"
+  );
+
+  // También se limpia si el diálogo ya no está abierto al terminar.
+  const handler = fnBody(viewSrc, "async function handleDetailSteamSync()");
+  assert.ok(
+    handler.includes("if (!els.detail?.open) clearSteamSyncStatus();"),
+    "el estado no sobrevive al cierre"
+  );
+});
+
+test("NFR-SP01 · gamesView.js es UTF-8 sin BOM y sus imports relativos existen", () => {
+  const bytes = readFileSync(new URL("../../js/games/gamesView.js", import.meta.url));
+  // Un BOM UTF-8 son los bytes EF BB BF: no deben encabezar el archivo.
+  assert.ok(
+    !(bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf),
+    "gamesView.js no debe llevar BOM"
+  );
+  assert.equal(viewSrc.includes("\uFEFF"), false, "sin U+FEFF en el texto");
+  assert.equal(
+    readFileSync(new URL("./gamesView.test.mjs", import.meta.url), "utf8").includes("\uFEFF"),
+    false,
+    "el propio test va sin BOM"
+  );
+
+  // Cero imports rotos: todos los módulos relativos existen.
+  const specs = [...viewSrc.matchAll(/from\s+['"](\.[^'"]+)['"]/g)].map((m) => m[1]);
+  assert.ok(specs.length > 0, "debe haber imports relativos");
+  for (const spec of specs) {
+    const resolved = fileURLToPath(new URL(spec, new URL("../../js/games/gamesView.js", import.meta.url)));
+    assert.ok(existsSync(resolved), `import roto: ${spec}`);
+  }
 });

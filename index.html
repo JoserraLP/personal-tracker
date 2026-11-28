@@ -1326,6 +1326,12 @@
                     <!-- Admite coma decimal («12,5») y valores no válidos, que la
                          vista rechaza con el mensaje de ALG-G03 (AC-G16). -->
                     <input id="game-detail-playtime-input" class="games-input" type="text" name="playtimeHours" inputmode="decimal" placeholder="0" pattern="[0-9]+([.,][0-9]+)?">
+                    <!-- Sincronización puntual de las horas jugadas con Steam
+                         (UI-SP01, AC-SP7): botón + aviso de estado en vivo. -->
+                    <div class="game-detail__playtime-sync">
+                      <button id="game-detail-steam-sync" class="btn btn--secondary" type="button">Sincronizar horas con Steam</button>
+                      <p id="game-detail-steam-sync-status" class="games-notice" role="status" aria-live="polite" hidden></p>
+                    </div>
                   </div>
                 </div>
 

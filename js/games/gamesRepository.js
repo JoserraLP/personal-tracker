@@ -739,10 +739,14 @@ function steamMillis(value) {
     return value > 1e12 ? value : value * 1000;
   }
   if (typeof value === "string" && value.trim() !== "") {
-    const parsed = Number(value.trim());
+    const text = value.trim();
+    const parsed = Number(text);
     if (Number.isFinite(parsed) && parsed > 0) {
       return parsed > 1e12 ? parsed : parsed * 1000;
     }
+    // ISO or `YYYY-MM-DD` strings (e.g. "2024-05-01") from the proxy.
+    const millis = Date.parse(text);
+    return Number.isFinite(millis) ? millis : null;
   }
   if (value instanceof Date) {
     const millis = value.getTime();
@@ -1423,6 +1427,45 @@ function buildSteamMergePatch(match, ownedGame, steamAppId) {
 
   patch.updatedAt = serverTimestamp();
   return patch;
+}
+
+/**
+ * Locates the owned Steam entry that corresponds to a stored game
+ * (ALG-SP01, AC-SP4): `steamAppId` first, then `titleNormalized`.
+ * An empty or missing title never produces a title match.
+ *
+ * @param {Record<string, unknown>} game Stored game data.
+ * @param {Array<Record<string, unknown>>} ownedGames `/owned` entries.
+ * @returns {Record<string, unknown>|null}
+ */
+function findOwnedSteamMatch(game, ownedGames) {
+  const entries = Array.isArray(ownedGames) ? ownedGames : [];
+  if (!isPlainObject(game)) return null;
+
+  const steamAppId = toPositiveInteger(game.steamAppId);
+  if (steamAppId !== null) {
+    const byAppId = entries.find(
+      (entry) =>
+        isPlainObject(entry) &&
+        toPositiveInteger(entry.steamAppId) === steamAppId
+    );
+    if (byAppId !== undefined) return byAppId;
+  }
+
+  const ownTitle =
+    typeof game.titleNormalized === "string" &&
+    game.titleNormalized.trim() !== ""
+      ? game.titleNormalized
+      : game.title;
+  const titleKey = normalizeGameTitle(ownTitle);
+  if (titleKey === "") return null;
+
+  const byTitle = entries.find(
+    (entry) =>
+      isPlainObject(entry) &&
+      normalizeGameTitle(entry.name ?? entry.title ?? "") === titleKey
+  );
+  return byTitle === undefined ? null : byTitle;
 }
 
 // -------------------------------------------------------------
@@ -2108,6 +2151,66 @@ export async function syncSteamLibrary(steamId, snapshot = []) {
   await commitOperations(operations, STEAM_BATCH_SIZE);
 
   return { created, updated, duplicates, failed };
+}
+
+/**
+ * Refreshes the Steam playtime of a single game (ALG-SP01, AC-SP4..AC-SP6).
+ *
+ * Flow: validate the ids, fetch the owned library, load the stored game,
+ * locate its owned entry by `steamAppId` or normalized title and merge it
+ * with `buildSteamMergePatch` inside the game transaction. A game without a
+ * match is left untouched, and personal fields (`status`, `userRating`,
+ * `userReview`, `isFavorite`, `collectionIds`) are always preserved.
+ *
+ * @param {string} gameId Stored game document id.
+ * @param {string} steamId SteamID64.
+ * @returns {Promise<{ updated: boolean, playtimeMinutes?: number }>}
+ */
+export async function syncSteamPlaytime(gameId, steamId) {
+  const uid = requireSession();
+  const id = requireGameId(gameId);
+  const validSteamId = validateSteamId(steamId);
+
+  const owned = await fetchOwnedSteamGames(validSteamId);
+  const items = Array.isArray(owned?.games) ? owned.games : [];
+
+  const snapshot = await getDoc(gameRef(uid, id));
+  if (!snapshot.exists()) {
+    throw new GamesRepositoryError(
+      "NOT_FOUND",
+      "El juego ya no existe en tu biblioteca."
+    );
+  }
+
+  // Fast discard before opening the transaction: a stored game without an
+  // owned entry has nothing to merge, so it stays untouched and unwritten.
+  const data = snapshot.data() || {};
+  const match = findOwnedSteamMatch(data, items);
+  if (match === null) return { updated: false };
+  if (toPositiveInteger(match.steamAppId) === null) return { updated: false };
+
+  let playtimeMinutes;
+
+  // The patch is built inside the mutate callback (DB-G04) so the merge-max
+  // reads the document as it is at write time. Building it from the snapshot
+  // read above would let a concurrent write be overwritten by a stale value.
+  await transactGame(id, (freshData) => {
+    const freshMatch = findOwnedSteamMatch(freshData, items);
+    // Identity changed under us: no patch, so nothing is overwritten. Only a
+    // pending ALG-G11 backfill may still be persisted by transactGame.
+    if (freshMatch === null) return null;
+
+    const freshAppId = toPositiveInteger(freshMatch.steamAppId);
+    if (freshAppId === null) return null;
+
+    const patch = buildSteamMergePatch(freshData, freshMatch, freshAppId);
+    playtimeMinutes = patch.playtimeMinutes;
+    return patch;
+  });
+
+  if (playtimeMinutes === undefined) return { updated: false };
+
+  return { updated: true, playtimeMinutes };
 }
 
 // -------------------------------------------------------------

@@ -936,6 +936,58 @@
 }
 
 /* -------------------------------------------------------------
+   Sincronización de horas jugadas con Steam en la ficha
+   (UI-SP01, AC-SP7): botón junto al campo «Horas jugadas» y
+   aviso de resultado en una región viva (`role="status"`).
+
+   `.games-notice` reutiliza el lenguaje visual de
+   `.games-message--status`; el estado concreto se marca con
+   `data-state` («success» / «error») para que la vista lo
+   aplique sin tocar el texto en español.
+   ------------------------------------------------------------- */
+
+.games-notice {
+  margin: 0;
+  padding: 8px 12px;
+  color: var(--text);
+  background: var(--games-surface-sunken);
+  border: 1px solid var(--games-border-strong);
+  border-radius: 10px;
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
+.games-notice[data-state="success"] {
+  color: var(--games-success);
+  background: rgb(126 224 168 / 0.12);
+  border-color: rgb(126 224 168 / 0.45);
+}
+
+.games-notice[data-state="error"] {
+  color: var(--error);
+  background: rgb(255 138 128 / 0.12);
+  border-color: rgb(255 138 128 / 0.45);
+}
+
+/* Botón y aviso conviven en la misma celda del campo «Horas jugadas». */
+.game-detail__playtime-sync {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+#game-detail-steam-sync {
+  flex: 0 0 auto;
+}
+
+#game-detail-steam-sync-status {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+/* -------------------------------------------------------------
    Bloque de DLCs y Expansiones (UI-G07)
    ------------------------------------------------------------- */
 
