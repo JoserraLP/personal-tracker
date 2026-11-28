@@ -85,7 +85,7 @@ T-S15 se lista antes de T-S14 porque la auditoría valida su benchmark (NFR-S01)
 Fuente de verdad: `openspec/changes/games/specs-delta.md` (namespace `*-G*`).
 Micro-tareas de 1–2 ficheros, un solo escritor por fichero, dependencias
 explícitas. Reflejo de `openspec/changes/games/tasks.md` (T-G01..T-G19,
-pendientes). Specs citadas por ID (`rg "API-G01" openspec/changes/games/`).
+todas done). Specs citadas por ID (`rg "API-G01" openspec/changes/games/`).
 T-G07..T-G11 comparten `js/games/gamesView.js`: en cadena, no en paralelo.
 T-G15 se lista antes que las suites y la auditoría porque la validan
 (NFR-G01).
@@ -110,7 +110,7 @@ T-G15 se lista antes que las suites y la auditoría porque la validan
 | T-G16 | dev-backend | `tests/games/gamesApiClient.test.mjs`, `tests/games/helpers.mjs` | REQ-G16, NFR-G07, AC-G01, AC-G02, AC-G05, AC-G06, AC-G12, AC-G13 | T-G01, T-G02 | Suite con `mock.module` y fetch falso: `NO_API_KEY` sin red, URLs con `key`/`dates`, mapeo de errores, additions 404 ⇒ `[]`, helpers Steam, `validateSteamId`; 14/14 en verde con `--experimental-test-module-mocks`; 2 rondas de fixes (guard `installFetchCounter` sin red, cero escrituras tras NETWORK en AC-G13) | done |
 | T-G17 | tech-lead | `tests/games/gamesState.test.mjs` | REQ-G16, NFR-G07, AC-G09, AC-G11, AC-G15, AC-G16, AC-G17, AC-G24, AC-G26, AC-G27, AC-G28, AC-G37 | T-G05 | Suite sin red: etiquetas, `findDuplicateGame`, transiciones (idempotencia AC-G15), parsers con mensajes literales, filtros, 7 órdenes con nulls al final, stats exactas AC-G28, `normalizeGameDoc` (AC-G37) + límites «0»/«10»; 18/18 en verde | done |
 | T-G18 | dev-backend | `tests/games/gamesRepository.test.mjs`, `tests/games/repository-helpers.mjs` | REQ-G16, NFR-G06, AC-G07, AC-G10, AC-G11, AC-G19, AC-G20, AC-G21, AC-G23, AC-G34 | T-G06 | Doble Firestore en memoria + `mock.module`: upsert, sync Steam, dedup, colecciones, import DLC en un lote, toggle, alta manual DLC, cascada, `SESSION_EXPIRED` en todos los puntos de entrada + cero lotes si NETWORK (AC-G13); 13/13 en verde; 2 rondas de fixes | done |
-| T-G19 | code-reviewer | (solo lectura) `openspec/changes/games/*.md` + `git diff` | todos `*-G*` | T-G12, T-G14, T-G15, T-G16, T-G17, T-G18 | Auditoría sin hallazgos abiertos; cobertura AC-G01..AC-G37; cero inconsistencias de IDs; UTF-8 sin BOM | todo |
+| T-G19 | code-reviewer | (solo lectura) `openspec/changes/games/*.md` + `git diff` | todos `*-G*` | T-G12, T-G14, T-G15, T-G16, T-G17, T-G18 | Auditoría sin hallazgos abiertos; cobertura AC-G01..AC-G37; cero inconsistencias de IDs; UTF-8 sin BOM | done |
 
 ## Estado
 
@@ -323,3 +323,10 @@ T-G15 se lista antes que las suites y la auditoría porque la validan
   `tests/games/gamesState.test.mjs` 18/18 en verde (sin regresiones
   AC-G26/G27/G28); UTF-8 sin BOM. Sin rondas de fix. Cerrada; liberada
   #134 (T-G19).
+- T-G19 (#134) completada: auditoría final del delta `games` en 1 ronda de
+  fixes (1 MEDIUM de sincronización de estados del delta + 2 LOW: waiver
+  dry-run T-G14 anotado en #129 y en el Estado del delta; ficheros no
+  seguidos `firestore-debug.log` y `run-next-issues.ps1` fuera del alcance).
+  Re-auditoría: cobertura AC-G01..AC-G37 37/37 con tarea propietaria, cero
+  IDs huérfanos, cero inconsistencias specs-delta/tasks, cero BOM ni tildes
+  rotas. Cerrada.
