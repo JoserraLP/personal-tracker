@@ -8,6 +8,10 @@
 //   - ALG-B07: 300 ms debounce, minimum length and ISBN shortcut.
 //   - ALG-B12: immediate catalog add with `status:"to_read"`.
 //   - REQ-B01..B03: triple integration, catalog and metadata.
+//   - T-B08 (UI-B05, UI-B04, ALG-B01..B04, ALG-B12, REQ-B13):
+//     «Mi Biblioteca» with instant search, combinable filters,
+//     sorting, counter and library cards with favorite toggle and
+//     quick page update.
 //
 // Conventions: ESM module, English identifiers and comments, Spanish
 // (es-ES) user-facing strings, UTF-8 without BOM. Every listener
@@ -15,7 +19,6 @@
 //
 // Blocks owned by later tasks of the chain are marked with
 // `TODO(T-B0x)`:
-//   - T-B08: library filters, sorting and library cards.
 //   - T-B09: `<dialog id="book-detail">` (book detail).
 //   - T-B10: «Notas y Citas» block inside the detail.
 //   - T-B11: shelves (`Mis Estanterías`).
@@ -29,16 +32,27 @@ import {
 } from "./booksApiClient.js";
 
 import {
+  BOOK_GENRE_LABELS_ES,
   CATALOG_SUBJECTS,
+  DEFAULT_SORT_KEY,
+  FORMAT_LABELS,
+  SORT_OPTIONS,
   STATUS_LABELS,
   computeBooksStats,
+  computeProgressPercent,
+  filterBooks,
   findDuplicateBook,
+  parsePageNumber,
+  sortBooks,
 } from "./booksState.js";
 
 import {
   addFromCatalog,
   addManual,
+  applyPage,
   listBooks,
+  listCollections,
+  setFavorite,
   subscribeBooks,
 } from "./booksRepository.js";
 
@@ -100,6 +114,33 @@ const LIBRARY_READY_TIMEOUT_MS = 4000;
 
 /** Placeholder shown while the library answers. */
 const LIBRARY_LOADING_MESSAGE = "Cargando tu biblioteca…";
+
+/** Debounce of the library search (REQ-B13, NFR-B01). */
+const LIBRARY_DEBOUNCE_MS = 150;
+
+/** Label of the «Todos» option of the genre and format filters (UI-B05). */
+const ALL_FILTERS_LABEL = "Todos";
+
+/** Label of the «Todas» option of the shelf filter (UI-B05). */
+const ALL_COLLECTIONS_LABEL = "Todas";
+
+/** Error notice when the library cannot be filtered (ALG-B02). */
+const LIBRARY_ERROR_MESSAGE = "No se pudo filtrar la biblioteca.";
+
+/** Error notice after a failed favorite toggle (UI-B04, AC-B18). */
+const FAVORITE_ERROR_MESSAGE = "No se pudo actualizar el favorito.";
+
+/** Error notice after a failed page update (UI-B04, AC-B40). */
+const PAGE_ERROR_MESSAGE = "Introduce un número de página válido.";
+
+/** Success notice after a quick page update (AC-B40). */
+const PAGE_SUCCESS_MESSAGE = "Página actualizada.";
+
+/** Empty message when the library has no books at all. */
+const EMPTY_LIBRARY_MESSAGE = "Todavía no tienes libros en tu biblioteca.";
+
+/** Empty message when the filters exclude every book (AC-B26). */
+const NO_MATCHES_MESSAGE = "No hay libros que coincidan con los filtros.";
 
 /** Label of the «Añadir» button of a catalog card (UI-B04). */
 const ADD_LABEL = "Añadir";
@@ -188,6 +229,41 @@ const catalogItems = new WeakMap();
 /** @type {((...args: any[]) => void) & { cancel: () => void }|null} */
 let debouncedCatalogSearch = null;
 
+/** @type {((...args: any[]) => void) & { cancel: () => void }|null} */
+let debouncedLibrarySearch = null;
+
+/**
+ * Default values of the library filters (UI-B05). `sort` is not a filter
+ * of `filterBooks`: it is the sort key of ALG-B02.
+ */
+const DEFAULT_LIBRARY_FILTERS = Object.freeze({
+  query: "",
+  status: "",
+  format: "",
+  owned: "",
+  genre: "",
+  collection: "",
+  sort: DEFAULT_SORT_KEY,
+});
+
+/**
+ * @type {Record<string, string>} Filters of «Mi Biblioteca» (UI-B05).
+ */
+let libraryFilters = { ...DEFAULT_LIBRARY_FILTERS };
+
+/**
+ * @type {WeakMap<HTMLElement, Record<string, unknown>>} Library document
+ *   of every rendered library card.
+ */
+const libraryBooks = new WeakMap();
+
+/**
+ * @type {WeakMap<HTMLElement, Array<() => void>>} Listeners owned by
+ *   every rendered card. They are disposed when the card is replaced by
+ *   a new render (ALG-B02).
+ */
+const cardScopes = new WeakMap();
+
 /* ------------------------------------------------------------------ */
 /* Generic helpers                                                    */
 /* ------------------------------------------------------------------ */
@@ -243,15 +319,55 @@ function clearNode(container) {
 }
 
 /**
+ * Removes the cards of a container and disposes the listeners they
+ * own, so a re-render never accumulates listeners (ALG-B02).
+ * @param {HTMLElement|null} container
+ */
+function clearCards(container) {
+  if (!container) return;
+  const cards = container.querySelectorAll('[data-book-role="card"]');
+  for (const card of cards) {
+    const scope = cardScopes.get(card);
+    if (!scope) continue;
+    disposeScope(scope);
+    cardScopes.delete(card);
+  }
+  clearNode(container);
+}
+
+/**
  * Registers a DOM listener and remembers how to remove it.
+ *
+ * `scope` is the list of cleanups that owns the listener: the global
+ * `cleanups` of the view by default, or the scope of a card, which is
+ * disposed when the card is replaced by a new render (ALG-B02).
+ *
  * @param {EventTarget|null} target
  * @param {string} type
  * @param {EventListener} handler
+ * @param {Array<() => void>} [scope]
  */
-function on(target, type, handler) {
+function on(target, type, handler, scope = cleanups) {
   if (!target) return;
   target.addEventListener(type, handler);
-  cleanups.push(() => target.removeEventListener(type, handler));
+  scope.push(() => target.removeEventListener(type, handler));
+}
+
+/**
+ * Runs and empties a list of cleanups. A failing cleanup never blocks
+ * the rest.
+ * @param {Array<() => void>|null} scope
+ */
+function disposeScope(scope) {
+  if (!scope) return;
+  while (scope.length > 0) {
+    const cleanup = scope.pop();
+    try {
+      cleanup();
+    } catch (error) {
+      // A failing cleanup never blocks the rest.
+    }
+  }
 }
 
 /**
@@ -432,9 +548,18 @@ function cacheElements() {
   els.catalogEmpty = byId("books-catalog-empty");
   els.catalogGenres = byId("books-catalog-genres");
 
+  els.librarySearch = byId("books-library-search");
+  els.libraryStatus = byId("books-library-status");
+  els.libraryFormat = byId("books-library-format");
+  els.libraryOwned = byId("books-library-owned");
+  els.libraryGenre = byId("books-library-genre");
+  els.libraryCollection = byId("books-library-collection");
+  els.librarySort = byId("books-library-sort");
+  els.libraryClear = byId("books-library-clear");
   els.libraryGrid = byId("books-library-grid");
   els.libraryEmpty = byId("books-library-empty");
   els.libraryCount = byId("books-library-count");
+  els.libraryError = byId("books-library-error");
 
   els.manualOpen = byId("books-manual-open");
   els.manualForm = byId("books-manual-form");
@@ -513,6 +638,20 @@ function showRepositoryError(error) {
       ? source.message
       : SECTION_ERROR_MESSAGE;
   setMessage(els.error, message);
+}
+
+/**
+ * Spanish message of a repository error, with a fallback (T-B08). The
+ * message of `BooksRepositoryError` is already written in es-ES.
+ * @param {unknown} error
+ * @param {string} fallback
+ * @returns {string}
+ */
+function repositoryMessage(error, fallback) {
+  const source = isPlainObject(error) ? error : {};
+  const message = source.message;
+  if (typeof message === "string" && message.trim() !== "") return message;
+  return fallback;
 }
 
 /**
@@ -715,6 +854,11 @@ function createBookCard(item, mode) {
   const suffix = `${cardKey(source).replace(/[^A-Za-z0-9_-]+/g, "-")}-${++cardCounter}`;
   uniquifyIds(root, suffix);
 
+  // The listeners of the card belong to its own scope: they are
+  // disposed when the card is replaced by a new render (ALG-B02).
+  const scope = [];
+  cardScopes.set(card, scope);
+
   const titleElement = findRole(root, "title");
   const authorElement = findRole(root, "author");
   const yearElement = findRole(root, "year");
@@ -764,7 +908,7 @@ function createBookCard(item, mode) {
         coverElement.removeAttribute("data-missing");
         on(coverElement, "error", () => {
           coverElement.setAttribute("data-missing", "true");
-        });
+        }, scope);
       } else {
         coverElement.setAttribute("data-missing", "true");
         coverElement.setAttribute("alt", "");
@@ -833,7 +977,7 @@ function createBookCard(item, mode) {
     on(openElement, "click", () => {
       // TODO(T-B09): opens the `<dialog id="book-detail">` dialog.
       void openBookDetail(item, mode, openElement);
-    });
+    }, scope);
   }
 
   if (addElement) {
@@ -846,7 +990,7 @@ function createBookCard(item, mode) {
       catalogItems.set(addElement, item);
       on(addElement, "click", () => {
         void handleAddToLibrary(addElement);
-      });
+      }, scope);
     }
   }
 
@@ -859,21 +1003,203 @@ function createBookCard(item, mode) {
         setText(favoriteLabel, favorite ? "Quitar favorito" : "Favorito");
       }
       setVisible(favoriteElement, mode === "library");
-      // TODO(T-B08): toggles `isFavorite` with an immediate write.
+      if (mode === "library") {
+        // The favorite toggle writes immediately (UI-B04, ALG-B12).
+        libraryBooks.set(card, source);
+        on(favoriteElement, "click", () => {
+          void handleToggleFavorite(favoriteElement);
+        }, scope);
+      }
     }
   }
 
   if (pageField) {
     setVisible(pageField, mode === "library");
-    if (pageInput) pageInput.value = String(source.currentPage ?? 0);
-    // TODO(T-B08): updates `currentPage` with an immediate write.
+    if (pageInput) {
+      pageInput.value = String(source.currentPage ?? 0);
+      if (pageInput.tagName === "INPUT") {
+        pageInput.min = "0";
+        pageInput.step = "1";
+      }
+    }
+    if (mode === "library") {
+      libraryBooks.set(card, source);
+      if (pageInput) {
+        on(pageInput, "keydown", (event) => {
+          if (event.key !== "Enter") return;
+          event.preventDefault();
+          void handleApplyPage(card);
+        }, scope);
+      }
+    }
   }
 
   if (pageApply) {
-    // TODO(T-B08): updates `currentPage` with an immediate write.
+    if (pageApply.tagName === "BUTTON") pageApply.type = "button";
+    setVisible(pageApply, mode === "library");
+    if (mode === "library") {
+      on(pageApply, "click", () => {
+        void handleApplyPage(card, pageApply);
+      }, scope);
+    }
   }
 
   return card;
+}
+
+/**
+ * Firestore id of a library document.
+ * @param {Record<string, unknown>} book
+ * @returns {string}
+ */
+function bookIdOf(book) {
+  const source = isPlainObject(book) ? book : {};
+  for (const key of ["id", "bookId", "docId"]) {
+    const value = source[key];
+    if (typeof value === "string" && value.trim() !== "") return value.trim();
+  }
+  return "";
+}
+
+/**
+ * Patches a document of the local snapshot so the next render shows the
+ * new value without waiting for the subscription (AC-B40).
+ * @param {string} bookId
+ * @param {Record<string, unknown>} patch
+ */
+function patchLibraryBook(bookId, patch) {
+  if (bookId === "") return;
+  const index = library.findIndex((book) => bookIdOf(book) === bookId);
+  if (index < 0) return;
+  library[index] = { ...library[index], ...patch };
+}
+
+/**
+ * Patches the document of a card after an immediate write: the card
+ * never keeps a stale copy of the book (AC-B40).
+ * @param {HTMLElement|null} card
+ * @param {Record<string, unknown>} patch
+ */
+function patchLibraryCard(card, patch) {
+  if (!card) return;
+  const book = libraryBooks.get(card);
+  if (!book) return;
+  libraryBooks.set(card, { ...book, ...patch });
+  patchLibraryBook(bookIdOf(book), patch);
+}
+
+/**
+ * Toggles the favorite flag of a library card with an immediate write
+ * (UI-B04, AC-B18, ALG-B12). The `aria-pressed` attribute only changes
+ * when the write succeeds.
+ * @param {HTMLElement|null} button
+ */
+async function handleToggleFavorite(button) {
+  const card = button ? button.closest('[data-book-role="card"]') : null;
+  const book = card ? libraryBooks.get(card) : null;
+  if (!button || !card || !book) return;
+
+  const bookId = bookIdOf(book);
+  if (bookId === "") return;
+
+  const next = button.getAttribute("aria-pressed") !== "true";
+  button.disabled = true;
+
+  try {
+    await setFavorite(bookId, next);
+    button.setAttribute("aria-pressed", next ? "true" : "false");
+    const label = findRole(card, "favorite-label");
+    if (label) setText(label, next ? "Quitar favorito" : "Favorito");
+    patchLibraryCard(card, { isFavorite: next });
+    setMessage(els.libraryError, "");
+  } catch (error) {
+    setMessage(els.libraryError, repositoryMessage(error, FAVORITE_ERROR_MESSAGE));
+  } finally {
+    button.disabled = false;
+  }
+}
+
+/**
+ * Updates the progress bar of a library card (AC-B40).
+ * @param {HTMLElement} card
+ * @param {number|null} currentPage
+ * @param {unknown} totalPages
+ */
+function updateCardProgress(card, currentPage, totalPages) {
+  const percent = computeProgressPercent(currentPage, totalPages);
+  const progress = findRole(card, "progress");
+  if (!progress) return;
+  setVisible(progress, percent !== null);
+  if (percent === null) return;
+
+  const bar = findRole(card, "progress-bar");
+  const fill = findRole(card, "progress-fill");
+  const text = findRole(card, "progress-text");
+  if (bar) bar.setAttribute("aria-valuenow", String(percent));
+  if (fill) fill.style.width = `${percent}%`;
+  if (text) setText(text, `${percent} %`);
+}
+
+/**
+ * Saves the page typed in a library card with an immediate write and
+ * refreshes the progress bar of the card without reloading the page
+ * (UI-B04, AC-B40, ALG-B03).
+ *
+ * The apply button is looked up inside the card, so the Enter key of
+ * the page field works even when the button is not the trigger.
+ *
+ * @param {HTMLElement|null} card
+ * @param {HTMLElement|null} [button]
+ */
+async function handleApplyPage(card, button) {
+  const book = card ? libraryBooks.get(card) : null;
+  const target = button || (card ? findRole(card, "page-apply") : null);
+  if (!card || !book || !target) return;
+
+  const bookId = bookIdOf(book);
+  if (bookId === "") return;
+
+  const input = findRole(card, "page");
+  const raw = controlValue(input).trim();
+  const totalPages = book.totalPages ?? null;
+
+  // The validation is local (ALG-B04): an invalid or empty page is
+  // never saved, the Spanish notice is shown instead.
+  if (raw === "") {
+    setMessage(els.libraryError, PAGE_ERROR_MESSAGE);
+    return;
+  }
+
+  let page;
+  try {
+    page = parsePageNumber(raw, totalPages);
+  } catch (error) {
+    setMessage(els.libraryError, repositoryMessage(error, PAGE_ERROR_MESSAGE));
+    return;
+  }
+
+  if (page === null) {
+    setMessage(els.libraryError, PAGE_ERROR_MESSAGE);
+    return;
+  }
+
+  target.disabled = true;
+  if (input) input.disabled = true;
+
+  try {
+    await applyPage(bookId, page);
+    const currentPage = page;
+    const percent = computeProgressPercent(currentPage, totalPages);
+    patchLibraryCard(card, { currentPage, progressPercent: percent });
+    updateCardProgress(card, currentPage, totalPages);
+    setMessage(els.libraryError, "");
+    showStatusNotice(PAGE_SUCCESS_MESSAGE);
+  } catch (error) {
+    setMessage(els.libraryError, repositoryMessage(error, PAGE_ERROR_MESSAGE));
+  } finally {
+    target.disabled = false;
+    if (input) input.disabled = false;
+  }
 }
 
 /**
@@ -1000,7 +1326,7 @@ function shouldSearch(raw) {
  */
 function renderPlaceholder(grid, text) {
   if (!grid) return;
-  clearNode(grid);
+  clearCards(grid);
   grid.appendChild(createTextElement("p", text, "books-empty"));
   setVisible(grid, true);
 }
@@ -1012,7 +1338,7 @@ function renderPlaceholder(grid, text) {
  */
 function renderCatalogItems(items, label) {
   if (!els.catalogGrid) return;
-  clearNode(els.catalogGrid);
+  clearCards(els.catalogGrid);
 
   const list = Array.isArray(items) ? items : [];
   if (list.length === 0) {
@@ -1070,7 +1396,7 @@ async function performCatalogSearch(query) {
     setVisible(els.catalogGenres, true);
     setMessage(els.catalogError, "");
     setMessage(els.catalogEmpty, "");
-    clearNode(els.catalogGrid);
+    clearCards(els.catalogGrid);
     setActiveChip(null);
     return;
   }
@@ -1088,7 +1414,7 @@ async function performCatalogSearch(query) {
     renderCatalogItems(items, trimmed);
   } catch (error) {
     if (token !== searchToken) return;
-    clearNode(els.catalogGrid);
+    clearCards(els.catalogGrid);
     setVisible(els.catalogGrid, false);
     setMessage(els.catalogEmpty, "");
     showCatalogError(error);
@@ -1129,7 +1455,7 @@ async function browseCatalogSubject(chip) {
     renderCatalogItems(items, label);
   } catch (error) {
     if (token !== searchToken) return;
-    clearNode(els.catalogGrid);
+    clearCards(els.catalogGrid);
     setVisible(els.catalogGrid, false);
     setMessage(els.catalogEmpty, "");
     showCatalogError(error);
@@ -1183,22 +1509,350 @@ function setupCatalog() {
 }
 
 /* ------------------------------------------------------------------ */
-/* Library (UI-B05, T-B08)                                             */
+/* Library (UI-B05, ALG-B02, T-B08)                                     */
 /* ------------------------------------------------------------------ */
 
 /**
- * Renders the library panel.
- * TODO(T-B08): filters, sorting, counter and library cards replace this
- * placeholder.
+ * Slug of a genre name (`"Science fiction"` → `"science-fiction"`). The
+ * slug is the value of the genre filter and the id stored in `genreIds`
+ * (D-B08).
+ * @param {unknown} value
+ * @returns {string}
+ */
+function genreSlug(value) {
+  return String(value ?? "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+/**
+ * Options of the format filter: «Todos» + `FORMAT_LABELS` (UI-B05).
+ * @returns {Array<{ value: string, label: string }>}
+ */
+function formatFilterOptions() {
+  const entries = [{ value: "", label: ALL_FILTERS_LABEL }];
+  for (const [key, label] of Object.entries(FORMAT_LABELS)) {
+    entries.push({ value: key, label });
+  }
+  return entries;
+}
+
+/**
+ * Appends the options that a `<select>` does not have yet. The static
+ * options of `index.html` are never removed.
+ * @param {HTMLSelectElement|null} select
+ * @param {Array<{ value: string, label: string }>} entries
+ */
+function appendMissingOptions(select, entries) {
+  if (!select || !select.options) return;
+  const existing = new Set(
+    Array.from(select.options).map((option) => option.value)
+  );
+  for (const entry of entries) {
+    if (existing.has(entry.value)) continue;
+    const option = document.createElement("option");
+    option.value = entry.value;
+    option.textContent = entry.label;
+    select.appendChild(option);
+    existing.add(entry.value);
+  }
+}
+
+/**
+ * Rebuilds the sort selector with the eight keys of `SORT_OPTIONS`
+ * (UI-B05, AC-B28). The default is `DEFAULT_SORT_KEY` («Fecha de
+ * añadido»).
+ */
+function buildSortOptions() {
+  const select = els.librarySort;
+  if (!select) return;
+  const previous = controlValue(select);
+  clearNode(select);
+  for (const option of SORT_OPTIONS) {
+    const node = document.createElement("option");
+    node.value = option.value;
+    node.textContent = option.label;
+    select.appendChild(node);
+  }
+  const values = SORT_OPTIONS.map((option) => option.value);
+  select.value = values.includes(previous)
+    ? previous
+    : String(DEFAULT_SORT_KEY);
+}
+
+/**
+ * Rebuilds the genre filter with the genres present in the library. The
+ * value of every option is the slug of `genreIds`; the label is the
+ * translation of `BOOK_GENRE_LABELS_ES` or, when there is no entry, the
+ * literal name of the genre (D-B08).
+ */
+function rebuildGenreFilter() {
+  const select = els.libraryGenre;
+  if (!select) return;
+  const previous = controlValue(select);
+  const labels = new Map();
+
+  for (const book of library) {
+    const names = Array.isArray(book.genres) ? book.genres : [];
+    for (const name of names) {
+      if (typeof name !== "string" || name.trim() === "") continue;
+      const slug = genreSlug(name);
+      if (slug === "" || labels.has(slug)) continue;
+      const translated = BOOK_GENRE_LABELS_ES[name.trim()];
+      labels.set(
+        slug,
+        typeof translated === "string" ? translated : name.trim()
+      );
+    }
+
+    const ids = Array.isArray(book.genreIds) ? book.genreIds : [];
+    for (const id of ids) {
+      if (typeof id !== "string" || id.trim() === "") continue;
+      const slug = id.trim();
+      if (labels.has(slug)) continue;
+      const translated = BOOK_GENRE_LABELS_ES[slug];
+      labels.set(slug, typeof translated === "string" ? translated : slug);
+    }
+  }
+
+  clearNode(select);
+  const all = document.createElement("option");
+  all.value = "";
+  all.textContent = ALL_FILTERS_LABEL;
+  select.appendChild(all);
+
+  const slugs = Array.from(labels.keys()).sort((a, b) =>
+    a.localeCompare(b, "es-ES")
+  );
+  for (const slug of slugs) {
+    const option = document.createElement("option");
+    option.value = slug;
+    option.textContent = labels.get(slug);
+    select.appendChild(option);
+  }
+
+  const values = Array.from(select.options).map((option) => option.value);
+  select.value = values.includes(previous) ? previous : "";
+  libraryFilters = { ...libraryFilters, genre: controlValue(select) };
+}
+
+/**
+ * Rebuilds the shelf filter with the shelves of the user (UI-B05, DB-B03).
+ * @param {Array<Record<string, unknown>>} collections
+ */
+function rebuildCollectionFilter(collections) {
+  const select = els.libraryCollection;
+  if (!select) return;
+  const previous = controlValue(select);
+
+  clearNode(select);
+  const all = document.createElement("option");
+  all.value = "";
+  all.textContent = ALL_COLLECTIONS_LABEL;
+  select.appendChild(all);
+
+  for (const collection of collections) {
+    if (!isPlainObject(collection)) continue;
+    const id = typeof collection.id === "string" ? collection.id.trim() : "";
+    if (id === "") continue;
+    const name =
+      typeof collection.name === "string" && collection.name.trim() !== ""
+        ? collection.name.trim()
+        : id;
+    const option = document.createElement("option");
+    option.value = id;
+    option.textContent = name;
+    select.appendChild(option);
+  }
+
+  const values = Array.from(select.options).map((option) => option.value);
+  select.value = values.includes(previous) ? previous : "";
+  libraryFilters = { ...libraryFilters, collection: controlValue(select) };
+}
+
+/**
+ * Loads the shelves of the user and rebuilds the shelf filter. A failure
+ * only removes the shelf filter: the library keeps working.
+ * @returns {Promise<void>}
+ */
+async function refreshCollectionOptions() {
+  try {
+    const collections = await listCollections();
+    rebuildCollectionFilter(Array.isArray(collections) ? collections : []);
+  } catch (error) {
+    rebuildCollectionFilter([]);
+  }
+}
+
+/**
+ * Filters of «Mi Biblioteca», ready for `filterBooks` (ALG-B02). The
+ * status «favorites» is the `isFavorite` pseudo-filter.
+ * @returns {Record<string, unknown>}
+ */
+function currentLibraryFilters() {
+  const status = libraryFilters.status;
+  return {
+    query: libraryFilters.query,
+    status,
+    favorite: status === "favorites",
+    format: libraryFilters.format,
+    owned: libraryFilters.owned,
+    genre: libraryFilters.genre,
+    collection: libraryFilters.collection,
+  };
+}
+
+/**
+ * Restores the library controls to their default values («Limpiar
+ * filtros», AC-B26).
+ */
+function resetLibraryControls() {
+  if (els.librarySearch) els.librarySearch.value = "";
+  const selects = [
+    els.libraryStatus,
+    els.libraryFormat,
+    els.libraryOwned,
+    els.libraryGenre,
+    els.libraryCollection,
+  ];
+  for (const select of selects) {
+    if (select) select.value = "";
+  }
+  if (els.librarySort) els.librarySort.value = String(DEFAULT_SORT_KEY);
+}
+
+/**
+ * Wires the search, the combinable filters, the sort selector and the
+ * «Limpiar filtros» button of «Mi Biblioteca» (UI-B05, REQ-B13).
+ */
+function setupLibraryControls() {
+  buildSortOptions();
+  appendMissingOptions(els.libraryFormat, formatFilterOptions());
+
+  libraryFilters = { ...DEFAULT_LIBRARY_FILTERS };
+  libraryFilters.sort = controlValue(els.librarySort) || String(DEFAULT_SORT_KEY);
+
+  debouncedLibrarySearch = debounce((value) => {
+    libraryFilters = { ...libraryFilters, query: String(value ?? "") };
+    renderLibrary();
+  }, LIBRARY_DEBOUNCE_MS);
+
+  if (els.librarySearch) {
+    on(els.librarySearch, "input", (event) => {
+      const target = /** @type {HTMLInputElement} */ (event.target);
+      if (debouncedLibrarySearch) {
+        debouncedLibrarySearch(target ? target.value : "");
+      }
+    });
+
+    on(els.librarySearch, "keydown", (event) => {
+      if (event.key !== "Enter") return;
+      event.preventDefault();
+      if (debouncedLibrarySearch && debouncedLibrarySearch.cancel) {
+        debouncedLibrarySearch.cancel();
+      }
+      libraryFilters = {
+        ...libraryFilters,
+        query: controlValue(els.librarySearch),
+      };
+      renderLibrary();
+    });
+  }
+
+  const bindings = [
+    [els.libraryStatus, "status"],
+    [els.libraryFormat, "format"],
+    [els.libraryOwned, "owned"],
+    [els.libraryGenre, "genre"],
+    [els.libraryCollection, "collection"],
+  ];
+  for (const [select, key] of bindings) {
+    if (!select) continue;
+    on(select, "change", () => {
+      libraryFilters = { ...libraryFilters, [key]: controlValue(select) };
+      renderLibrary();
+    });
+  }
+
+  if (els.librarySort) {
+    on(els.librarySort, "change", () => {
+      libraryFilters = {
+        ...libraryFilters,
+        sort: controlValue(els.librarySort) || String(DEFAULT_SORT_KEY),
+      };
+      renderLibrary();
+    });
+  }
+
+  if (els.libraryClear) {
+    on(els.libraryClear, "click", () => {
+      resetLibraryControls();
+      libraryFilters = { ...DEFAULT_LIBRARY_FILTERS };
+      renderLibrary();
+    });
+  }
+
+  void refreshCollectionOptions();
+  renderLibrary();
+}
+
+/**
+ * Renders the filtered and sorted library (UI-B05, ALG-B02, REQ-B13).
+ *
+ * The filters are combined with AND by `filterBooks` (AC-B26) and the
+ * eight sort keys are applied by `sortBooks` (AC-B28). The counter shows
+ * «1 libro» / «N libros» (AC-B27).
  */
 function renderLibrary() {
   if (!els.libraryGrid) return;
-  if (libraryLoaded) {
-    clearNode(els.libraryGrid);
+
+  if (!libraryLoaded) {
+    clearCards(els.libraryGrid);
+    renderPlaceholder(els.libraryGrid, LIBRARY_LOADING_MESSAGE);
+    setText(els.libraryCount, LIBRARY_LOADING_MESSAGE);
+    setMessage(els.libraryEmpty, "");
     return;
   }
-  clearNode(els.libraryGrid);
-  renderPlaceholder(els.libraryGrid, LIBRARY_LOADING_MESSAGE);
+
+  setMessage(els.libraryError, "");
+
+  let filtered = [];
+  try {
+    filtered = filterBooks(library, currentLibraryFilters()) || [];
+  } catch (error) {
+    filtered = [];
+    setMessage(els.libraryError, repositoryMessage(error, LIBRARY_ERROR_MESSAGE));
+  }
+
+  const sortKey = libraryFilters.sort || String(DEFAULT_SORT_KEY);
+  let sorted = filtered;
+  try {
+    sorted = sortBooks(filtered, sortKey) || filtered;
+  } catch (error) {
+    sorted = filtered;
+  }
+
+  const count = sorted.length;
+  setText(
+    els.libraryCount,
+    `${formatIntegerEs(count)} ${count === 1 ? "libro" : "libros"}`
+  );
+
+  clearCards(els.libraryGrid);
+  for (const book of sorted) {
+    const card = createBookCard(book, "library");
+    if (card) els.libraryGrid.appendChild(card);
+  }
+  setVisible(els.libraryGrid, count > 0);
+
+  setMessage(
+    els.libraryEmpty,
+    library.length === 0 ? EMPTY_LIBRARY_MESSAGE : NO_MATCHES_MESSAGE
+  );
+  setVisible(els.libraryEmpty, count === 0);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1326,6 +1980,7 @@ function handleLibrary(snapshot) {
   }
   renderStats(computeBooksStats(library));
   refreshCatalogAddButtons();
+  rebuildGenreFilter();
   renderLibrary();
 }
 
@@ -1371,9 +2026,12 @@ export function mountBooks() {
   searchToken = 0;
   cardCounter = 0;
   els.status = null;
+  libraryFilters = { ...DEFAULT_LIBRARY_FILTERS };
+  debouncedLibrarySearch = null;
 
   setupTabs();
   setupCatalog();
+  setupLibraryControls();
   setupManualForm();
 
   subscribeToLibrary();
@@ -1388,6 +2046,9 @@ export function unmountBooks() {
   if (debouncedCatalogSearch && debouncedCatalogSearch.cancel) {
     debouncedCatalogSearch.cancel();
   }
+  if (debouncedLibrarySearch && debouncedLibrarySearch.cancel) {
+    debouncedLibrarySearch.cancel();
+  }
   while (cleanups.length > 0) {
     const cleanup = cleanups.pop();
     try {
@@ -1396,8 +2057,8 @@ export function unmountBooks() {
       // A failing cleanup never blocks the rest.
     }
   }
-  clearNode(els.catalogGrid);
-  clearNode(els.libraryGrid);
+  clearCards(els.catalogGrid);
+  clearCards(els.libraryGrid);
   library = [];
   addedItems = [];
   libraryLoaded = false;
@@ -1410,4 +2071,6 @@ export function unmountBooks() {
   activeTab = "catalog";
   searchToken = 0;
   els.status = null;
+  libraryFilters = { ...DEFAULT_LIBRARY_FILTERS };
+  debouncedLibrarySearch = null;
 }
