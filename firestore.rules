@@ -190,6 +190,22 @@ service cloud.firestore {
         allow read, write: if isAllowedUser() && isOwner(userId);
       }
 
+      // Vinyls (issue #181, SEC-V01): recursive wildcard — a single owner-only
+      // rule covers users/{uid}/vinyls/{vinylId} and its subcollection
+      // notes/{noteId}. No isValid*(): optional fields, nulls (acquiredAt,
+      // purchasePrice, trackRef, rpm) and partial documents are never blocked
+      // (AC-V22, AC-V31); format validation is the client's job (ALG-V04).
+      // Same clean pattern as series (SEC-S01), games (SEC-G01), books (SEC-B01).
+      match /vinyls/{document=**} {
+        allow read, write: if isAllowedUser() && isOwner(userId);
+      }
+
+      // Vinyl shelves (issue #181, SEC-V02): physical path
+      // users/{uid}/vinyl_collections — same clean owner-only rule, no isValid*().
+      match /vinyl_collections/{collectionId} {
+        allow read, write: if isAllowedUser() && isOwner(userId);
+      }
+
       match /anime/{itemId} {
         allow read, write: if isAllowedUser() && isOwner(userId);
       }
