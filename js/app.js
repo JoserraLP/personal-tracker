@@ -8,11 +8,11 @@
 //   2. Barra superior con los datos del usuario autenticado.
 //   3. Área principal con el estado vacío inicial.
 //   4. Navegación por categorías: las entradas «Películas»,
-//      «Series» y «Videojuegos» alternan su sección
-//      (`#movies-section`, `#series-section` y `#games-section`) de
-//      forma **excluyente**, mantienen sincronizado `aria-expanded`
-//      y el estado vacío `#app-empty` (UI-M01, UI-S01, UI-G01,
-//      REQ-D2 MOD, REQ-D3 MOD).
+//      «Series», «Videojuegos» y «Libros» alternan su sección
+//      (`#movies-section`, `#series-section`, `#games-section` y
+//      `#books-section`) de forma **excluyente**, mantienen
+//      sincronizado `aria-expanded` y el estado vacío `#app-empty`
+//      (UI-M01, UI-S01, UI-G01, UI-B01, REQ-D2 MOD, REQ-D3 MOD).
 //
 // Convenciones:
 //   - Módulos ESM sin build step (specs/00-overview.md §3, REQ-C1).
@@ -21,9 +21,10 @@
 //     CDN de Firebase; `js/allowed-emails.js` es la lista de
 //     correos autorizados (control de acceso web).
 //   - `js/movies/moviesView.js` orquesta la sección de películas,
-//     `js/series/seriesView.js` la de series y
-//     `js/games/gamesView.js` la de videojuegos: este módulo solo
-//     las monta y las desmonta al alternar la visibilidad.
+//     `js/series/seriesView.js` la de series,
+//     `js/games/gamesView.js` la de videojuegos y
+//     `js/books/booksView.js` la de libros: este módulo solo las
+//     monta y las desmonta al alternar la visibilidad.
 // =============================================================
 
 import { login, logout, watchAuthState } from "./firebase.js";
@@ -31,6 +32,7 @@ import { isEmailAllowed } from "./allowed-emails.js";
 import { mountMovies, unmountMovies } from "./movies/moviesView.js";
 import { mountSeries, unmountSeries } from "./series/seriesView.js";
 import { mountGames, unmountGames } from "./games/gamesView.js";
+import { mountBooks, unmountBooks } from "./books/booksView.js";
 
 // -------------------------------------------------------------
 // Referencias del DOM (app shell de index.html)
@@ -89,6 +91,15 @@ const navGames = document.getElementById("nav-games");
 const gamesSection = document.getElementById("games-section");
 
 /**
+ * Entrada de navegación de la sección de libros (UI-B01, REQ-D2 MOD).
+ * Es un `button` con `aria-expanded` que este módulo mantiene al día.
+ */
+const navBooks = document.getElementById("nav-books");
+
+/** Contenedor de la sección de libros (UI-B01). */
+const booksSection = document.getElementById("books-section");
+
+/**
  * True tras rechazar un correo: la vista `denied` persiste aunque
  * el `logout()` automático dispare `watchAuthState` con null.
  * @type {boolean}
@@ -118,6 +129,14 @@ let seriesMounted = false;
  * @type {boolean}
  */
 let gamesMounted = false;
+
+/**
+ * True mientras la sección de libros está montada y visible. El
+ * montaje y el desmontaje van ligados a la visibilidad: se monta al
+ * mostrarla y se desmonta al ocultarla (T-B13).
+ * @type {boolean}
+ */
+let booksMounted = false;
 
 // -------------------------------------------------------------
 // Máquina de estados
@@ -172,19 +191,20 @@ function renderAllowed(user) {
 }
 
 // -------------------------------------------------------------
-// Secciones de categoría (UI-M01, UI-S01, UI-G01, REQ-D2 MOD,
-// REQ-D3 MOD)
+// Secciones de categoría (UI-M01, UI-S01, UI-G01, UI-B01,
+// REQ-D2 MOD, REQ-D3 MOD)
 // -------------------------------------------------------------
 
 /**
  * Etiqueta en español de cada sección de categoría, para los avisos
  * de consola (REQ-C3).
- * @type {Readonly<Record<"movies" | "series" | "games", string>>}
+ * @type {Readonly<Record<"movies" | "series" | "games" | "books", string>>}
  */
 const SECTION_LABELS = Object.freeze({
   movies: "películas",
   series: "series",
   games: "videojuegos",
+  books: "libros",
 });
 
 /**
@@ -198,7 +218,7 @@ const SECTION_LABELS = Object.freeze({
  * @returns {boolean}
  */
 function isAnySectionVisible() {
-  return moviesMounted || seriesMounted || gamesMounted;
+  return moviesMounted || seriesMounted || gamesMounted || booksMounted;
 }
 
 /**
@@ -207,7 +227,7 @@ function isAnySectionVisible() {
  * Un fallo de montaje no debe romper el shell: se avisa por consola
  * y la sección sigue oculta (con `#app-empty` a la vista).
  *
- * @param {"movies" | "series" | "games"} kind Sección a montar.
+ * @param {"movies" | "series" | "games" | "books"} kind Sección a montar.
  * @returns {boolean} True si la vista ha quedado montada.
  */
 function mountSection(kind) {
@@ -216,8 +236,10 @@ function mountSection(kind) {
       mountMovies();
     } else if (kind === "series") {
       mountSeries();
-    } else {
+    } else if (kind === "games") {
       mountGames();
+    } else {
+      mountBooks();
     }
     return true;
   } catch (error) {
@@ -230,7 +252,7 @@ function mountSection(kind) {
  * Desmonta la vista de una sección de categoría para cancelar sus
  * suscripciones a Firestore y sus temporizadores.
  *
- * @param {"movies" | "series" | "games"} kind Sección a desmontar.
+ * @param {"movies" | "series" | "games" | "books"} kind Sección a desmontar.
  * @returns {void}
  */
 function unmountSection(kind) {
@@ -239,8 +261,10 @@ function unmountSection(kind) {
       unmountMovies();
     } else if (kind === "series") {
       unmountSeries();
-    } else {
+    } else if (kind === "games") {
       unmountGames();
+    } else {
+      unmountBooks();
     }
   } catch (error) {
     console.warn(`No se pudo desmontar la sección de ${SECTION_LABELS[kind]}.`, error);
@@ -254,10 +278,11 @@ function unmountSection(kind) {
  * estado vacío `#app-empty` (REQ-D3 MOD).
  *
  * Al mostrarse se monta la vista (`mountMovies` / `mountSeries` /
- * `mountGames`) y al ocultarse se desmonta (`unmountMovies` /
- * `unmountSeries` / `unmountGames`).
+ * `mountGames` / `mountBooks`) y al ocultarse se desmonta
+ * (`unmountMovies` / `unmountSeries` / `unmountGames` /
+ * `unmountBooks`).
  *
- * @param {"movies" | "series" | "games" | null} kind Sección a
+ * @param {"movies" | "series" | "games" | "books" | null} kind Sección a
  *   mostrar; `null` pliega todas.
  * @returns {void}
  */
@@ -265,6 +290,7 @@ function setActiveSection(kind) {
   const moviesWanted = kind === "movies";
   const seriesWanted = kind === "series";
   const gamesWanted = kind === "games";
+  const booksWanted = kind === "books";
 
   // --- Montaje y desmontaje -------------------------------------
   if (moviesWanted) {
@@ -288,11 +314,19 @@ function setActiveSection(kind) {
     gamesMounted = false;
   }
 
+  if (booksWanted) {
+    if (!booksMounted) booksMounted = mountSection("books");
+  } else if (booksMounted) {
+    unmountSection("books");
+    booksMounted = false;
+  }
+
   // --- Visibilidad y `aria-expanded` ----------------------------
   // La sección solo queda visible si su vista está montada.
   const moviesShown = moviesWanted && moviesMounted;
   const seriesShown = seriesWanted && seriesMounted;
   const gamesShown = gamesWanted && gamesMounted;
+  const booksShown = booksWanted && booksMounted;
 
   if (moviesSection) moviesSection.hidden = !moviesShown;
   if (navMovies) navMovies.setAttribute("aria-expanded", moviesShown ? "true" : "false");
@@ -303,10 +337,15 @@ function setActiveSection(kind) {
   if (gamesSection) gamesSection.hidden = !gamesShown;
   if (navGames) navGames.setAttribute("aria-expanded", gamesShown ? "true" : "false");
 
+  if (booksSection) booksSection.hidden = !booksShown;
+  if (navBooks) navBooks.setAttribute("aria-expanded", booksShown ? "true" : "false");
+
   // REQ-D3 (MOD): `#app-empty` se oculta mientras `#movies-section`,
-  // `#series-section` o `#games-section` estén visibles y vuelve al
-  // plegarlas. Su texto no cambia.
-  if (appEmpty) appEmpty.hidden = moviesShown || seriesShown || gamesShown;
+  // `#series-section`, `#games-section` o `#books-section` estén
+  // visibles y vuelve al plegarlas. Su texto no cambia.
+  if (appEmpty) {
+    appEmpty.hidden = moviesShown || seriesShown || gamesShown || booksShown;
+  }
 }
 
 /**
@@ -370,6 +409,14 @@ navSeries?.addEventListener("click", () => {
 navGames?.addEventListener("click", () => {
   const isHidden = gamesSection ? gamesSection.hidden : !gamesMounted;
   setActiveSection(isHidden ? "games" : null);
+});
+
+// «Libros»: alterna la visibilidad de `#books-section` de forma
+// excluyente con `#movies-section`, `#series-section` y
+// `#games-section` (UI-B01, REQ-D2 MOD, REQ-D3 MOD, AC-B24).
+navBooks?.addEventListener("click", () => {
+  const isHidden = booksSection ? booksSection.hidden : !booksMounted;
+  setActiveSection(isHidden ? "books" : null);
 });
 
 // -------------------------------------------------------------
