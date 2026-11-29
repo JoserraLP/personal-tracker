@@ -565,6 +565,16 @@ cambio de repositorio es el export nuevo `syncSteamPlaytime`.
   API exportada intacta; suites `tests/books/` 47/47 en verde (sin
   regresiones AC-B26, AC-B27, AC-B28); `node --check` OK; UTF-8 sin BOM.
   Cerrada; liberada #165 (T-B20, última del delta).
+- T-B20 (#165) completada: auditoría final del delta `books` en 1 ronda de
+  fixes (1 MAJOR de sincronización de estados del delta + 2 MINOR de cita de
+  AC-B22; root corregida en 67330dd y delta en c9cc243). Re-auditoría
+  APPROVED: cobertura AC-B01..AC-B42 42/42 con tarea propietaria en las dos
+  tablas, cero IDs huérfanos, cero inconsistencias specs-delta/tasks,
+  `firestore.rules` con matches `books`/`book_collections` owner-only y sin
+  funciones `isValid*`, 6 índices compuestos de DB-B05 verificados (29 en
+  total, sin duplicados), API exportada de `booksApiClient`/`booksState`
+  intacta (benchmark interno de T-B19 no exporta nada) y cero BOM/tildes
+  rotas. Cerrada; delta `books` completo.
 
 ## Cambio «dlc-rawg-resolve» (DLCs por título) — delta en curso
 
@@ -619,4 +629,4 @@ de directorio).
 | T-B17 | tech-lead | `tests/books/booksState.test.mjs` | REQ-B16, NFR-B07, AC-B11..B14, AC-B16, AC-B19, AC-B26..B29, AC-B36, AC-B40, AC-B41 | T-B05 | Suite `node:test` sin red: etiquetas es, transición a `read` idempotente (AC-B13), progreso `null` (AC-B14), «+1 relectura» con tope (AC-B19), parsers con mensajes literales (AC-B16), filtros combinados (AC-B26), búsqueda por saga e ISBN (AC-B27), 8 órdenes con nulls al final y collación `es-ES` (AC-B28), stats exactas (AC-B29, AC-B41), progreso en tarjeta (AC-B40), `normalizeBookDoc` sobre doc heredado (AC-B36) | done (17/17 en verde; revisión APPROVED sin hallazgos en la suite) |
 | T-B18 | dev-backend | `tests/books/booksRepository.test.mjs`, `tests/books/repository-helpers.mjs` | REQ-B16, NFR-B06, AC-B08..B10, AC-B20, AC-B23, AC-B32, AC-B36, AC-B38, AC-B39 | T-B06 | Doble Firestore en memoria + `mock.module` de `js/firebase.js` y `booksApiClient.js` (patrón `tests/games/`): alta manual sin red (AC-B08), defectos `ol-…`/`gb-…` (AC-B09), dedup por `isbn13`→`openLibraryKey`→`googleBooksId`→título+autor con merge (AC-B10, AC-B38), nota con `createdAt=serverTimestamp()` (AC-B20), estanterías multi-asignación y limpieza en lote (AC-B23), caché `metadataCachedAt` (AC-B32), backfill (AC-B36), notas perezosas (AC-B39), cascada de `notes` en 1 lote (NFR-B06), `SESSION_EXPIRED`; suite en verde | done (40/40 en verde en `tests/books/`; 1 ronda de fixes: cascada de 5 notas en 1 lote, caché caducada + manual 0 llamadas, comentario ALG-B10, helpers usados; hallazgo AC-B39 descartado — el spec exige 0 consultas al renderizar, no caché entre llamadas) |
 | T-B19 | tech-lead | `js/books/booksState.js` (benchmark, sin cambios de API) | NFR-B01, ALG-B01, ALG-B02 | T-B05, T-B09 | Benchmark con 500 documentos sintéticos sobre `computeBooksStats`, `filterBooks` y `sortBooks`: p95 ≤100 ms (`performance.now()`, 20 reps) y render inicial de `#books-section` ≤1 s; valores anotados en el PR; sin regresiones AC-B26, AC-B27, AC-B28 | done (p95 BOOKS_BENCH=1: stats 2,07 ms, filter 7,48 ms, sort 16,59 ms, presupuesto ≤100 ms; API exportada intacta; suites books 40/40) |
-| T-B20 | code-reviewer | (solo lectura) `openspec/changes/books/*.md` + `git diff` | todos los `*-B*` | T-B13, T-B15, T-B16, T-B17, T-B18, T-B19 | Auditoría sin hallazgos abiertos de ambigüedad/testabilidad/cobertura AC (AC-B01..AC-B42 con tarea propietaria); cero inconsistencias de IDs entre specs-delta y tasks; cero tildes rotas o BOM | todo |
+| T-B20 | code-reviewer | (solo lectura) `openspec/changes/books/*.md` + `git diff` | todos los `*-B*` | T-B13, T-B15, T-B16, T-B17, T-B18, T-B19 | Auditoría sin hallazgos abiertos de ambigüedad/testabilidad/cobertura AC (AC-B01..AC-B42 con tarea propietaria); cero inconsistencias de IDs entre specs-delta y tasks; cero tildes rotas o BOM | done (APPROVED tras 1 ronda de fixes: estados obsoletos del delta y AC-B22 mal citada por T-B06, corregidos en root y delta; reglas sin `isValid*` verificadas; 42/42 AC con propietario; BOM/mojibake cero) |
