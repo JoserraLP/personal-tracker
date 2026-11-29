@@ -521,7 +521,21 @@ cambio de repositorio es el export nuevo `syncSteamPlaytime`.
   `bookId` capturado tras cada await con `notesCache.delete(bookId)` en
   caminos exitosos, reset de busy solo si `notesState` no cambió, campo
   `loaded` sin uso eliminado). Re-review APPROVED; `node --check` OK; UTF-8
-  sin BOM. Cerrada; liberada #154 (T-B11).
+   sin BOM. Cerrada; liberada #154 (T-B11).
+- T-B11 (#154) completada: pestaña «Mis Estanterías» en `js/books/booksView.js`
+  (el trabajo existía sin commitear en el árbol; auditado, corregido y
+  verificado): crear con validación de nombre duplicado en español, renombrar
+  y describir vía `renameCollection`, eliminar con confirmación en panel
+  («Sí, eliminar»/«Cancelar») y limpieza de `collectionIds` en lote,
+  recuento «N libros», «Ver libros» filtra la biblioteca vía
+  `libraryFilters.collection`, multi-asignación desde la ficha con selección
+  pendiente que nunca se reinicia al recargar (AC-B23); Esc a nivel de panel
+  cancela borrado/edición; límites nombre ≤60/descripción ≤300 con mensajes
+  es-ES. 2 rondas de fixes de code-reviewer (1 MAJOR + 2 MINOR + 2 LOW).
+  qa: AC-B23 PASS (4/4 con Firestore en memoria); suites
+  `tests/books/` 40/40 en verde; `node --check` OK; UTF-8 sin BOM.
+  Cerrada; liberada #157 (T-B12). Adicionalmente liberada #164 (T-B19):
+  sus dependencias T-B05 y T-B09 ya estaban cerradas.
 
 ## Cambio «dlc-rawg-resolve» (DLCs por título) — delta en curso
 
@@ -567,7 +581,7 @@ de directorio).
 | T-B08 | dev-frontend | `js/books/booksView.js` | UI-B05, ALG-B01, ALG-B02, REQ-B13, REQ-B14 | T-B07 | Mi Biblioteca: buscador (título/subtítulo/autores/saga/ISBN sin guiones), filtros combinables (estado `all`/`favorites`, formato, propiedad, género, estantería), «Limpiar filtros», 8 órdenes con defecto «Fecha de añadido», contador «1 libro»/«N libros», tarjeta con favorito `aria-pressed`, badge «En propiedad» y página rápida con barra de progreso (AC-B40); AC-B26, AC-B27, AC-B28 | done (1 ronda de fixes: scopes de listeners por tarjeta (`cardScopes`/`clearCards`), `patchLibraryCard` contra doc obsoleto, Enter sin botón y aviso es con input vacío) |
 | T-B09 | dev-frontend | `js/books/booksView.js` | UI-B06, ALG-B03, ALG-B04, ALG-B06, ALG-B12, REQ-B03, REQ-B05..B09 | T-B08 | Ficha `<dialog>`: metadatos con obra+edición tolerante a 404 (AC-B04), saga y «Ver en Open Library» ocultos si nulos, estado/propiedad/formato/página/relecturas/estanterías al instante (AC-B15), progreso con clamp y error de página > total (AC-B12, AC-B14), transición a `read` idempotente (AC-B13), «+1 relectura» tope 999 (AC-B19), nota 0–10 con medios puntos y coma (AC-B16), reseña spoiler (AC-B17), favorito (AC-B18), «Actualizar datos» con `metadataCachedAt` (AC-B32), «Cambios sin guardar» (AC-B35), «Eliminar» con confirmación; foco inicial en título y ESC que restaura foco (AC-B34) | done (1 ronda de fixes: fechas `startedAt`/`finished` de solo lectura, input vacío ⇒ `null` sin error según ALG-B04 en ficha y tarjeta, refresco honesto con re-render de seguimiento, foco restaurado antes de eliminar, repintado local tras cambiar de estado; + ronda cosmética: aviso es para «Actualizar datos» en libros manuales) |
 | T-B10 | dev-frontend | `js/books/booksView.js` | UI-B07, UI-B08, ALG-B08, DB-B02, REQ-B10, REQ-B11 | T-B09 | Bloque «Notas y Citas»: carga perezosa solo al abrir la ficha, 0 consultas al renderizar la biblioteca (AC-B39), contador «N notas», filtro «Todas»/«Citas favoritas» (AC-B21), formulario con página/capítulo/cita/comentario y validación (AC-B20), filas `note-row` con «p. 42»/«Sin página», favorito `aria-pressed` y borrado inmediato, nota sin página nunca bloqueada por reglas (AC-B22, con T-B14), estados vacío/error es | done (2 rondas de fixes: guards de `bookId` tras cada await con invalidación de caché, propiedad del flag busy, campo `loaded` sin uso eliminado) |
-| T-B11 | dev-frontend | `js/books/booksView.js` | UI-B09, DB-B03, ALG-B09, REQ-B02, REQ-B12 | T-B10 | Mis Estanterías: crear/renombrar/describir/eliminar, recuento «N libros», clic para filtrar la biblioteca por estantería; validación de nombre duplicado en español; AC-B23 verificable en pantalla | todo |
+| T-B11 | dev-frontend | `js/books/booksView.js` | UI-B09, DB-B03, ALG-B09, REQ-B02, REQ-B12 | T-B10 | Mis Estanterías: crear/renombrar/describir/eliminar, recuento «N libros», clic para filtrar la biblioteca por estantería; validación de nombre duplicado en español; AC-B23 verificable en pantalla | done (trabajo preexistente sin commitear, auditado: 2 rondas de fixes —selección pendiente de estanterías preservada al recargar la ficha, confirmación en panel en lugar de `window.confirm`, Esc a nivel de panel cancela borrado/edición, límites nombre ≤60/descripción ≤300 en español, sin doble lectura al borrar la última estantería—) |
 | T-B12 | dev-frontend | `js/books/booksView.js` | UI-B10, ALG-B05, REQ-B01, REQ-B09 | T-B11 | Alta manual: `books-manual-form` con título obligatorio y errores en español (`books-manual-error`), lookup por ISBN contra Open Library con fallback a alta limpia y `books-isbn-error` (ALG-B05), defecto `to_read`/`null`; alta operativa sin red (AC-B08) y validación con título vacío (AC-B37) | todo |
 | T-B13 | dev-frontend | `js/app.js` | UI-B01, REQ-D2 (MOD), REQ-D3 (MOD) | T-B12 | `#nav-books` alterna `#books-section` de forma excluyente con las otras secciones, `aria-expanded`, `#app-empty` oculto/restaurado con su texto, import de `booksView` sin errores de consola; AC-B24 | todo |
 | T-B14 | devops | `firestore.rules` | SEC-B01..B03, REQ-F2 (MOD) | — | `match /books/{document=**}` owner-only (`isAllowedUser() && isOwner(userId)`) sin funciones `isValid*`, comodín recursivo que cubre `books` y `notes`; `match /book_collections/{id}` con la misma regla limpia; campos opcionales, `null` y docs parciales nunca bloqueados (AC-B31, AC-B22); resto de matches intactos; dry-run sin errores (waiver sin proyecto activo, patrón T-G14); AC-B30 con reglas desplegadas | done |

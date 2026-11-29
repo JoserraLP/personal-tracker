@@ -19,6 +19,9 @@
 //   - T-B10 (UI-B07, UI-B08, ALG-B08, DB-B02, REQ-B10): «Notas y
 //     Citas» block inside the detail: lazy notes load, counter, local
 //     filter, quick note form and note rows.
+//   - T-B11 (UI-B09, DB-B03, ALG-B09, REQ-B02, REQ-B12): «Mis
+//     Estanterías»: create, rename, describe, delete and enter to
+//     filter the library by a shelf.
 //
 // Conventions: ESM module, English identifiers and comments, Spanish
 // (es-ES) user-facing strings, UTF-8 without BOM. Every listener
@@ -26,7 +29,6 @@
 //
 // Blocks owned by later tasks of the chain are marked with
 // `TODO(T-B0x)`:
-//   - T-B11: shelves (`Mis Estanterías`).
 //   - T-B12: manual add enhancements (ISBN lookup, extra validation).
 // =============================================================
 
@@ -63,7 +65,9 @@ import {
   addManual,
   addNote,
   applyPage,
+  createCollection,
   deleteBook,
+  deleteCollection,
   deleteNote,
   ensureDetailCached,
   getBook,
@@ -79,6 +83,7 @@ import {
   subscribeBook,
   subscribeBooks,
   toggleNoteFavorite,
+  updateCollection,
   updatePersonal,
 } from "./booksRepository.js";
 
@@ -269,6 +274,75 @@ const NOTES_ERROR_LOAD = "load";
 /** Kind of the pending error of the block: a failed write (AC-B21). */
 const NOTES_ERROR_ACTION = "action";
 
+/* ------------------------------------------------------------------ */
+/* Shelves (UI-B09, DB-B03, ALG-B09, T-B11)                            */
+/* ------------------------------------------------------------------ */
+
+/** Label of the submit button of the form in «create» mode (UI-B09). */
+const COLLECTION_SUBMIT_CREATE_LABEL = "Crear estantería";
+
+/** Label of the submit button of the form in «edit» mode (UI-B09). */
+const COLLECTION_SUBMIT_EDIT_LABEL = "Guardar cambios";
+
+/** Title of the form in «create» mode (UI-B09). */
+const COLLECTION_FORM_CREATE_TITLE = "Nueva estantería";
+
+/** Title of the form in «edit» mode (UI-B09). */
+const COLLECTION_FORM_EDIT_TITLE = "Editar estantería";
+
+/** Label of the «Cancelar» button of the form (UI-B09). */
+const COLLECTION_CANCEL_LABEL = "Cancelar";
+
+/** Error notice when the name of the shelf is empty (ALG-B09, REQ-B12). */
+const COLLECTION_NAME_REQUIRED_MESSAGE =
+  "El nombre de la estantería es obligatorio.";
+
+/** Error notice when a shelf with the same name exists (ALG-B09, AC-B23). */
+const COLLECTION_DUPLICATE_NAME_MESSAGE =
+  "Ya existe una estantería con ese nombre.";
+
+/** Success notice after creating a shelf. */
+const COLLECTION_CREATED_MESSAGE = "Estantería creada.";
+
+/** Success notice after saving the changes of a shelf. */
+const COLLECTION_UPDATED_MESSAGE = "Estantería actualizada.";
+
+/** Success notice after deleting a shelf. */
+const COLLECTION_DELETED_MESSAGE = "Estantería eliminada.";
+
+/** Notice shown while the shelves are loading. */
+const COLLECTIONS_LOADING_MESSAGE = "Cargando estanterías…";
+
+/** Error notice when the shelves cannot be loaded. */
+const COLLECTIONS_LOAD_ERROR_MESSAGE =
+  "No se pudieron cargar tus estanterías.";
+
+/** Error notice after a failed write of a shelf. */
+const COLLECTION_SAVE_ERROR_MESSAGE = "No se pudo guardar la estantería.";
+
+/** Error notice after a failed deletion of a shelf. */
+const COLLECTION_DELETE_ERROR_MESSAGE = "No se pudo eliminar la estantería.";
+
+/** Second sentence of the deletion confirmation (AC-B23). */
+const COLLECTION_DELETE_CONFIRM_HINT = "Los libros no se borran.";
+
+/** Label of the button that confirms the deletion of a shelf (ALG-B09). */
+const COLLECTION_DELETE_CONFIRM_LABEL = "Sí, eliminar";
+
+/** Maximum length of the name of a shelf (DB-B03). */
+const COLLECTION_NAME_MAX_LENGTH = 60;
+
+/** Maximum length of the description of a shelf (DB-B03). */
+const COLLECTION_DESCRIPTION_MAX_LENGTH = 300;
+
+/** Error notice when the name of the shelf is too long (DB-B03). */
+const COLLECTION_NAME_TOO_LONG_MESSAGE =
+  "El nombre de la estantería no puede superar los 60 caracteres.";
+
+/** Error notice when the description of the shelf is too long (DB-B03). */
+const COLLECTION_DESCRIPTION_TOO_LONG_MESSAGE =
+  "La descripción de la estantería no puede superar los 300 caracteres.";
+
 /** Label of the «Añadir» button of a catalog card (UI-B04). */
 const ADD_LABEL = "Añadir";
 
@@ -396,6 +470,13 @@ const cardScopes = new WeakMap();
  * @property {string} docId Firestore id of the book ("" when the book is
  *   not in the library).
  * @property {Record<string, unknown>|null} book Last known document.
+ * @property {Record<string, unknown>|null} source Item that opened the
+ *   dialog. It is kept while the document is not loaded yet, so the
+ *   shelves of the book are not lost (UI-B09, AC-B23).
+ * @property {string[]|null} collectionSelection Ids of the shelves that
+ *   are checked in the dialog. `null` means "follow the stored
+ *   document"; an array holds the pending selection of the user, which
+ *   a repaint must never discard (UI-B09, AC-B23).
  * @property {boolean} inLibrary The book can be written.
  * @property {HTMLElement|null} trigger Element that opened the dialog.
  * @property {boolean} busy A write is in flight.
@@ -403,6 +484,8 @@ const cardScopes = new WeakMap();
  * @property {boolean} spoilerRevealed The review is visible.
  * @property {Array<Record<string, unknown>>} collections Shelves of the user.
  * @property {number} token Guard token of the asynchronous loads.
+ * @property {number} collectionsToken Guard token of the loads of the
+ *   shelf selector of the dialog.
  */
 
 /**
@@ -413,6 +496,8 @@ function createDetailState() {
   return {
     docId: "",
     book: null,
+    source: null,
+    collectionSelection: null,
     inLibrary: false,
     trigger: null,
     busy: false,
@@ -420,6 +505,7 @@ function createDetailState() {
     spoilerRevealed: false,
     collections: [],
     token: 0,
+    collectionsToken: 0,
   };
 }
 
@@ -473,6 +559,40 @@ let noteRowCleanups = [];
 
 /** @type {number} Guard token of the asynchronous notes loads. */
 let notesToken = 0;
+
+/**
+ * @typedef {Object} CollectionsState
+ * @property {Array<Record<string, unknown>>} list Shelves of the user.
+ * @property {boolean} loaded `true` when the shelves have been read.
+ * @property {boolean} busy A write is in flight.
+ * @property {string} editingId Id of the shelf being edited ("" when the
+ *   form creates a new one).
+ * @property {string} pendingDeleteId Id of the shelf whose deletion is
+ *   waiting for the confirmation of the panel ("" when there is no
+ *   pending confirmation).
+ * @property {number} token Guard token of the asynchronous loads.
+ */
+
+/**
+ * Creates the initial state of the shelves block (UI-B09).
+ * @returns {CollectionsState}
+ */
+function createCollectionsState() {
+  return {
+    list: [],
+    loaded: false,
+    busy: false,
+    editingId: "",
+    pendingDeleteId: "",
+    token: 0,
+  };
+}
+
+/** @type {CollectionsState} State of «Mis Estanterías» (UI-B09). */
+let collectionsState = createCollectionsState();
+
+/** @type {HTMLElement|null} «Cancelar» button of the shelves form. */
+let collectionCancelButton = null;
 
 /* ------------------------------------------------------------------ */
 /* Generic helpers                                                    */
@@ -771,6 +891,21 @@ function cacheElements() {
   els.libraryCount = byId("books-library-count");
   els.libraryError = byId("books-library-error");
 
+  // Shelves of «Mis Estanterías» (UI-B09).
+  els.collectionsForm = byId("books-collections-form");
+  els.collectionsName = byId("books-collection-name");
+  els.collectionsDescription = byId("books-collection-description");
+  els.collectionsSubmit = byId("books-collection-submit");
+  els.collectionsList = byId("books-collections-list");
+  els.collectionsEmpty = byId("books-collections-empty");
+
+  // The message nodes of the shelves block are created by the view:
+  // `index.html` does not ship them and the stable ids are never
+  // invented here.
+  els.collectionsError = null;
+  els.collectionsStatus = null;
+  els.collectionsConfirm = null;
+
   els.manualOpen = byId("books-manual-open");
   els.manualForm = byId("books-manual-form");
   els.manualTitle = byId("books-manual-title");
@@ -994,7 +1129,12 @@ function activateTab(key) {
   }
 
   if (key === "library") renderLibrary();
-  // TODO(T-B11): render the shelves of «Mis Estanterías».
+  if (key === "collections") {
+    // The shelves are read the first time the tab is opened; the
+    // recounts are refreshed with every library snapshot (REQ-B02).
+    if (collectionsState.loaded) renderCollections(collectionsState.list);
+    else void loadCollections();
+  }
 }
 
 /**
@@ -1917,6 +2057,30 @@ function renderDetailTracking(book) {
 }
 
 /**
+ * Ids of the shelves that are checked in the dialog (UI-B09, AC-B23).
+ *
+ * The pending selection of the user wins over the stored document: a
+ * repaint (a new shelf, a live update of the book) never discards the
+ * changes that are not saved yet. When there is no pending selection,
+ * the stored document is the source of truth.
+ *
+ * @param {Record<string, unknown>} source Document (or item) shown.
+ * @returns {string[]}
+ */
+function detailSelectedCollectionIds(source) {
+  if (Array.isArray(detail.collectionSelection)) {
+    return detail.collectionSelection.slice();
+  }
+  const stored =
+    isPlainObject(source) && Array.isArray(source.collectionIds)
+      ? source.collectionIds
+      : [];
+  return stored
+    .map((id) => String(id ?? "").trim())
+    .filter((id) => id !== "");
+}
+
+/**
  * Renders the shelf checkboxes of the dialog (ALG-B09, DB-B03).
  * @param {Record<string, unknown>} book
  */
@@ -1924,7 +2088,7 @@ function renderDetailCollections(book) {
   const container = els.detailCollections;
   if (!container) return;
   const source = isPlainObject(book) ? book : {};
-  const assigned = Array.isArray(source.collectionIds) ? source.collectionIds : [];
+  const assigned = detailSelectedCollectionIds(source);
 
   clearNode(container);
 
@@ -2222,11 +2386,17 @@ async function handleDetailCollectionsChange() {
     if (box.checked) ids.push(String(box.value));
   }
 
+  // The selection of the user is pending until the write succeeds: a
+  // repaint of the selector keeps it (UI-B09, AC-B23).
+  detail.collectionSelection = ids.slice();
+
   const ok = await runDetailWrite(async () => {
     await setCollections(docId, ids);
   });
   if (!ok) return;
   patchDetailBook({ collectionIds: ids });
+  // The stored document is in sync again: the selector follows it.
+  detail.collectionSelection = null;
 }
 
 /**
@@ -2366,13 +2536,24 @@ function handleDetailSpoilerReveal() {
  * @returns {Promise<void>}
  */
 async function loadDetailCollections() {
+  // The token discards the answers of the loads that have been
+  // superseded: a stale read never paints the selector (T-B11).
+  const token = ++detail.collectionsToken;
+
   try {
     const collections = await listCollections();
+    if (token !== detail.collectionsToken) return;
     detail.collections = Array.isArray(collections) ? collections : [];
   } catch (error) {
+    if (token !== detail.collectionsToken) return;
     detail.collections = [];
   }
-  if (detail.book) renderDetailCollections(detail.book);
+  // The selector is repainted even when the book is not loaded yet: a
+  // shelf created while the dialog is open shows up at once (T-B11).
+  // The document of the dialog (or the item that opened it) is the
+  // source of the checked shelves: the repaint never resets a pending
+  // multi-assignment of the user (UI-B09, AC-B23).
+  renderDetailCollections(detail.book ?? detail.source ?? {});
 }
 
 /**
@@ -2433,6 +2614,9 @@ async function openBookDetail(item, mode, trigger) {
     docId,
     inLibrary: docId !== "",
     trigger: trigger ?? null,
+    // The item is kept while the document is not loaded: the shelves of
+    // the book are not lost in the first paint (UI-B09, AC-B23).
+    source,
   };
 
   ensureDetailMessageNodes();
@@ -3625,11 +3809,14 @@ function rebuildCollectionFilter(collections) {
 /**
  * Loads the shelves of the user and rebuilds the shelf filter. A failure
  * only removes the shelf filter: the library keeps working.
+ *
+ * @param {Array<Record<string, unknown>>|null} [list] Already loaded
+ *   shelves: they are reused instead of querying them again (T-B11).
  * @returns {Promise<void>}
  */
-async function refreshCollectionOptions() {
+async function refreshCollectionOptions(list = null) {
   try {
-    const collections = await listCollections();
+    const collections = Array.isArray(list) ? list : await listCollections();
     rebuildCollectionFilter(Array.isArray(collections) ? collections : []);
   } catch (error) {
     rebuildCollectionFilter([]);
@@ -3805,6 +3992,755 @@ function renderLibrary() {
 }
 
 /* ------------------------------------------------------------------ */
+/* Shelves (UI-B09, DB-B03, ALG-B09, REQ-B02, REQ-B12, T-B11)          */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Creates (once) the message nodes of the shelves block. `index.html`
+ * does not ship them, so they have no stable id: they are found by
+ * their `data-book-role` attribute.
+ */
+function ensureCollectionMessageNodes() {
+  const panel = els.panelCollections;
+  if (!panel) return;
+
+  if (!els.collectionsError) {
+    const node = document.createElement("p");
+    node.className = "books-message books-message--error";
+    node.setAttribute("role", "alert");
+    node.setAttribute("data-book-role", "collections-error");
+    node.hidden = true;
+
+    const form = els.collectionsForm;
+    if (form && form.parentNode) form.parentNode.insertBefore(node, form.nextSibling);
+    else panel.appendChild(node);
+
+    els.collectionsError = node;
+    cleanups.push(() => node.remove());
+  }
+
+  if (!els.collectionsStatus) {
+    const node = document.createElement("p");
+    node.className = "books-message books-message--status";
+    node.setAttribute("role", "status");
+    node.setAttribute("data-book-role", "collections-status");
+    node.hidden = true;
+
+    const anchor = els.collectionsError;
+    if (anchor && anchor.parentNode) {
+      anchor.parentNode.insertBefore(node, anchor.nextSibling);
+    } else {
+      panel.appendChild(node);
+    }
+
+    els.collectionsStatus = node;
+    cleanups.push(() => node.remove());
+  }
+
+  // The confirmation of the deletion lives in the panel: the native
+  // `window.confirm` blocks the view and it cannot be reached with the
+  // keyboard (ALG-B09, AC-B23).
+  if (!els.collectionsConfirm) {
+    const node = document.createElement("div");
+    node.className = "books-message";
+    node.setAttribute("role", "group");
+    node.setAttribute("aria-labelledby", "books-collections-delete-confirm-text");
+    node.setAttribute("data-book-role", "collections-delete-confirm");
+    node.hidden = true;
+
+    const text = document.createElement("p");
+    text.id = "books-collections-delete-confirm-text";
+    text.setAttribute("data-book-role", "collections-delete-confirm-text");
+    node.appendChild(text);
+
+    const actions = document.createElement("div");
+    actions.className = "books-field--actions";
+
+    const accept = document.createElement("button");
+    accept.type = "button";
+    accept.className = "btn btn--danger";
+    accept.setAttribute("data-book-role", "collections-delete-confirm-accept");
+    accept.textContent = COLLECTION_DELETE_CONFIRM_LABEL;
+
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "btn btn--secondary";
+    cancel.setAttribute("data-book-role", "collections-delete-confirm-cancel");
+    cancel.textContent = COLLECTION_CANCEL_LABEL;
+
+    actions.appendChild(accept);
+    actions.appendChild(cancel);
+    node.appendChild(actions);
+
+    const list = els.collectionsList;
+    if (list && list.parentNode) {
+      list.parentNode.insertBefore(node, list.nextSibling);
+    } else {
+      panel.appendChild(node);
+    }
+
+    on(accept, "click", () => {
+      void handleCollectionDeleteConfirm();
+    });
+    on(cancel, "click", handleCollectionDeleteCancel);
+
+    els.collectionsConfirm = node;
+    cleanups.push(() => node.remove());
+  }
+}
+
+/**
+ * Writes an informative notice in the `role="status"` node of the block.
+ * @param {string} message
+ */
+function showCollectionStatus(message) {
+  setMessage(els.collectionsStatus, message);
+}
+
+/**
+ * Writes an error in the `role="alert"` node of the block.
+ * @param {string} message
+ */
+function showCollectionError(message) {
+  setMessage(els.collectionsError, message);
+  setMessage(els.collectionsStatus, "");
+}
+
+/**
+ * Creates (only once) the «Cancelar» button of the shelves form.
+ * @returns {HTMLElement|null}
+ */
+function ensureCollectionCancelButton() {
+  if (collectionCancelButton && collectionCancelButton.isConnected) {
+    return collectionCancelButton;
+  }
+
+  const form = els.collectionsForm;
+  if (!form) return null;
+
+  const actions = form.querySelector(".books-field--actions");
+  if (!(actions instanceof HTMLElement)) return null;
+
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "btn btn--secondary";
+  button.setAttribute("data-book-role", "collections-cancel");
+  button.textContent = COLLECTION_CANCEL_LABEL;
+  button.hidden = true;
+  actions.appendChild(button);
+
+  on(button, "click", () => {
+    handleCollectionCancel();
+  });
+
+  collectionCancelButton = button;
+  cleanups.push(() => {
+    button.remove();
+    if (collectionCancelButton === button) collectionCancelButton = null;
+  });
+  return button;
+}
+
+/**
+ * Switches the shelves form between the «create» and the «edit» modes
+ * (UI-B09).
+ * @param {"create"|"edit"} mode
+ */
+function setCollectionFormMode(mode) {
+  const editing = mode === "edit";
+  const form = els.collectionsForm;
+  if (form) {
+    const title = form.querySelector(".books-panel__subtitle");
+    setText(
+      title instanceof HTMLElement ? title : null,
+      editing ? COLLECTION_FORM_EDIT_TITLE : COLLECTION_FORM_CREATE_TITLE
+    );
+  }
+  setText(
+    els.collectionsSubmit,
+    editing ? COLLECTION_SUBMIT_EDIT_LABEL : COLLECTION_SUBMIT_CREATE_LABEL
+  );
+  const cancel = ensureCollectionCancelButton();
+  if (cancel) cancel.hidden = !editing;
+}
+
+/**
+ * Returns the shelves form to the «create» mode and empties it.
+ */
+function resetCollectionForm() {
+  collectionsState.editingId = "";
+  if (els.collectionsForm && typeof els.collectionsForm.reset === "function") {
+    els.collectionsForm.reset();
+  }
+  setCollectionFormMode("create");
+  showCollectionError("");
+}
+
+/**
+ * Number of characters of a text. The limits of DB-B03 count
+ * characters, not bytes: a text with accents or «ñ» counts as it is
+ * written.
+ * @param {unknown} value
+ * @returns {number}
+ */
+function characterCount(value) {
+  return Array.from(String(value ?? "")).length;
+}
+
+/**
+ * Normalized key of a shelf name: the comparison ignores the case and
+ * the repeated blanks, exactly like the repository (ALG-B09).
+ * @param {unknown} value
+ * @returns {string}
+ */
+function collectionNameKey(value) {
+  return String(value ?? "")
+    .trim()
+    .replace(/\s+/g, " ")
+    .toLocaleLowerCase("es-ES");
+}
+
+/**
+ * Finds the shelf whose name matches the given one.
+ * @param {string} name
+ * @param {string} [ignoreId] Id of the shelf that is being edited.
+ * @returns {Record<string, unknown>|null}
+ */
+function findCollectionByName(name, ignoreId = "") {
+  const key = collectionNameKey(name);
+  if (key === "") return null;
+
+  for (const collection of collectionsState.list) {
+    if (!isPlainObject(collection)) continue;
+    const id = typeof collection.id === "string" ? collection.id : "";
+    if (ignoreId !== "" && id === ignoreId) continue;
+    if (collectionNameKey(collection.name) === key) return collection;
+  }
+  return null;
+}
+
+/**
+ * Sends the shelves form: it creates a new shelf or saves the changes
+ * of the one being edited (UI-B09, DB-B03, ALG-B09).
+ *
+ * An empty or duplicated name never reaches the repository: no write is
+ * done and the Spanish notice explains why (ALG-B09, REQ-B12, AC-B23).
+ *
+ * @param {Event} event
+ * @returns {Promise<void>}
+ */
+async function handleCollectionsSubmit(event) {
+  if (event) event.preventDefault();
+
+  // A second pulse while a write is in flight never reaches the
+  // repository: one action is exactly one write (ALG-B09).
+  if (collectionsState.busy) return;
+
+  showCollectionError("");
+
+  const name = controlValue(els.collectionsName).trim();
+  if (name === "") {
+    showCollectionError(COLLECTION_NAME_REQUIRED_MESSAGE);
+    if (els.collectionsName && typeof els.collectionsName.focus === "function") {
+      els.collectionsName.focus();
+    }
+    return;
+  }
+
+  // The limits of DB-B03 are checked here: the `maxlength` of the input
+  // is only a help, it never reaches the repository.
+  if (characterCount(name) > COLLECTION_NAME_MAX_LENGTH) {
+    showCollectionError(COLLECTION_NAME_TOO_LONG_MESSAGE);
+    if (els.collectionsName && typeof els.collectionsName.focus === "function") {
+      els.collectionsName.focus();
+    }
+    return;
+  }
+
+  const editingId = collectionsState.editingId;
+  if (findCollectionByName(name, editingId) !== null) {
+    showCollectionError(COLLECTION_DUPLICATE_NAME_MESSAGE);
+    if (els.collectionsName && typeof els.collectionsName.focus === "function") {
+      els.collectionsName.focus();
+    }
+    return;
+  }
+
+  const description = controlValue(els.collectionsDescription).trim();
+  if (characterCount(description) > COLLECTION_DESCRIPTION_MAX_LENGTH) {
+    showCollectionError(COLLECTION_DESCRIPTION_TOO_LONG_MESSAGE);
+    if (
+      els.collectionsDescription &&
+      typeof els.collectionsDescription.focus === "function"
+    ) {
+      els.collectionsDescription.focus();
+    }
+    return;
+  }
+
+  if (els.collectionsSubmit) els.collectionsSubmit.disabled = true;
+  collectionsState.busy = true;
+  try {
+    if (editingId !== "") {
+      await updateCollection(editingId, { name, description });
+    } else {
+      await createCollection({ name, description });
+    }
+    resetCollectionForm();
+    showCollectionStatus(
+      editingId !== "" ? COLLECTION_UPDATED_MESSAGE : COLLECTION_CREATED_MESSAGE
+    );
+    await refreshCollections();
+  } catch (error) {
+    // The repository rejects the duplicated names with a Spanish message
+    // (ALG-B09): it is shown as it is.
+    showCollectionError(
+      repositoryMessage(error, COLLECTION_SAVE_ERROR_MESSAGE)
+    );
+  } finally {
+    collectionsState.busy = false;
+    if (els.collectionsSubmit) els.collectionsSubmit.disabled = false;
+  }
+}
+
+/**
+ * «Renombrar»: loads the shelf in the form, in «edit» mode (UI-B09).
+ * @param {string} collectionId
+ */
+function handleCollectionRename(collectionId) {
+  const id = String(collectionId ?? "");
+  if (id === "") return;
+
+  const collection = collectionsState.list.find(
+    (item) => isPlainObject(item) && String(item.id ?? "") === id
+  );
+  if (!collection) return;
+
+  const source = /** @type {Record<string, unknown>} */ (collection);
+  const name = typeof source.name === "string" ? source.name : "";
+
+  collectionsState.editingId = id;
+  if (els.collectionsName) els.collectionsName.value = name;
+  if (els.collectionsDescription) {
+    els.collectionsDescription.value =
+      typeof source.description === "string" ? source.description : "";
+  }
+  setCollectionFormMode("edit");
+  showCollectionError("");
+  showCollectionStatus(`Editando «${name}». Guarda los cambios o cancela.`);
+  if (els.collectionsName && typeof els.collectionsName.focus === "function") {
+    els.collectionsName.focus();
+  }
+}
+
+/**
+ * «Cancelar» (or Esc): discards the edition in progress and returns the
+ * form to the «create» mode (UI-B09).
+ */
+function handleCollectionCancel() {
+  resetCollectionForm();
+  showCollectionStatus("");
+  if (els.collectionsName && typeof els.collectionsName.focus === "function") {
+    els.collectionsName.focus();
+  }
+}
+
+/**
+ * Paints the confirmation of the deletion inside the panel (ALG-B09).
+ * The confirmation is a part of the view: it never blocks the browser
+ * with `window.confirm`.
+ */
+function renderCollectionDeleteConfirm() {
+  const node = els.collectionsConfirm;
+  if (!node) return;
+
+  const id = collectionsState.pendingDeleteId;
+  if (id === "") {
+    setVisible(node, false);
+    return;
+  }
+
+  const collection = collectionsState.list.find(
+    (item) => isPlainObject(item) && String(item.id ?? "") === id
+  );
+  const name = collection
+    ? String(/** @type {Record<string, unknown>} */ (collection).name ?? "")
+    : "";
+
+  const text = node.querySelector(
+    '[data-book-role="collections-delete-confirm-text"]'
+  );
+  setText(
+    text instanceof HTMLElement ? text : null,
+    `¿Eliminar la estantería «${name}»? ${COLLECTION_DELETE_CONFIRM_HINT}`
+  );
+  setVisible(node, true);
+}
+
+/**
+ * «Eliminar»: asks for the confirmation in the panel. The write only
+ * happens when the user confirms it (ALG-B09, AC-B23).
+ * @param {string} collectionId
+ */
+function handleCollectionDelete(collectionId) {
+  const id = String(collectionId ?? "");
+  if (id === "") return;
+
+  // A second pulse while a write is in flight never reaches the
+  // repository: one action is exactly one write (ALG-B09).
+  if (collectionsState.busy) return;
+
+  collectionsState.pendingDeleteId = id;
+  renderCollectionDeleteConfirm();
+
+  const accept = els.collectionsConfirm
+    ? els.collectionsConfirm.querySelector(
+        '[data-book-role="collections-delete-confirm-accept"]'
+      )
+    : null;
+  if (accept instanceof HTMLElement && typeof accept.focus === "function") {
+    accept.focus();
+  }
+}
+
+/**
+ * «Sí, eliminar»: deletes the shelf. The books are kept: the repository
+ * only removes the id from their `collectionIds` (ALG-B09, AC-B23).
+ * @returns {Promise<void>}
+ */
+async function handleCollectionDeleteConfirm() {
+  const id = collectionsState.pendingDeleteId;
+  if (id === "") return;
+
+  // A second pulse while a write is in flight never reaches the
+  // repository: one action is exactly one write (ALG-B09).
+  if (collectionsState.busy) return;
+
+  collectionsState.pendingDeleteId = "";
+  renderCollectionDeleteConfirm();
+
+  if (els.collectionsSubmit) els.collectionsSubmit.disabled = true;
+  collectionsState.busy = true;
+  try {
+    await deleteCollection(id);
+    if (collectionsState.editingId === id) resetCollectionForm();
+    showCollectionError("");
+    showCollectionStatus(COLLECTION_DELETED_MESSAGE);
+    await refreshCollections();
+  } catch (error) {
+    showCollectionError(
+      repositoryMessage(error, COLLECTION_DELETE_ERROR_MESSAGE)
+    );
+  } finally {
+    collectionsState.busy = false;
+    if (els.collectionsSubmit) els.collectionsSubmit.disabled = false;
+  }
+}
+
+/**
+ * «Cancelar» of the confirmation: the shelf is kept and the focus goes
+ * back to the action that opened the confirmation (UI-B09).
+ */
+function handleCollectionDeleteCancel() {
+  const id = collectionsState.pendingDeleteId;
+  if (id === "") return;
+  collectionsState.pendingDeleteId = "";
+  renderCollectionDeleteConfirm();
+  focusCollectionAction(id, "collection-delete");
+}
+
+/**
+ * Moves the focus to an action of a shelf of the list (UI-B09).
+ * @param {string} collectionId Id of the shelf.
+ * @param {string} role Role of the action (`collection-delete`, …).
+ */
+function focusCollectionAction(collectionId, role) {
+  const list = els.collectionsList;
+  const id = String(collectionId ?? "");
+  if (!list || id === "") return;
+
+  const items = list.querySelectorAll('[data-book-role="collection-item"]');
+  for (const item of items) {
+    if (!(item instanceof HTMLElement)) continue;
+    if (item.dataset.collectionId !== id) continue;
+    const action = item.querySelector(`[data-book-role="${role}"]`);
+    if (action instanceof HTMLElement && typeof action.focus === "function") {
+      action.focus();
+    }
+    return;
+  }
+}
+
+/**
+ * «Ver libros»: filters «Mi Biblioteca» by the shelf and opens its tab
+ * (UI-B09, REQ-B02, AC-B23).
+ * @param {string} collectionId
+ */
+function handleCollectionOpen(collectionId) {
+  const id = String(collectionId ?? "");
+  if (id === "") return;
+
+  const select = els.libraryCollection;
+  if (select) {
+    const exists = Array.from(select.options).some(
+      (option) => option.value === id
+    );
+    if (!exists) {
+      const collection = collectionsState.list.find(
+        (item) => isPlainObject(item) && String(item.id ?? "") === id
+      );
+      const option = document.createElement("option");
+      option.value = id;
+      option.textContent = collection
+        ? String(/** @type {Record<string, unknown>} */ (collection).name ?? "")
+        : id;
+      select.appendChild(option);
+    }
+    select.value = id;
+  }
+
+  libraryFilters = { ...libraryFilters, collection: id };
+  activateTab("library");
+}
+
+/**
+ * Delegated click handler of the shelves list: the list is repainted
+ * with every load, so the actions are delegated (UI-B09).
+ * @param {Event} event
+ */
+function handleCollectionsClick(event) {
+  const target = event.target instanceof Element ? event.target : null;
+  if (!target) return;
+
+  const item = target.closest('[data-book-role="collection-item"]');
+  if (!(item instanceof HTMLElement)) return;
+  const collectionId = item.dataset.collectionId ?? "";
+
+  if (target.closest('[data-book-role="collection-open"]')) {
+    handleCollectionOpen(collectionId);
+    return;
+  }
+  if (target.closest('[data-book-role="collection-rename"]')) {
+    handleCollectionRename(collectionId);
+    return;
+  }
+  if (target.closest('[data-book-role="collection-delete"]')) {
+    handleCollectionDelete(collectionId);
+  }
+}
+
+/**
+ * Esc cancels the edition in progress or the pending confirmation of a
+ * deletion. The listener lives in the panel: the key reaches it from
+ * the form and from the buttons of the list (UI-B09).
+ * @param {KeyboardEvent} event
+ */
+function handleCollectionsKeydown(event) {
+  if (event.key !== "Escape") return;
+
+  // The pending confirmation of a deletion comes first: it is the last
+  // action of the user.
+  if (collectionsState.pendingDeleteId !== "") {
+    event.preventDefault();
+    handleCollectionDeleteCancel();
+    return;
+  }
+
+  if (collectionsState.editingId === "") return;
+  event.preventDefault();
+  handleCollectionCancel();
+}
+
+/**
+ * Number of books of the library that belong to a shelf (REQ-B02).
+ * @param {string} collectionId
+ * @returns {number}
+ */
+function collectionBookCount(collectionId) {
+  const id = String(collectionId ?? "");
+  if (id === "") return 0;
+
+  let count = 0;
+  for (const book of library) {
+    if (!isPlainObject(book)) continue;
+    const ids = Array.isArray(book.collectionIds) ? book.collectionIds : [];
+    if (ids.includes(id)) count += 1;
+  }
+  return count;
+}
+
+/**
+ * Creates the item of a shelf with its name, its count («N libros»,
+ * REQ-B02) and its actions (UI-B09).
+ * @param {Record<string, unknown>} collection
+ * @returns {HTMLElement|null}
+ */
+function createCollectionItem(collection) {
+  const root = cloneTemplate("book-collection-item-template");
+  if (!root) return null;
+
+  const item = findRole(root, "collection-item") || root;
+  const nameElement = findRole(root, "collection-name");
+  const countElement = findRole(root, "collection-count");
+  const descriptionElement = findRole(root, "collection-description");
+  const openElement = findRole(root, "collection-open");
+  const renameElement = findRole(root, "collection-rename");
+  const deleteElement = findRole(root, "collection-delete");
+
+  const source = isPlainObject(collection) ? collection : {};
+  const id = typeof source.id === "string" ? source.id.trim() : "";
+  const name =
+    typeof source.name === "string" && source.name.trim() !== ""
+      ? source.name.trim()
+      : id;
+  const description =
+    typeof source.description === "string" ? source.description.trim() : "";
+  const count = collectionBookCount(id);
+
+  // Every instance gets its own ids (`books-collection-open-<id>`).
+  uniquifyIds(root, `${id.replace(/[^A-Za-z0-9_-]+/g, "-") || "shelf"}-${++cardCounter}`);
+
+  // The id of the shelf travels in the dataset: the actions are
+  // delegated in the list (it is repainted with every load).
+  item.dataset.collectionId = id;
+
+  setText(nameElement, name);
+  setText(countElement, `${formatIntegerEs(count)} ${count === 1 ? "libro" : "libros"}`);
+  setText(descriptionElement, description);
+  setVisible(descriptionElement, description !== "");
+
+  if (openElement instanceof HTMLElement) {
+    openElement.setAttribute("aria-label", `Ver los libros de «${name}»`);
+  }
+  if (renameElement instanceof HTMLElement) {
+    renameElement.setAttribute("aria-label", `Renombrar «${name}»`);
+  }
+  if (deleteElement instanceof HTMLElement) {
+    deleteElement.setAttribute("aria-label", `Eliminar «${name}»`);
+  }
+
+  return item;
+}
+
+/**
+ * Paints the list of shelves and the empty state (UI-B09).
+ * @param {Array<Record<string, unknown>>} list
+ */
+function renderCollections(list) {
+  collectionsState.list = Array.isArray(list) ? list : [];
+
+  const container = els.collectionsList;
+  if (container) {
+    clearNode(container);
+    for (const collection of collectionsState.list) {
+      const item = createCollectionItem(collection);
+      if (item) container.appendChild(item);
+    }
+    setVisible(container, collectionsState.list.length > 0);
+  }
+
+  setVisible(els.collectionsEmpty, collectionsState.list.length === 0);
+}
+
+/**
+ * Paints the placeholder of the list while the shelves are loading.
+ */
+function renderCollectionsLoading() {
+  const container = els.collectionsList;
+  if (container) {
+    clearNode(container);
+    const item = document.createElement("li");
+    item.className = "books-empty";
+    item.textContent = COLLECTIONS_LOADING_MESSAGE;
+    container.appendChild(item);
+    setVisible(container, true);
+  }
+  setVisible(els.collectionsEmpty, false);
+}
+
+/**
+ * Loads the shelves of the user. The token discards the answers of the
+ * loads that have been superseded (T-B11).
+ * @returns {Promise<void>}
+ */
+async function loadCollections() {
+  const token = ++collectionsState.token;
+
+  // The placeholder only replaces an empty list: the painted shelves
+  // are never wiped while a reload is in flight (T-B11).
+  if (collectionsState.list.length === 0) renderCollectionsLoading();
+
+  try {
+    const list = await listCollections();
+    if (token !== collectionsState.token) return;
+    collectionsState.loaded = true;
+    renderCollections(list);
+  } catch (error) {
+    if (token !== collectionsState.token) return;
+
+    if (collectionsState.list.length > 0) {
+      // A failed reload keeps the shelves that are already painted and
+      // the notice of the last successful action: the list is never
+      // emptied by an error (T-B11).
+      renderCollections(collectionsState.list);
+      return;
+    }
+
+    // Without any painted shelf only the error explains why the list
+    // is empty (UI-B09).
+    collectionsState.loaded = false;
+    clearNode(els.collectionsList);
+    setVisible(els.collectionsList, false);
+    setVisible(els.collectionsEmpty, false);
+    showCollectionError(
+      repositoryMessage(error, COLLECTIONS_LOAD_ERROR_MESSAGE)
+    );
+  }
+}
+
+/**
+ * Reloads the shelves and refreshes every view that depends on them:
+ * the filter of «Mi Biblioteca» and the selector of the dialog.
+ * @returns {Promise<void>}
+ */
+async function refreshCollections() {
+  await loadCollections();
+  await refreshCollectionOptions(collectionsState.list);
+  // The selector of the dialog is only repainted when the dialog is
+  // open: a closed dialog does not need the extra read (T-B11).
+  if (els.detail && els.detail.open === true) {
+    await loadDetailCollections();
+  }
+}
+
+/**
+ * Wires the form, the list and the actions of «Mis Estanterías»
+ * (UI-B09).
+ */
+function setupCollections() {
+  ensureCollectionMessageNodes();
+  setCollectionFormMode("create");
+
+  if (els.collectionsForm) {
+    // The Spanish notices of the view replace the native validation of
+    // the browser (`required`).
+    els.collectionsForm.noValidate = true;
+    on(els.collectionsForm, "submit", (event) => {
+      void handleCollectionsSubmit(event);
+    });
+  }
+  if (els.collectionsList) {
+    on(els.collectionsList, "click", handleCollectionsClick);
+  }
+  if (els.panelCollections) {
+    // Esc is listened in the panel: it cancels the edition and the
+    // pending confirmation of a deletion even when the focus is on a
+    // button of the list (UI-B09).
+    on(els.panelCollections, "keydown", handleCollectionsKeydown);
+  }
+}
+
+/* ------------------------------------------------------------------ */
 /* Manual add (UI-B10, T-B12)                                          */
 /* ------------------------------------------------------------------ */
 
@@ -3931,6 +4867,9 @@ function handleLibrary(snapshot) {
   refreshCatalogAddButtons();
   rebuildGenreFilter();
   renderLibrary();
+  // The count of every shelf («N libros», REQ-B02) depends on the
+  // library: it is repainted with every snapshot (T-B11).
+  if (collectionsState.loaded) renderCollections(collectionsState.list);
 }
 
 /**
@@ -3979,12 +4918,15 @@ export function mountBooks() {
   notesState = createNotesState();
   notesToken = 0;
   noteRowCleanups = [];
+  collectionsState = createCollectionsState();
+  collectionCancelButton = null;
   libraryFilters = { ...DEFAULT_LIBRARY_FILTERS };
   debouncedLibrarySearch = null;
 
   setupTabs();
   setupCatalog();
   setupLibraryControls();
+  setupCollections();
   setupManualForm();
   setupDetailDialog();
 
@@ -4020,6 +4962,9 @@ export function unmountBooks() {
   clearNoteRows();
   notesState = createNotesState();
   notesToken = 0;
+  collectionsState = createCollectionsState();
+  collectionCancelButton = null;
+  clearNode(els.collectionsList);
   library = [];
   addedItems = [];
   libraryLoaded = false;
