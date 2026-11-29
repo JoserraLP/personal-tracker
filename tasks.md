@@ -393,6 +393,15 @@ cambio de repositorio es el export nuevo `syncSteamPlaytime`.
   enriquecimiento de Google; códigos/mensajes y caché intactos. 2 rondas de
   fixes (3 MEDIUM + 4 LOW de code-reviewer; re-review APPROVED). Suites
   `tests/books/` 57/57 en verde. Cerrada; liberada #167 (F-B02) con `ready`.
+- F-B02 (#167) completada: botón «Reintentar» en `books-catalog-error`
+  (`data-book-role="catalog-retry"`, sin id nuevo) que repite la última
+  acción del catálogo (búsqueda o chip) con busy `aria-busy` y
+  «Reintentando…», ocultado al cargar/éxito y borrado en unmount; mensaje es
+  verbatim intacto. 1 ronda de fixes (3 LOW: guard del botón tras
+  unmount+remount, `searchToken` monotónico y 3 casos de test nuevos,
+  `tests/books/f-b02-catalog-retry.test.mjs`, 9 casos en total; re-review
+  APPROVED). Suites `tests/books/` 66/66 en verde. Cerrada; delta
+  «books-retry» completado.
 - T-B02 (#146) completada: verificación de `GOOGLE_BOOKS_API_KEY` en
   `js/config.js` (valor intacto); comentario revisado con origen (Google Cloud
   Console → Credentials), restricción por referrer y degradación con clave
@@ -652,4 +661,4 @@ contra `openlibrary.org/search.json`). Seguimiento aprobado por el usuario
 | Task | Owner | Files | Spec refs | Depends | Done when (resumen BDD) | Status |
 |---|---|---|---|---|---|---|
 | F-B01 | dev-backend | `js/books/booksApiClient.js` | NFR-B04, ALG-B05 | — | Reintentos automáticos (≤2 extra, backoff ~400/800 ms) en `NETWORK` (reset de conexión) para GETs del catálogo, manteniendo timeout 10 s por intento; sin reintento en HTTP 4xx/`PARSE`/`NO_API_KEY`/`ISBN_NOT_FOUND`; códigos y mensajes intactos; caché intacta; suites en verde + test de reintento y de no-reintento en 404 | done (2 rondas de fixes: MEDIUM reset en lectura de body → NETWORK, aserciones de 1 llamada en fetch-failed/PARSE, backoff ~400/800 ms medido, variantes ECONNRESET/ERR_CONNECTION_RESET por código y mensaje, signal fresco por intento, timeout 1 llamada; LOW `retries:0` para el enriquecimiento de Google; re-review APPROVED; suite 57/57) |
-| F-B02 | dev-frontend | `js/books/booksView.js` | UI-B03, ALG-B05 | F-B01 | `books-catalog-error` conserva el mensaje es y añade botón «Reintentar» que repite la última acción del catálogo (búsqueda o chip); estado busy; estados previos intactos | todo |
+| F-B02 | dev-frontend | `js/books/booksView.js` | UI-B03, ALG-B05 | F-B01 | `books-catalog-error` conserva el mensaje es y añade botón «Reintentar» que repite la última acción del catálogo (búsqueda o chip); estado busy; estados previos intactos | done (botón sin id propio con `data-book-role="catalog-retry"`, último `CatalogAction` registrado, busy disabled+aria-busy, ocultado al cargar/éxito, acción limpiada bajo longitud mínima y borrado en unmount; 1 ronda de fixes: guard del botón en finally tras unmount+remount, `searchToken` monotónico con `invalidateCatalogRequests` y casos 7-9 de test; re-review APPROVED; suites 66/66) |

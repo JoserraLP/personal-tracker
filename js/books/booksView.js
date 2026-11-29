@@ -2,7 +2,8 @@
 // Books section view (T-B07).
 //
 // Scope of this task:
-//   - UI-B03: catalog panel (instant search + subject chips).
+//   - UI-B03: catalog panel (instant search + subject chips) and the
+//     «Reintentar» button of the last catalog action (F-B02).
 //   - UI-B04: book card, shared by the catalog and the library.
 //   - ALG-B05: error mapping and clean Google Books degradation.
 //   - ALG-B07: 300 ms debounce, minimum length and ISBN shortcut.
@@ -138,6 +139,18 @@ const GOOGLE_BOOKS_WARNING_MESSAGE =
 
 /** Placeholder shown while the catalog answers. */
 const CATALOG_LOADING_MESSAGE = "Buscando libros…";
+
+/** Label of the retry button of a failed catalog load (UI-B03, F-B02). */
+const CATALOG_RETRY_LABEL = "Reintentar";
+
+/** Label of the retry button while the catalog request is in flight. */
+const CATALOG_RETRYING_LABEL = "Reintentando…";
+
+/** Kind of a catalog action: a free-text search (UI-B03). */
+const CATALOG_ACTION_SEARCH = "search";
+
+/** Kind of a catalog action: a subject chip browse (UI-B03). */
+const CATALOG_ACTION_SUBJECT = "subject";
 
 /**
  * Milliseconds waited for the real-time library snapshot before it is
@@ -443,8 +456,35 @@ let libraryReadyResolve = null;
 /** @type {string} Key of the visible tab. */
 let activeTab = "catalog";
 
-/** @type {number} Guard token of the catalog requests (ALG-B07). */
+/**
+ * @type {number} Guard token of the catalog requests (ALG-B07). It is a
+ *   monotonic module-level counter: it is never reset, so a pending
+ *   answer of a previous mount can never be mistaken for a fresh one
+ *   (F-B02).
+ */
 let searchToken = 0;
+
+/**
+ * @typedef {Object} CatalogAction
+ * @property {"search"|"subject"} kind Kind of the action: a free-text
+ *   search or a subject chip browse.
+ * @property {string} query Query typed by the user or subject of the
+ *   chip.
+ * @property {string} label Label used in the empty message.
+ * @property {HTMLElement|null} chip Chip of the subject browse.
+ */
+
+/**
+ * @type {CatalogAction|null} Last action of the catalog: the retry
+ *   button repeats it (UI-B03, F-B02).
+ */
+let lastCatalogAction = null;
+
+/** @type {HTMLElement|null} Retry button of a failed catalog load. */
+let catalogRetryButton = null;
+
+/** @type {boolean} `true` while the retry of the catalog is in flight. */
+let catalogRetryBusy = false;
 
 /** @type {number} Counter of the rendered cards (unique ids). */
 let cardCounter = 0;
@@ -1118,11 +1158,14 @@ function messageForApiError(error) {
 }
 
 /**
- * Shows an API error in the catalog error line (ALG-B05, AC-B06).
+ * Shows an API error in the catalog error line (ALG-B05, AC-B06) and
+ * offers the retry of the failed action (UI-B03, F-B02). The Spanish
+ * message of the error is never changed.
  * @param {unknown} error
  */
 function showCatalogError(error) {
   showAlertNotice(messageForApiError(error));
+  setCatalogRetryVisible(lastCatalogAction !== null);
 }
 
 /* ------------------------------------------------------------------ */
@@ -3447,6 +3490,101 @@ function setupNotesBlock() {
 /* ------------------------------------------------------------------ */
 
 /**
+ * Creates (once) the «Reintentar» button of a failed catalog load. It
+ * has no id: the stable ids of `index.html` are never invented here.
+ *
+ * A button left by a previous mount is removed first, so the catalog
+ * never shows two retry buttons.
+ *
+ * @returns {HTMLElement|null}
+ */
+function ensureCatalogRetryButton() {
+  if (catalogRetryButton) return catalogRetryButton;
+
+  const anchor = els.catalogError;
+  if (!anchor || !anchor.parentNode) return null;
+
+  const stale = anchor.parentNode.querySelector(
+    '[data-book-role="catalog-retry"]'
+  );
+  if (stale) stale.remove();
+
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "btn btn--secondary";
+  button.setAttribute("data-book-role", "catalog-retry");
+  button.setAttribute("aria-describedby", "books-catalog-error");
+  button.textContent = CATALOG_RETRY_LABEL;
+  button.hidden = true;
+
+  anchor.parentNode.insertBefore(button, anchor.nextSibling);
+  catalogRetryButton = button;
+  cleanups.push(() => button.remove());
+  return button;
+}
+
+/**
+ * Shows or hides the retry button of the catalog. The button only
+ * lives in the error state (UI-B03, F-B02).
+ * @param {boolean} visible
+ */
+function setCatalogRetryVisible(visible) {
+  if (!catalogRetryButton) return;
+  setVisible(catalogRetryButton, visible);
+}
+
+/**
+ * Busy state of the retry button: it is disabled and marked as busy
+ * while the request is in flight (UI-B03, F-B02).
+ * @param {boolean} busy
+ */
+function setCatalogRetryBusy(busy) {
+  catalogRetryBusy = busy;
+  if (!catalogRetryButton) return;
+
+  catalogRetryButton.disabled = busy;
+  if (busy) {
+    catalogRetryButton.setAttribute("aria-busy", "true");
+    setText(catalogRetryButton, CATALOG_RETRYING_LABEL);
+    return;
+  }
+  catalogRetryButton.removeAttribute("aria-busy");
+  setText(catalogRetryButton, CATALOG_RETRY_LABEL);
+}
+
+/**
+ * Repeats the last action of the catalog: the browse of the active
+ * subject chip or the last text search (UI-B03, F-B02).
+ *
+ * The action goes through the usual guards (debounce and token), so a
+ * stale answer never paints the catalog.
+ */
+async function handleCatalogRetry() {
+  if (catalogRetryBusy) return;
+
+  const action = lastCatalogAction;
+  if (!action) return;
+
+  // The button of this attempt is captured: a retry that resolves
+  // after an unmount + remount must not mutate the button of the new
+  // mount (F-B02).
+  const button = catalogRetryButton;
+
+  setCatalogRetryBusy(true);
+  try {
+    if (action.kind === CATALOG_ACTION_SUBJECT && action.chip) {
+      await browseCatalogSubject(action.chip);
+    } else {
+      await performCatalogSearch(action.query);
+    }
+  } finally {
+    if (catalogRetryButton === button) {
+      setCatalogRetryBusy(false);
+    }
+  }
+}
+
+/**
  * Normalizes an ISBN typed by the user (separators removed).
  * @param {unknown} raw
  * @returns {string}
@@ -3545,6 +3683,15 @@ function subjectForChip(chip) {
 }
 
 /**
+ * Invalidates the catalog requests still in flight: the guard token is
+ * bumped (never reset) so their answers are stale and never paint over
+ * a newer mount (ALG-B07, F-B02).
+ */
+function invalidateCatalogRequests() {
+  searchToken += 1;
+}
+
+/**
  * Runs the instant search of the catalog (token guarded).
  * @param {string} query
  */
@@ -3553,16 +3700,27 @@ async function performCatalogSearch(query) {
   const trimmed = String(query ?? "").trim();
 
   if (!shouldSearch(trimmed)) {
+    // The catalog goes back to its initial state: there is nothing to
+    // retry anymore (UI-B03, F-B02).
+    lastCatalogAction = null;
     setVisible(els.catalogResults, false);
     setVisible(els.catalogGenres, true);
     setMessage(els.catalogError, "");
     setMessage(els.catalogEmpty, "");
+    setCatalogRetryVisible(false);
     clearCards(els.catalogGrid);
     setActiveChip(null);
     return;
   }
 
+  lastCatalogAction = {
+    kind: CATALOG_ACTION_SEARCH,
+    query: trimmed,
+    label: trimmed,
+    chip: null,
+  };
   setMessage(els.catalogError, "");
+  setCatalogRetryVisible(false);
   // With an active search the subjects are hidden (AC-B03).
   setVisible(els.catalogGenres, false);
   setVisible(els.catalogResults, true);
@@ -3573,6 +3731,7 @@ async function performCatalogSearch(query) {
     const items = await searchBooks(trimmed);
     if (token !== searchToken) return;
     renderCatalogItems(items, trimmed);
+    setCatalogRetryVisible(false);
   } catch (error) {
     if (token !== searchToken) return;
     clearCards(els.catalogGrid);
@@ -3604,9 +3763,16 @@ async function browseCatalogSubject(chip) {
 
   const label = (chip.textContent || subject).trim();
   const token = ++searchToken;
+  lastCatalogAction = {
+    kind: CATALOG_ACTION_SUBJECT,
+    query: subject,
+    label,
+    chip,
+  };
   setActiveChip(chip);
   if (els.catalogSearch) els.catalogSearch.value = "";
   setMessage(els.catalogError, "");
+  setCatalogRetryVisible(false);
   setVisible(els.catalogResults, true);
   renderPlaceholder(els.catalogGrid, subjectLoadingMessage(label));
 
@@ -3614,6 +3780,7 @@ async function browseCatalogSubject(chip) {
     const items = await browseBooksBySubject(subject);
     if (token !== searchToken) return;
     renderCatalogItems(items, label);
+    setCatalogRetryVisible(false);
   } catch (error) {
     if (token !== searchToken) return;
     clearCards(els.catalogGrid);
@@ -3653,6 +3820,16 @@ function setupCatalog() {
       on(chip, "click", () => {
         void browseCatalogSubject(chip);
       });
+    });
+  }
+
+  // «Reintentar» repeats the last action of the catalog (UI-B03,
+  // F-B02). The button is created by the view: `index.html` does not
+  // ship it and its id is never invented here.
+  ensureCatalogRetryButton();
+  if (catalogRetryButton) {
+    on(catalogRetryButton, "click", () => {
+      void handleCatalogRetry();
     });
   }
 
@@ -5139,8 +5316,13 @@ export function mountBooks() {
     libraryReadyResolve = resolve;
   });
   activeTab = "catalog";
-  searchToken = 0;
+  // The guard token is never reset: bumping it invalidates the
+  // requests still in flight from a previous mount (F-B02).
+  invalidateCatalogRequests();
   cardCounter = 0;
+  lastCatalogAction = null;
+  catalogRetryButton = null;
+  catalogRetryBusy = false;
   els.status = null;
   els.detailNotesRetry = null;
   notesState = createNotesState();
@@ -5203,7 +5385,10 @@ export function unmountBooks() {
   }
   libraryReadyPromise = null;
   activeTab = "catalog";
-  searchToken = 0;
+  invalidateCatalogRequests();
+  lastCatalogAction = null;
+  catalogRetryButton = null;
+  catalogRetryBusy = false;
   els.status = null;
   els.detailNotesRetry = null;
   libraryFilters = { ...DEFAULT_LIBRARY_FILTERS };
