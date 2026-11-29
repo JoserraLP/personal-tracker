@@ -146,10 +146,15 @@ test("AC-B03 · browsing a subject uses q=subject:\"…\", sort=editions, limit=
 test("AC-B06 · network failure, 401 and 429 map to NETWORK/HTTP_429 and the client stays usable", async () => {
   const client = await loadBooksClient({ googleBooksApiKey: "" });
 
-  installFetchMock(() => {
+  const plainNetworkCalls = installFetchMock(() => {
     throw new TypeError("fetch failed");
   });
   await assertBooksRejection(client.searchBooks("Dune"), "NETWORK", NETWORK_MESSAGE);
+  assert.equal(
+    plainNetworkCalls.length,
+    1,
+    "a NETWORK error without a reset cause must not be retried"
+  );
 
   installFetchMock(httpError(429));
   await assertBooksRejection(
@@ -201,7 +206,7 @@ test("AC-B06 · work detail 404 maps to HTTP_404 and edition 404 resolves to nul
 test("AC-B06 · malformed Open Library JSON maps to PARSE", async () => {
   const client = await loadBooksClient({ googleBooksApiKey: "" });
 
-  installFetchMock({
+  const calls = installFetchMock({
     ok: true,
     status: 200,
     json: async () => {
@@ -214,6 +219,7 @@ test("AC-B06 · malformed Open Library JSON maps to PARSE", async () => {
     "PARSE",
     "Respuesta no válida del servicio."
   );
+  assert.equal(calls.length, 1, "PARSE must not be retried");
 });
 
 // -------------------------------------------------------------
@@ -328,4 +334,252 @@ test("AC-B06 · Google Books 429 and network failures never break Open Library r
       `${failure}: Google Books was attempted but silently skipped`
     );
   }
+});
+
+// -------------------------------------------------------------
+// NFR-B04 — retries only for connection resets
+// -------------------------------------------------------------
+
+/** Mirrors the `fetch failed`/ECONNRESET shape seen in Node. */
+function connectionResetError() {
+  return new TypeError("fetch failed", {
+    cause: Object.assign(new Error("read ECONNRESET"), {
+      code: "ECONNRESET",
+    }),
+  });
+}
+
+/** Reset shapes a browser/Node transport may surface (NFR-B04). */
+const RESET_VARIANTS = [
+  {
+    name: "cause code ECONNRESET",
+    // Neutral message: only `code` identifies the reset here.
+    make: () =>
+      new TypeError("fetch failed", {
+        cause: Object.assign(new Error("socket hang up"), {
+          code: "ECONNRESET",
+        }),
+      }),
+  },
+  {
+    name: "cause code ERR_CONNECTION_RESET",
+    make: () =>
+      new TypeError("fetch failed", {
+        cause: Object.assign(new Error("socket hang up"), {
+          code: "ERR_CONNECTION_RESET",
+        }),
+      }),
+  },
+  {
+    name: "message-only connection reset",
+    make: () =>
+      new TypeError("fetch failed", {
+        cause: new Error("read: connection reset by peer"),
+      }),
+  },
+];
+
+test("NFR-B04 · a catalog GET retries once after a connection reset and caches the success", async () => {
+  const client = await loadBooksClient({ googleBooksApiKey: "" });
+  let attempts = 0;
+  const calls = installFetchMock(() => {
+    attempts += 1;
+    if (attempts === 1) throw connectionResetError();
+    return openLibrarySearchBody([openLibraryDoc()]);
+  });
+
+  const result = await client.searchBooks("Dune");
+
+  assert.equal(calls.length, 2, "one reset plus one successful retry");
+  assert.equal(result.length, 1);
+  assert.equal(result[0].title, "Dune");
+  assert.notEqual(
+    calls[0].init.signal,
+    calls[1].init.signal,
+    "each attempt gets a fresh AbortController signal"
+  );
+
+  // The successful retry populates the session cache (ALG-B07 unchanged).
+  const repeated = await client.searchBooks("Dune");
+  assert.equal(calls.length, 2, "the cached search emits no extra request");
+  assert.equal(repeated.length, 1);
+});
+
+for (const variant of RESET_VARIANTS) {
+  test(`NFR-B04 · a connection reset surfaces as NETWORK (${variant.name})`, async () => {
+    const client = await loadBooksClient({ googleBooksApiKey: "" });
+    let attempts = 0;
+    const calls = installFetchMock(() => {
+      attempts += 1;
+      if (attempts === 1) throw variant.make();
+      return openLibrarySearchBody([openLibraryDoc({ title: "Retried" })]);
+    });
+
+    const result = await client.searchBooks("Dune");
+
+    assert.equal(calls.length, 2, `${variant.name}: one retry`);
+    assert.equal(result[0].title, "Retried");
+  });
+}
+
+test("NFR-B04 · two resets are retried before succeeding on the third attempt", async () => {
+  const client = await loadBooksClient({ googleBooksApiKey: "" });
+  let attempts = 0;
+  const calls = installFetchMock(() => {
+    attempts += 1;
+    if (attempts <= 2) throw connectionResetError();
+    return openLibrarySearchBody([openLibraryDoc({ title: "Dune Messiah" })]);
+  });
+
+  const result = await client.searchBooks("Dune Messiah");
+
+  assert.equal(calls.length, 3, "two extra attempts at most");
+  assert.equal(result[0].title, "Dune Messiah");
+});
+
+test("NFR-B04 · best-effort Google enrichment resets are not retried", async () => {
+  const client = await loadBooksClient({
+    googleBooksApiKey: TEST_GOOGLE_BOOKS_KEY,
+  });
+  const calls = installFetchMock((url) => {
+    if (!isGoogleBooksUrl(url)) {
+      return openLibrarySearchBody([openLibraryDoc()]);
+    }
+    throw connectionResetError();
+  });
+
+  const result = await client.searchBooks("Dune");
+
+  assert.equal(result.length, 1, "Open Library results survive");
+  assert.equal(result[0].title, "Dune");
+  assert.equal(
+    calls.filter((call) => isGoogleBooksUrl(call.url)).length,
+    1,
+    "enrichment must not pay the retry backoff"
+  );
+});
+
+test("NFR-B04 · a reset while reading the body is NETWORK and retried", async () => {
+  const client = await loadBooksClient({ googleBooksApiKey: "" });
+  let attempts = 0;
+  const calls = installFetchMock(() => {
+    attempts += 1;
+    if (attempts === 1) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => {
+          throw connectionResetError();
+        },
+      };
+    }
+    return openLibrarySearchBody([openLibraryDoc()]);
+  });
+
+  const result = await client.searchBooks("Dune");
+
+  assert.equal(calls.length, 2, "a body reset is retried, not PARSE");
+  assert.equal(result[0].title, "Dune");
+});
+
+test("NFR-B04 · a persistent connection reset stops after two retries with NETWORK", async () => {
+  const client = await loadBooksClient({ googleBooksApiKey: "" });
+  const timestamps = [];
+  const calls = installFetchMock(() => {
+    timestamps.push(Date.now());
+    throw connectionResetError();
+  });
+
+  await assertBooksRejection(
+    client.browseBooksBySubject("Science fiction"),
+    "NETWORK",
+    NETWORK_MESSAGE
+  );
+  assert.equal(calls.length, 3, "initial attempt plus exactly two retries");
+
+  const firstGap = timestamps[1] - timestamps[0];
+  const secondGap = timestamps[2] - timestamps[1];
+  assert.ok(
+    firstGap >= 350 && firstGap < 750,
+    `first backoff is ~400 ms (got ${firstGap} ms)`
+  );
+  assert.ok(
+    secondGap >= 750 && secondGap < 1400,
+    `second backoff is ~800 ms (got ${secondGap} ms)`
+  );
+
+  assert.notEqual(calls[0].init.signal, calls[1].init.signal);
+  assert.notEqual(calls[1].init.signal, calls[2].init.signal);
+});
+
+test("NFR-B04 · a 10 s abort maps to NETWORK with exactly one attempt", async (t) => {
+  const client = await loadBooksClient({ googleBooksApiKey: "" });
+  const calls = [];
+
+  globalThis.fetch = (url, init = {}) => {
+    calls.push({ url: String(url), init });
+    return new Promise((_resolve, reject) => {
+      init.signal.addEventListener("abort", () => {
+        const abortError = new Error("This operation was aborted");
+        abortError.name = "AbortError";
+        reject(abortError);
+      });
+    });
+  };
+
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+
+  const pending = client.searchBooks("Dune");
+  const assertion = assert.rejects(pending, (error) => {
+    assert.equal(error.name, "BooksApiError");
+    assert.equal(error.code, "NETWORK");
+    assert.equal(error.message, NETWORK_MESSAGE);
+    return true;
+  });
+
+  t.mock.timers.tick(10_000);
+  await assertion;
+  t.mock.timers.reset();
+
+  assert.equal(calls.length, 1, "a timeout must not be retried");
+});
+
+test("NFR-B04 · HTTP 404 and 429 responses are never retried", async () => {
+  const client = await loadBooksClient({ googleBooksApiKey: "" });
+
+  const notFoundCalls = installFetchMock(httpError(404));
+  await assertBooksRejection(
+    client.fetchOpenLibraryWorkDetail("/works/OL27448W"),
+    "HTTP_404",
+    NOT_FOUND_MESSAGE
+  );
+  assert.equal(notFoundCalls.length, 1, "404 must not be retried");
+
+  const searchNotFoundCalls = installFetchMock(httpError(404));
+  await assertBooksRejection(
+    client.searchBooks("Dune"),
+    "NETWORK",
+    NETWORK_MESSAGE
+  );
+  assert.equal(
+    searchNotFoundCalls.length,
+    1,
+    "a 404 mapped to NETWORK is still an HTTP error, not a reset"
+  );
+
+  const rateLimitCalls = installFetchMock(httpError(429));
+  await assertBooksRejection(
+    client.searchBooks("1984"),
+    "HTTP_429",
+    RATE_LIMIT_MESSAGE
+  );
+  assert.equal(rateLimitCalls.length, 1, "429 must not be retried");
+
+  const invalidIsbnCalls = installFetchMock(openLibrarySearchBody([]));
+  await assertBooksRejection(
+    client.lookupIsbn("9780451524935"),
+    "ISBN_NOT_FOUND",
+    ISBN_NOT_FOUND_MESSAGE
+  );
+  assert.equal(invalidIsbnCalls.length, 1, "ISBN_NOT_FOUND must not be retried");
 });

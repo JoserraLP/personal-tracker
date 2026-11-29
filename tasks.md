@@ -382,6 +382,17 @@ cambio de repositorio es el export nuevo `syncSteamPlaytime`.
   T-B08=#153, T-B09=#154, T-B10=#155, T-B11=#156, T-B12=#157, T-B13=#158,
   T-B14=#159, T-B16=#160, T-B15=#161, T-B17=#162, T-B18=#163, T-B19=#164,
   T-B20=#165. Las issues bloqueadas se liberan cerrando su dependencia.
+- Seguimiento «books-retry» creado a petición del usuario (29/11/2026) tras
+  `ERR_CONNECTION_RESET` intermitente de Open Library: F-B01=#166 (`ready`)
+  y F-B02=#167 (`blocked` por F-B01); filas añadidas bajo la sección books.
+- F-B01 (#166) completada: reintento con backoff (≤2 extra, ~400/800 ms) solo
+  para `NETWORK` por reset (código `ECONNRESET`/`ERR_CONNECTION_RESET` o
+  mensaje «connection reset», incluido el reset al leer el body), timeout
+  10 s por intento con `AbortController` fresco; sin reintento en 4xx/
+  `PARSE`/`NO_API_KEY`/`ISBN_NOT_FOUND`/timeout y `retries:0` en el
+  enriquecimiento de Google; códigos/mensajes y caché intactos. 2 rondas de
+  fixes (3 MEDIUM + 4 LOW de code-reviewer; re-review APPROVED). Suites
+  `tests/books/` 57/57 en verde. Cerrada; liberada #167 (F-B02) con `ready`.
 - T-B02 (#146) completada: verificación de `GOOGLE_BOOKS_API_KEY` en
   `js/config.js` (valor intacto); comentario revisado con origen (Google Cloud
   Console → Credentials), restricción por referrer y degradación con clave
@@ -630,3 +641,15 @@ de directorio).
 | T-B18 | dev-backend | `tests/books/booksRepository.test.mjs`, `tests/books/repository-helpers.mjs` | REQ-B16, NFR-B06, AC-B08..B10, AC-B20, AC-B23, AC-B32, AC-B36, AC-B38, AC-B39 | T-B06 | Doble Firestore en memoria + `mock.module` de `js/firebase.js` y `booksApiClient.js` (patrón `tests/games/`): alta manual sin red (AC-B08), defectos `ol-…`/`gb-…` (AC-B09), dedup por `isbn13`→`openLibraryKey`→`googleBooksId`→título+autor con merge (AC-B10, AC-B38), nota con `createdAt=serverTimestamp()` (AC-B20), estanterías multi-asignación y limpieza en lote (AC-B23), caché `metadataCachedAt` (AC-B32), backfill (AC-B36), notas perezosas (AC-B39), cascada de `notes` en 1 lote (NFR-B06), `SESSION_EXPIRED`; suite en verde | done (40/40 en verde en `tests/books/`; 1 ronda de fixes: cascada de 5 notas en 1 lote, caché caducada + manual 0 llamadas, comentario ALG-B10, helpers usados; hallazgo AC-B39 descartado — el spec exige 0 consultas al renderizar, no caché entre llamadas) |
 | T-B19 | tech-lead | `js/books/booksState.js` (benchmark, sin cambios de API) | NFR-B01, ALG-B01, ALG-B02 | T-B05, T-B09 | Benchmark con 500 documentos sintéticos sobre `computeBooksStats`, `filterBooks` y `sortBooks`: p95 ≤100 ms (`performance.now()`, 20 reps) y render inicial de `#books-section` ≤1 s; valores anotados en el PR; sin regresiones AC-B26, AC-B27, AC-B28 | done (p95 BOOKS_BENCH=1: stats 2,07 ms, filter 7,48 ms, sort 16,59 ms, presupuesto ≤100 ms; API exportada intacta; suites books 40/40) |
 | T-B20 | code-reviewer | (solo lectura) `openspec/changes/books/*.md` + `git diff` | todos los `*-B*` | T-B13, T-B15, T-B16, T-B17, T-B18, T-B19 | Auditoría sin hallazgos abiertos de ambigüedad/testabilidad/cobertura AC (AC-B01..AC-B42 con tarea propietaria); cero inconsistencias de IDs entre specs-delta y tasks; cero tildes rotas o BOM | done (APPROVED tras 1 ronda de fixes: estados obsoletos del delta y AC-B22 mal citada por T-B06, corregidos en root y delta; reglas sin `isValid*` verificadas; 42/42 AC con propietario; BOM/mojibake cero) |
+
+### Seguimiento «books-retry» — petición del usuario
+
+Open Library resetea conexiones de forma intermitente (`ERR_CONNECTION_RESET` /
+`ECONNRESET`); la URL y la codificación de T-B07 son correctas (verificado
+contra `openlibrary.org/search.json`). Seguimiento aprobado por el usuario
+(29/11/2026), fuera del delta aprobado:
+
+| Task | Owner | Files | Spec refs | Depends | Done when (resumen BDD) | Status |
+|---|---|---|---|---|---|---|
+| F-B01 | dev-backend | `js/books/booksApiClient.js` | NFR-B04, ALG-B05 | — | Reintentos automáticos (≤2 extra, backoff ~400/800 ms) en `NETWORK` (reset de conexión) para GETs del catálogo, manteniendo timeout 10 s por intento; sin reintento en HTTP 4xx/`PARSE`/`NO_API_KEY`/`ISBN_NOT_FOUND`; códigos y mensajes intactos; caché intacta; suites en verde + test de reintento y de no-reintento en 404 | done (2 rondas de fixes: MEDIUM reset en lectura de body → NETWORK, aserciones de 1 llamada en fetch-failed/PARSE, backoff ~400/800 ms medido, variantes ECONNRESET/ERR_CONNECTION_RESET por código y mensaje, signal fresco por intento, timeout 1 llamada; LOW `retries:0` para el enriquecimiento de Google; re-review APPROVED; suite 57/57) |
+| F-B02 | dev-frontend | `js/books/booksView.js` | UI-B03, ALG-B05 | F-B01 | `books-catalog-error` conserva el mensaje es y añade botón «Reintentar» que repite la última acción del catálogo (búsqueda o chip); estado busy; estados previos intactos | todo |

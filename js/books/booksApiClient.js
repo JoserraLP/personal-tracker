@@ -38,6 +38,12 @@ const OPEN_LIBRARY_SEARCH_FIELDS = [
 ].join(",");
 
 const REQUEST_TIMEOUT_MS = 10000;
+// NFR-B04: a connection reset gets up to two extra attempts with a small
+// backoff. Only connection resets are retried: HTTP 4xx responses, PARSE,
+// NO_API_KEY, ISBN_NOT_FOUND and per-attempt timeouts keep one attempt.
+const RETRY_DELAYS_MS = [400, 800];
+const CONNECTION_RESET_PATTERN =
+  /ECONNRESET|ERR_CONNECTION_RESET|connection reset/iu;
 const LIST_LIMIT = 20;
 const MIN_QUERY_LENGTH = 2;
 const MAX_CACHE_ENTRIES = 50;
@@ -393,15 +399,43 @@ function httpErrorMessage(code) {
   }
 }
 
+/** `true` for ECONNRESET / ERR_CONNECTION_RESET style transport failures. */
+function isConnectionResetError(error) {
+  if (error === null || typeof error !== "object") return false;
+
+  for (const candidate of [error, error.cause]) {
+    if (candidate === null || typeof candidate !== "object") continue;
+    if (
+      candidate.code === "ECONNRESET" ||
+      candidate.code === "ERR_CONNECTION_RESET"
+    ) {
+      return true;
+    }
+    if (
+      typeof candidate.message === "string" &&
+      CONNECTION_RESET_PATTERN.test(candidate.message)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function delayMs(ms) {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
 /**
- * Single network access point.
+ * Single network access point (one attempt).
  *
  * - 10 s timeout with AbortController (covers body reading too).
  * - Transport/timeout failures become NETWORK.
  * - 429 maps to HTTP_429; 404 maps to HTTP_404 only when `notFound`.
  * - A non-JSON or unreadable body becomes PARSE.
  */
-async function requestJson(url, { notFound = false } = {}) {
+async function requestJsonOnce(url, { notFound = false } = {}) {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 
@@ -426,6 +460,13 @@ async function requestJson(url, { notFound = false } = {}) {
           cause: error,
         });
       }
+      // NFR-B04: a reset mid-body is a transport failure, not bad JSON, so
+      // it stays NETWORK and the retry wrapper can retry it.
+      if (isConnectionResetError(error)) {
+        throw new BooksApiError("NETWORK", httpErrorMessage("NETWORK"), {
+          cause: error,
+        });
+      }
       throw new BooksApiError(
         "PARSE",
         "Respuesta no válida del servicio.",
@@ -439,6 +480,36 @@ async function requestJson(url, { notFound = false } = {}) {
     });
   } finally {
     clearTimeout(timeoutId);
+  }
+}
+
+/**
+ * Catalog GET with retries (NFR-B04).
+ *
+ * Only NETWORK failures caused by a connection reset are retried, up to
+ * two extra attempts (400 ms, then 800 ms) unless `retries` lowers that
+ * budget (best-effort Google enrichment passes 0 so a broken Google
+ * response never delays Open Library results). Each attempt keeps its own
+ * 10 s AbortController timeout. HTTP 4xx, PARSE, NO_API_KEY and
+ * ISBN_NOT_FOUND are never retried, and error codes/messages stay
+ * identical because the last BooksApiError is rethrown untouched.
+ */
+async function requestJson(
+  url,
+  { notFound = false, retries = RETRY_DELAYS_MS.length } = {}
+) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await requestJsonOnce(url, { notFound });
+    } catch (error) {
+      const canRetry =
+        error instanceof BooksApiError &&
+        error.code === "NETWORK" &&
+        isConnectionResetError(error.cause) &&
+        attempt < retries;
+      if (!canRetry) throw error;
+      await delayMs(RETRY_DELAYS_MS[attempt]);
+    }
   }
 }
 
@@ -760,7 +831,8 @@ async function fetchGoogleVolumes(query, apiKey) {
   const cached = readCache(url);
   if (cached !== undefined) return cached;
 
-  const payload = await requestJson(url);
+  // Best-effort enrichment: a reset here must not add backoff delay.
+  const payload = await requestJson(url, { retries: 0 });
   const volumes = normalizeGoogleListPayload(payload);
   writeCache(url, volumes);
   return volumes;
