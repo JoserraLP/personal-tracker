@@ -14,6 +14,8 @@
   <link rel="stylesheet" href="./css/series.css">
   <link rel="stylesheet" href="./css/games.css">
   <link rel="stylesheet" href="./css/books.css">
+  <!-- Estilos de la sección de vinilos (T-V04 los define en `css/vinyls.css`). -->
+  <link rel="stylesheet" href="./css/vinyls.css">
 </head>
 <body>
   <main class="shell">
@@ -66,6 +68,11 @@
              `#series-section` y `#games-section` y mantiene `aria-expanded`
              al día (T-B13). -->
         <button id="nav-books" class="app-nav__item" type="button" aria-expanded="false" aria-controls="books-section">Libros</button>
+        <!-- Quinta categoría (REQ-D2 MOD, UI-V01). El botón alterna
+             `#vinyls-section` de forma excluyente con `#movies-section`,
+             `#series-section`, `#games-section` y `#books-section`, y
+             mantiene `aria-expanded` al día (T-V13). -->
+        <button id="nav-vinyls" class="app-nav__item" type="button" aria-expanded="false" aria-controls="vinyls-section">Vinilos</button>
       </nav>
 
       <div id="app-main" class="app-main">
@@ -2122,6 +2129,628 @@
                 <!-- Renombrar también permite editar la descripción (UI-B09). -->
                 <button id="books-collection-rename" class="btn btn--secondary" type="button" data-book-role="collection-rename">Renombrar</button>
                 <button id="books-collection-delete" class="btn btn--danger" type="button" data-book-role="collection-delete">Eliminar</button>
+              </div>
+            </li>
+          </template>
+        </section>
+
+        <!-- =============================================================
+             Sección de vinilos (UI-V01..UI-V11).
+             Esqueleto en HTML: los datos los inyecta
+             `js/vinyls/vinylsView.js`. Todos los ids de la tabla de
+             UI-V01..UI-V11 son estables (REQ-C2) y no deben renombrarse.
+             ============================================================= -->
+        <section id="vinyls-section" class="vinyls-section" hidden aria-labelledby="vinyls-heading">
+          <header class="vinyls-section__header">
+            <h2 id="vinyls-heading" class="vinyls-section__title">Vinilos</h2>
+          </header>
+
+          <!-- UI-V02: barra de estadísticas, siempre visible sobre las pestañas. -->
+          <section id="vinyls-stats" class="vinyls-stats" aria-labelledby="vinyls-stats-heading">
+            <h3 id="vinyls-stats-heading" class="sr-only">Estadísticas de vinilos</h3>
+            <dl class="vinyls-stats__list">
+              <div class="vinyls-stats__item">
+                <dt class="vinyls-stats__label">En colección</dt>
+                <dd id="vinyls-stats-owned" class="vinyls-stats__value">—</dd>
+              </div>
+              <div class="vinyls-stats__item">
+                <dt class="vinyls-stats__label">Lista de deseos</dt>
+                <dd id="vinyls-stats-wishlist" class="vinyls-stats__value">—</dd>
+              </div>
+              <div class="vinyls-stats__item">
+                <dt class="vinyls-stats__label">Inversión total</dt>
+                <dd id="vinyls-stats-invested" class="vinyls-stats__value">—</dd>
+              </div>
+              <div class="vinyls-stats__item">
+                <dt class="vinyls-stats__label">Precio medio</dt>
+                <dd id="vinyls-stats-avg-price" class="vinyls-stats__value">—</dd>
+              </div>
+              <div class="vinyls-stats__item">
+                <dt class="vinyls-stats__label">Disco más caro</dt>
+                <dd id="vinyls-stats-max" class="vinyls-stats__value">—</dd>
+              </div>
+              <div class="vinyls-stats__item">
+                <dt class="vinyls-stats__label">Canciones</dt>
+                <dd id="vinyls-stats-tracks" class="vinyls-stats__value">—</dd>
+              </div>
+              <div class="vinyls-stats__item">
+                <dt class="vinyls-stats__label">Mi nota media</dt>
+                <dd id="vinyls-stats-avg-rating" class="vinyls-stats__value">—</dd>
+              </div>
+            </dl>
+          </section>
+
+          <!-- UI-V01: pestañas de la sección (excluyentes entre sí). -->
+          <div class="vinyls-tabs" role="tablist" aria-label="Secciones de vinilos">
+            <button id="vinyls-tab-catalog" class="vinyls-tab" type="button" role="tab" aria-selected="true" aria-controls="vinyls-panel-catalog">Explorar catálogo</button>
+            <button id="vinyls-tab-collection" class="vinyls-tab" type="button" role="tab" aria-selected="false" aria-controls="vinyls-panel-collection" tabindex="-1">Mi Colección</button>
+            <button id="vinyls-tab-collections" class="vinyls-tab" type="button" role="tab" aria-selected="false" aria-controls="vinyls-panel-collections" tabindex="-1">Mis Estanterías</button>
+          </div>
+
+          <!-- UI-V03: explorar catálogo (búsqueda instantánea + alta manual). -->
+          <section id="vinyls-panel-catalog" class="vinyls-panel" role="tabpanel" aria-labelledby="vinyls-tab-catalog" tabindex="0">
+            <div class="vinyls-search">
+              <label class="vinyls-label" for="vinyls-catalog-search">Buscar en el catálogo</label>
+              <!-- Buscador instantáneo: debounce 300 ms y mínimo 2 caracteres
+                   (un código de barras de 8–14 dígitos busca al llegar a su
+                   longitud). -->
+              <input id="vinyls-catalog-search" class="vinyls-input" type="search" name="catalogQuery" placeholder="Busca por artista, título, nº de catálogo o código de barras (mínimo 2 caracteres)" autocomplete="off" minlength="2">
+            </div>
+
+            <!-- Aviso informativo: Discogs es un enriquecimiento opcional. -->
+            <p id="vinyls-mb-warning" class="vinyls-message vinyls-message--warning" role="status" hidden>Discogs no está configurado: se usa MusicBrainz.</p>
+
+            <p id="vinyls-catalog-error" class="vinyls-message vinyls-message--error" role="alert" hidden></p>
+
+            <!-- Con búsqueda activa se muestran los resultados. -->
+            <div id="vinyls-catalog-results" class="vinyls-panel__results" hidden>
+              <h3 class="vinyls-panel__subtitle">Resultados de la búsqueda</h3>
+              <div id="vinyls-catalog-grid" class="vinyls-grid"></div>
+              <p id="vinyls-catalog-empty" class="vinyls-empty" hidden>Sin resultados para «X».</p>
+            </div>
+
+            <!-- Alta manual: operativa aunque el catálogo no responda. -->
+            <div class="vinyls-field vinyls-field--actions">
+              <button id="vinyls-manual-open" class="btn btn--secondary" type="button">Añadir manualmente</button>
+            </div>
+          </section>
+
+          <!-- UI-V05: mi colección (buscador, filtros combinables y orden). -->
+          <section id="vinyls-panel-collection" class="vinyls-panel" role="tabpanel" aria-labelledby="vinyls-tab-collection" tabindex="0" hidden>
+            <div class="vinyls-filters" role="group" aria-label="Filtros de la colección">
+              <div class="vinyls-field">
+                <label class="vinyls-label" for="vinyls-collection-search">Buscar en mi colección</label>
+                <input id="vinyls-collection-search" class="vinyls-input" type="search" name="collectionQuery" placeholder="Busca por artista, título, sello, nº de catálogo, código de barras o canción" autocomplete="off">
+              </div>
+              <div class="vinyls-field">
+                <label class="vinyls-label" for="vinyls-collection-status">Estado</label>
+                <!-- «all» = sin filtro de estado (ALG-V02); «favorites» = el
+                     pseudofiltro `isFavorite == true`. -->
+                <select id="vinyls-collection-status" class="vinyls-input" name="status">
+                  <option value="all" selected>Todos</option>
+                  <option value="owned">En colección</option>
+                  <option value="wishlist">Lista de deseos</option>
+                  <option value="ordered">Pedido / En camino</option>
+                  <option value="sold">Vendido</option>
+                  <option value="favorites">Favoritos</option>
+                </select>
+              </div>
+              <div class="vinyls-field">
+                <label class="vinyls-label" for="vinyls-collection-format">Formato</label>
+                <!-- «Todos» + `VINYL_FORMAT_LABELS` (UI-V12); «none» = disco
+                     sin formato especificado. -->
+                <select id="vinyls-collection-format" class="vinyls-input" name="format">
+                  <option value="all" selected>Todos</option>
+                  <option value="LP">LP</option>
+                  <option value="2xLP">2×LP</option>
+                  <option value="12&quot;">12" (maxi)</option>
+                  <option value="7&quot;">7" (single)</option>
+                  <option value="EP">EP</option>
+                  <option value="none">Sin especificar</option>
+                </select>
+              </div>
+              <div class="vinyls-field">
+                <label class="vinyls-label" for="vinyls-collection-decade">Década</label>
+                <!-- «Todas» + `DECADE_OPTIONS` (1960s–2020s). -->
+                <select id="vinyls-collection-decade" class="vinyls-input" name="decade">
+                  <option value="all" selected>Todas</option>
+                  <option value="1960s">1960s</option>
+                  <option value="1970s">1970s</option>
+                  <option value="1980s">1980s</option>
+                  <option value="1990s">1990s</option>
+                  <option value="2000s">2000s</option>
+                  <option value="2010s">2010s</option>
+                  <option value="2020s">2020s</option>
+                </select>
+              </div>
+              <div class="vinyls-field">
+                <label class="vinyls-label" for="vinyls-collection-collection">Estantería</label>
+                <!-- «Todas» + los nombres de las estanterías del usuario (DB-V03). -->
+                <select id="vinyls-collection-collection" class="vinyls-input" name="collection">
+                  <option value="all" selected>Todas</option>
+                </select>
+              </div>
+              <div class="vinyls-field">
+                <label class="vinyls-label" for="vinyls-collection-sort">Ordenar por</label>
+                <!-- Las 7 claves de ALG-V02, con «Fecha de añadido» por defecto. -->
+                <select id="vinyls-collection-sort" class="vinyls-input" name="sort">
+                  <option value="addedAt" selected>Fecha de añadido</option>
+                  <option value="releaseYear">Año de lanzamiento</option>
+                  <option value="purchasePrice">Precio pagado</option>
+                  <option value="estimatedValue">Valor estimado</option>
+                  <option value="userRating">Mi puntuación</option>
+                  <option value="artist">Artista (A-Z)</option>
+                  <option value="title">Título (A-Z)</option>
+                </select>
+              </div>
+              <div class="vinyls-field vinyls-field--actions">
+                <button id="vinyls-collection-clear" class="btn btn--secondary" type="button">Limpiar filtros</button>
+              </div>
+            </div>
+
+            <p id="vinyls-collection-count" class="vinyls-count">0 vinilos</p>
+            <p id="vinyls-collection-error" class="vinyls-message vinyls-message--error" role="alert" hidden></p>
+            <div id="vinyls-collection-grid" class="vinyls-grid"></div>
+            <p id="vinyls-collection-empty" class="vinyls-empty" hidden>Tu colección está vacía. Explora el catálogo o añade un disco manualmente.</p>
+          </section>
+
+          <!-- UI-V10: mis estanterías. -->
+          <section id="vinyls-panel-collections" class="vinyls-panel" role="tabpanel" aria-labelledby="vinyls-tab-collections" tabindex="0" hidden>
+            <form id="vinyls-collections-form" class="vinyls-form">
+              <h3 class="vinyls-panel__subtitle">Nueva estantería</h3>
+              <div class="vinyls-field">
+                <label class="vinyls-label" for="vinyls-collection-name">Nombre</label>
+                <input id="vinyls-collection-name" class="vinyls-input" type="text" name="name" maxlength="60" required>
+              </div>
+              <div class="vinyls-field">
+                <label class="vinyls-label" for="vinyls-collection-description">Descripción</label>
+                <textarea id="vinyls-collection-description" class="vinyls-input" name="description" rows="2" maxlength="300"></textarea>
+              </div>
+              <div class="vinyls-field vinyls-field--actions">
+                <button id="vinyls-collection-submit" class="btn" type="submit">Crear estantería</button>
+              </div>
+            </form>
+
+            <p id="vinyls-collections-empty" class="vinyls-empty">Aún no tienes estanterías.</p>
+            <ul id="vinyls-collections-list" class="vinyls-collections"></ul>
+          </section>
+
+          <!-- =============================================================
+               UI-V06: ficha de vinilo en un `<dialog>` nativo. El diálogo
+               gestiona ESC y la capa modal; el foco inicial va al título
+               (`#vinyl-detail-title`, `tabindex="-1"`). Los bloques
+               «Notas del Vinilo» (UI-V07) y «Tracklist» (UI-V09) viven
+               dentro de la ficha.
+               ============================================================= -->
+          <dialog id="vinyl-detail" class="vinyl-detail" aria-labelledby="vinyl-detail-title">
+            <div class="vinyl-detail__header">
+              <div class="vinyl-detail__headline">
+                <img id="vinyl-detail-cover" class="vinyl-detail__cover" alt="" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" hidden>
+                <div class="vinyl-detail__headline-text">
+                  <h2 id="vinyl-detail-title" class="vinyl-detail__title" tabindex="-1">Cargando…</h2>
+                  <p id="vinyl-detail-artist" class="vinyl-detail__artist"></p>
+                  <p class="vinyl-detail__facts">
+                    <span id="vinyl-detail-year" class="vinyl-detail__year"></span>
+                    <!-- «LP · 33⅓ rpm»: se oculta si no hay formato. -->
+                    <span id="vinyl-detail-format" class="vinyl-detail__format" hidden></span>
+                    <span id="vinyl-detail-country" class="vinyl-detail__country" hidden></span>
+                  </p>
+                  <!-- «Sello: … · Cat. nº: …»: se oculta si ambos son `null`. -->
+                  <p id="vinyl-detail-label" class="vinyl-detail__label" hidden></p>
+                  <!-- «Código de barras: …»: se oculta si es `null`. -->
+                  <p id="vinyl-detail-barcode" class="vinyl-detail__barcode" hidden></p>
+                  <!-- Géneros: se oculta si la lista está vacía. -->
+                  <p id="vinyl-detail-genres" class="vinyl-detail__genres" hidden></p>
+                  <p class="vinyl-detail__links">
+                    <!-- El enlace se oculta si no hay `catalogUrl` (AC-V04). -->
+                    <a id="vinyl-detail-catalog-link" class="btn btn--secondary" href="#" target="_blank" rel="noopener noreferrer" hidden>Ver en Discogs</a>
+                  </p>
+                </div>
+              </div>
+              <button id="vinyl-detail-close" class="btn btn--secondary" type="button">Cerrar</button>
+            </div>
+
+            <div class="vinyl-detail__body">
+              <!-- Bloque «catálogo»: metadatos de Discogs / MusicBrainz. -->
+              <section class="vinyl-detail__block" aria-labelledby="vinyl-detail-info-heading">
+                <h3 id="vinyl-detail-info-heading" class="sr-only">Datos del vinilo</h3>
+              </section>
+
+              <!-- Bloque «seguimiento e inventario»: estado, favorito,Goldmine,
+                   estanterías, precio, nota y reseña. -->
+              <section class="vinyl-detail__block" aria-labelledby="vinyl-detail-tracking-heading">
+                <h3 id="vinyl-detail-tracking-heading" class="vinyl-detail__subtitle">Seguimiento e inventario</h3>
+
+                <div class="vinyl-detail__row">
+                  <div class="vinyls-field">
+                    <label class="vinyls-label" for="vinyl-detail-status">Estado</label>
+                    <!-- Los 4 estados internos con su etiqueta en español (UI-V12). -->
+                    <select id="vinyl-detail-status" class="vinyls-input" name="ownershipStatus">
+                      <option value="owned" selected>En colección</option>
+                      <option value="wishlist">Lista de deseos</option>
+                      <option value="ordered">Pedido / En camino</option>
+                      <option value="sold">Vendido</option>
+                    </select>
+                  </div>
+                  <div class="vinyls-field">
+                    <span class="vinyls-label" id="vinyl-detail-favorite-label">Favorito</span>
+                    <button id="vinyl-detail-favorite" class="btn btn--secondary" type="button" aria-pressed="false" aria-labelledby="vinyl-detail-favorite-label">
+                      <span aria-hidden="true">★</span>
+                      <span data-vinyl-role="favorite-label">Marcar como favorito</span>
+                    </button>
+                  </div>
+                  <div class="vinyls-field">
+                    <label class="vinyls-label" for="vinyl-detail-condition-media">Estado del vinilo</label>
+                    <!-- Escala Goldmine M..P (UI-V12). -->
+                    <select id="vinyl-detail-condition-media" class="vinyls-input" name="conditionMedia">
+                      <option value="" selected>Sin especificar</option>
+                      <option value="M">Mint (M)</option>
+                      <option value="NM">Near Mint (NM)</option>
+                      <option value="VG+">Very Good Plus (VG+)</option>
+                      <option value="VG">Very Good (VG)</option>
+                      <option value="G+">Good Plus (G+)</option>
+                      <option value="G">Good (G)</option>
+                      <option value="F">Fair (F)</option>
+                      <option value="P">Poor (P)</option>
+                    </select>
+                  </div>
+                  <div class="vinyls-field">
+                    <label class="vinyls-label" for="vinyl-detail-condition-sleeve">Estado de la funda</label>
+                    <select id="vinyl-detail-condition-sleeve" class="vinyls-input" name="conditionSleeve">
+                      <option value="" selected>Sin especificar</option>
+                      <option value="M">Mint (M)</option>
+                      <option value="NM">Near Mint (NM)</option>
+                      <option value="VG+">Very Good Plus (VG+)</option>
+                      <option value="VG">Very Good (VG)</option>
+                      <option value="G+">Good Plus (G+)</option>
+                      <option value="G">Good (G)</option>
+                      <option value="F">Fair (F)</option>
+                      <option value="P">Poor (P)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="vinyl-detail__row">
+                  <div class="vinyls-field">
+                    <label class="vinyls-label" for="vinyl-detail-acquired">Fecha de adquisición</label>
+                    <input id="vinyl-detail-acquired" class="vinyls-input" type="date" name="acquiredAt">
+                  </div>
+                  <div class="vinyls-field">
+                    <label class="vinyls-label" for="vinyl-detail-price">Precio pagado</label>
+                    <!-- Número con coma decimal (ALG-V04). -->
+                    <input id="vinyl-detail-price" class="vinyls-input" type="number" name="purchasePrice" min="0" step="0.01" inputmode="decimal" placeholder="0,00">
+                  </div>
+                  <div class="vinyls-field">
+                    <label class="vinyls-label" for="vinyl-detail-currency">Moneda</label>
+                    <select id="vinyl-detail-currency" class="vinyls-input" name="currency">
+                      <option value="EUR" selected>EUR</option>
+                      <option value="USD">USD</option>
+                      <option value="GBP">GBP</option>
+                    </select>
+                  </div>
+                  <div class="vinyls-field">
+                    <label class="vinyls-label" for="vinyl-detail-estimated">Valor estimado</label>
+                    <input id="vinyl-detail-estimated" class="vinyls-input" type="number" name="estimatedValue" min="0" step="0.01" inputmode="decimal" placeholder="0,00">
+                  </div>
+                </div>
+
+                <div class="vinyls-field">
+                  <label class="vinyls-label" for="vinyl-detail-user-rating">Mi nota (0-10, medios puntos)</label>
+                  <input id="vinyl-detail-user-rating" class="vinyls-input" type="number" name="userRating" min="0" max="10" step="0.5" inputmode="decimal" placeholder="Sin nota">
+                </div>
+
+                <div class="vinyls-field">
+                  <label class="vinyls-label" for="vinyl-detail-review">Mi reseña</label>
+                  <textarea id="vinyl-detail-review" class="vinyls-input" name="userReview" rows="4" maxlength="2000"></textarea>
+                </div>
+
+                <div class="vinyls-field">
+                  <label class="vinyls-label" for="vinyl-detail-tags">Etiquetas (separadas por comas)</label>
+                  <input id="vinyl-detail-tags" class="vinyls-input" type="text" name="tags" maxlength="600">
+                </div>
+
+                <fieldset class="vinyl-detail__collections">
+                  <legend class="vinyls-label">Estanterías</legend>
+                  <!-- Un checkbox por estantería del usuario (DB-V03). -->
+                  <div id="vinyl-detail-collections" class="vinyl-detail__collections-list"></div>
+                </fieldset>
+
+                <!-- Aviso de cambios pendientes: visible solo con cambios sin guardar (AC-V35). -->
+                <p id="vinyl-detail-dirty-warning" class="vinyl-detail__warning" hidden>Cambios sin guardar</p>
+
+                <div class="vinyl-detail__actions">
+                  <button id="vinyl-detail-save" class="btn" type="button">Guardar</button>
+                  <button id="vinyl-detail-refresh" class="btn btn--secondary" type="button">Actualizar datos</button>
+                  <button id="vinyl-detail-edit" class="btn btn--secondary" type="button">Editar</button>
+                  <!-- El borrado pide confirmación con «¿Eliminar este vinilo de tu colección?» (AC-V34). -->
+                  <button id="vinyl-detail-delete" class="btn btn--danger" type="button">Eliminar</button>
+                </div>
+              </section>
+
+              <!-- =========================================================
+                   UI-V07: bloque «Notas del Vinilo» dentro de la ficha.
+                   Las notas se cargan de forma perezosa al abrir la ficha
+                   (ALG-V08, AC-V39).
+                   ========================================================= -->
+              <section id="vinyl-detail-notes" class="vinyl-detail__block vinyl-detail__block--notes" aria-labelledby="vinyl-detail-notes-heading">
+                <div class="vinyl-detail__row vinyl-detail__row--actions">
+                  <h3 id="vinyl-detail-notes-heading" class="vinyl-detail__subtitle">Notas del Vinilo</h3>
+                  <p id="vinyl-detail-notes-count" class="vinyl-detail__notes-count">0 notas</p>
+                </div>
+
+                <div class="vinyls-field">
+                  <label class="vinyls-label" for="vinyl-detail-notes-category-filter">Filtrar notas</label>
+                  <!-- «Todas» muestra todas; «Fijadas» solo las fijadas (ALG-V08). -->
+                  <select id="vinyl-detail-notes-category-filter" class="vinyls-input" name="notesFilter">
+                    <option value="all" selected>Todas</option>
+                    <option value="pressing">Sonido / Prensaje</option>
+                    <option value="purchase">Compra / Origen</option>
+                    <option value="listening">Escucha / General</option>
+                    <option value="pinned">Fijadas</option>
+                  </select>
+                </div>
+
+                <p id="vinyl-detail-notes-error" class="vinyls-message vinyls-message--error" role="alert" hidden>No se pudieron cargar las notas. Inténtalo de nuevo.</p>
+                <p id="vinyl-detail-notes-empty" class="vinyls-empty" hidden>Todavía no hay notas en este vinilo.</p>
+                <p id="vinyl-detail-notes-filter-empty" class="vinyls-empty" hidden>No hay notas fijadas todavía.</p>
+
+                <!-- Filas `<article class="note-row">` (UI-V08). -->
+                <div id="vinyl-detail-notes-list" class="vinyls-notes"></div>
+
+                <form id="vinyls-note-form" class="vinyls-form vinyls-form--note">
+                  <h4 class="vinyl-detail__subtitle">Añadir nota</h4>
+                  <div class="vinyls-field">
+                    <label class="vinyls-label" for="vinyls-note-category">Categoría</label>
+                    <!-- «Escucha / General» es la categoría por defecto (ALG-V08). -->
+                    <select id="vinyls-note-category" class="vinyls-input" name="category">
+                      <option value="listening" selected>Escucha / General</option>
+                      <option value="pressing">Sonido / Prensaje</option>
+                      <option value="purchase">Compra / Origen</option>
+                    </select>
+                  </div>
+                  <div class="vinyls-field">
+                    <label class="vinyls-label" for="vinyls-note-trackref">Pista (opcional)</label>
+                    <input id="vinyls-note-trackref" class="vinyls-input" type="text" name="trackRef" maxlength="12" placeholder="Pista (p. ej. A2)">
+                  </div>
+                  <div class="vinyls-field">
+                    <label class="vinyls-label" for="vinyls-note-content">Nota</label>
+                    <textarea id="vinyls-note-content" class="vinyls-input" name="content" rows="3" maxlength="2000" placeholder="Sonido distorsionado en el B2…"></textarea>
+                  </div>
+                  <p id="vinyls-note-error" class="vinyls-message vinyls-message--error" role="alert" hidden>Escribe la nota.</p>
+                  <div class="vinyls-field vinyls-field--actions">
+                    <button id="vinyls-note-submit" class="btn" type="submit">Guardar nota</button>
+                  </div>
+                </form>
+              </section>
+
+              <!-- =========================================================
+                   UI-V09: bloque «Tracklist» dentro de la ficha. El
+                   tracklist vive embebido en el documento (D-V05).
+                   ========================================================= -->
+              <section id="vinyl-detail-tracklist" class="vinyl-detail__block vinyl-detail__block--tracklist" aria-labelledby="vinyl-detail-tracklist-heading">
+                <div class="vinyl-detail__row vinyl-detail__row--actions">
+                  <h3 id="vinyl-detail-tracklist-heading" class="vinyl-detail__subtitle">Tracklist</h3>
+                  <p id="vinyl-detail-tracklist-count" class="vinyl-detail__tracklist-count">0 pistas</p>
+                  <button id="vinyl-detail-tracklist-edit" class="btn btn--secondary" type="button">Editar canciones</button>
+                </div>
+
+                <!-- Filas `<li id="vinyl-track-row">` (UI-V09). -->
+                <ul id="vinyl-detail-tracklist-list" class="vinyl-tracklist"></ul>
+                <p id="vinyl-detail-tracklist-empty" class="vinyls-empty" hidden>Sin tracklist importado. Edítalo desde el editor.</p>
+              </section>
+            </div>
+          </dialog>
+
+          <!-- =============================================================
+               UI-V11: editor de vinilo en un `<dialog>` nativo, usado
+               tanto para el alta manual como para la edición completa.
+               ============================================================= -->
+          <dialog id="vinyl-edit" class="vinyl-edit" aria-labelledby="vinyl-edit-heading">
+            <form id="vinyl-edit-form" class="vinyls-form vinyls-form--edit">
+              <h2 id="vinyl-edit-heading" class="vinyl-edit__title" tabindex="-1">Añadir o editar vinilo</h2>
+
+              <div class="vinyls-field">
+                <label class="vinyls-label" for="vinyl-edit-artist">Artista (obligatorio)</label>
+                <input id="vinyl-edit-artist" class="vinyls-input" type="text" name="artist" maxlength="300" required>
+              </div>
+              <div class="vinyls-field">
+                <label class="vinyls-label" for="vinyl-edit-title">Título (obligatorio)</label>
+                <input id="vinyl-edit-title" class="vinyls-input" type="text" name="title" maxlength="300" required>
+              </div>
+              <div class="vinyls-field">
+                <label class="vinyls-label" for="vinyl-edit-year">Año (opcional)</label>
+                <input id="vinyl-edit-year" class="vinyls-input" type="number" name="releaseYear" min="1900" max="2100" step="1" inputmode="numeric" placeholder="1973">
+              </div>
+              <div class="vinyls-field">
+                <label class="vinyls-label" for="vinyl-edit-label">Sello (opcional)</label>
+                <input id="vinyl-edit-label" class="vinyls-input" type="text" name="label" maxlength="120">
+              </div>
+              <div class="vinyls-field">
+                <label class="vinyls-label" for="vinyl-edit-catno">Nº de catálogo (opcional)</label>
+                <input id="vinyl-edit-catno" class="vinyls-input" type="text" name="catalogNumber" maxlength="60" placeholder="PCS 7018">
+              </div>
+              <div class="vinyls-field">
+                <label class="vinyls-label" for="vinyl-edit-barcode">Código de barras (opcional)</label>
+                <input id="vinyl-edit-barcode" class="vinyls-input" type="text" name="barcode" maxlength="20" placeholder="8 0076…" inputmode="numeric" autocomplete="off">
+              </div>
+              <div class="vinyls-field">
+                <label class="vinyls-label" for="vinyl-edit-format">Formato</label>
+                <!-- «Sin especificar» = `vinylFormat: null` (UI-V12, D-V01). -->
+                <select id="vinyl-edit-format" class="vinyls-input" name="vinylFormat">
+                  <option value="" selected>Sin especificar</option>
+                  <option value="LP">LP</option>
+                  <option value="2xLP">2×LP</option>
+                  <option value="12&quot;">12" (maxi)</option>
+                  <option value="7&quot;">7" (single)</option>
+                  <option value="EP">EP</option>
+                </select>
+              </div>
+              <div class="vinyls-field">
+                <label class="vinyls-label" for="vinyl-edit-rpm">Revoluciones</label>
+                <select id="vinyl-edit-rpm" class="vinyls-input" name="rpm">
+                  <option value="" selected>Sin especificar</option>
+                  <option value="33">33</option>
+                  <option value="45">45</option>
+                  <option value="78">78</option>
+                </select>
+              </div>
+              <div class="vinyls-field">
+                <label class="vinyls-label" for="vinyl-edit-country">País (opcional)</label>
+                <input id="vinyl-edit-country" class="vinyls-input" type="text" name="country" maxlength="60">
+              </div>
+              <div class="vinyls-field">
+                <label class="vinyls-label" for="vinyl-edit-genres">Géneros (separados por comas)</label>
+                <input id="vinyl-edit-genres" class="vinyls-input" type="text" name="genres" maxlength="300">
+              </div>
+              <div class="vinyls-field">
+                <label class="vinyls-label" for="vinyl-edit-cover-url">Portada (URL, opcional)</label>
+                <input id="vinyl-edit-cover-url" class="vinyls-input" type="url" name="coverUrl" maxlength="1000" autocomplete="off" placeholder="https://…">
+              </div>
+              <div class="vinyls-field">
+                <label class="vinyls-label" for="vinyl-edit-cover-file">Portada (archivo, opcional)</label>
+                <input id="vinyl-edit-cover-file" class="vinyls-input" type="file" name="coverFile" accept="image/*">
+              </div>
+
+              <!-- Previsualización en vivo de la portada (AC-V40, AC-V42). -->
+              <div class="vinyls-field">
+                <span class="vinyls-label" id="vinyl-edit-cover-preview-label">Previsualización de la portada</span>
+                <img id="vinyl-edit-cover-preview" class="vinyl-edit__cover-preview" alt="" aria-labelledby="vinyl-edit-cover-preview-label" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" hidden>
+              </div>
+              <!-- Aviso Data URL: la imagen supera el límite de 900 KB (D-V15). -->
+              <p id="vinyls-cover-error" class="vinyls-message vinyls-message--error" role="alert" hidden>La imagen es demasiado grande. Usa una de menos de 900 KB.</p>
+
+              <div class="vinyls-field">
+                <label class="vinyls-label" for="vinyl-edit-tracks-text">Canciones</label>
+                <textarea id="vinyl-edit-tracks-text" class="vinyls-input" name="tracksText" rows="6" placeholder="Pega un listado, una canción por línea"></textarea>
+              </div>
+              <div class="vinyls-field vinyls-field--actions">
+                <button id="vinyl-edit-tracks-apply" class="btn btn--secondary" type="button">Añadir canciones</button>
+                <button id="vinyl-edit-tracks-add" class="btn btn--secondary" type="button">Añadir canción</button>
+              </div>
+
+              <!-- Filas editables del tracklist (UI-V11). -->
+              <ul id="vinyl-edit-tracks-list" class="vinyls-track-edit"></ul>
+
+              <p id="vinyl-edit-error" class="vinyls-message vinyls-message--error" role="alert" hidden></p>
+
+              <div class="vinyl-edit__actions">
+                <button id="vinyl-edit-submit" class="btn" type="submit">Guardar vinilo</button>
+                <button id="vinyl-edit-cancel" class="btn btn--secondary" type="button">Cancelar</button>
+              </div>
+            </form>
+          </dialog>
+
+          <!-- =============================================================
+               Plantilla de la tarjeta de vinilo (UI-V04), compartida por
+               catálogo y colección. Al clonarla, la vista da a cada
+               instancia ids únicos (p. ej. `vinyl-card-open-<vinylId>`)
+               para no duplicar ids y localiza los elementos por los
+               atributos `data-vinyl-role`.
+               ============================================================= -->
+          <template id="vinyl-card-template">
+            <article class="vinyl-card" data-vinyl-role="card">
+              <button id="vinyl-card-open" class="vinyl-card__open" type="button" data-vinyl-role="open">
+                <!-- `onerror`: la portada rota se sustituye por el
+                     placeholder de `css/vinyls.css` (D-V06, AC-V05). -->
+                <img class="vinyl-card__cover" data-vinyl-role="cover" alt="" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" loading="lazy" decoding="async" onerror="this.dataset.missing='true'">
+                <span class="vinyl-card__artist" data-vinyl-role="artist"></span>
+                <span class="vinyl-card__title" data-vinyl-role="title"></span>
+                <span class="vinyl-card__year" data-vinyl-role="year"></span>
+              </button>
+              <p class="vinyl-card__meta">
+                <!-- Badge de estado en español (UI-V12). -->
+                <span id="vinyl-card-status" class="vinyl-card__status" data-vinyl-role="status"></span>
+                <!-- Badge de formato (`LP`, `7"`, …). -->
+                <span id="vinyl-card-format" class="vinyl-card__format" data-vinyl-role="format" hidden></span>
+                <!-- «20,00 €»: precio pagado o valor estimado (solo colección). -->
+                <span id="vinyl-card-price" class="vinyl-card__price" data-vinyl-role="price" hidden></span>
+              </p>
+              <div class="vinyl-card__actions">
+                <!-- Solo catálogo: alta inmediata con `ownershipStatus:"owned"`;
+                     si el disco ya está, la vista desactiva el botón y cambia
+                     su etiqueta a «En colección» (AC-V38). -->
+                <button id="vinyl-card-add" class="btn btn--secondary" type="button" data-vinyl-role="add">Añadir</button>
+                <!-- Solo colección: alterna `isFavorite` (AC-V18). -->
+                <button id="vinyl-card-favorite" class="btn btn--secondary" type="button" aria-pressed="false" data-vinyl-role="favorite" hidden>
+                  <span aria-hidden="true">★</span>
+                  <span data-vinyl-role="favorite-label">Favorito</span>
+                </button>
+              </div>
+            </article>
+          </template>
+
+          <!-- =============================================================
+               Plantilla de la fila de nota (UI-V08). Al clonarla, la vista
+               da a cada instancia ids únicos (p. ej.
+               `note-row-pin-<noteId>`) y localiza los elementos por los
+               atributos `data-vinyl-role`.
+               ============================================================= -->
+          <template id="vinyl-note-row-template">
+            <article class="note-row" data-vinyl-role="note">
+              <p class="note-row__head">
+                <!-- Chip de categoría (p. ej. «Sonido / Prensaje»). -->
+                <span id="note-row-category" class="note-row__category" data-vinyl-role="category"></span>
+                <!-- «Pista A2» (o nada si la nota no tiene pista). -->
+                <span id="note-row-trackref" class="note-row__trackref" data-vinyl-role="trackref"></span>
+              </p>
+              <p id="note-row-content" class="note-row__content" data-vinyl-role="content"></p>
+              <div class="note-row__actions">
+                <button id="note-row-pin" class="btn btn--secondary" type="button" aria-pressed="false" aria-label="Fijar la nota" data-vinyl-role="pin">Fijar</button>
+                <button id="note-row-delete" class="btn btn--danger" type="button" data-vinyl-role="delete">Eliminar</button>
+              </div>
+            </article>
+          </template>
+
+          <!-- =============================================================
+               Plantilla de la pista del tracklist (UI-V09). Al clonarla, la
+               vista da a cada instancia ids únicos (p. ej.
+               `track-row-title-<index>`) y localiza los elementos por los
+               atributos `data-vinyl-role`.
+               ============================================================= -->
+          <template id="vinyl-track-row-template">
+            <li id="vinyl-track-row" class="vinyl-track-row" data-vinyl-role="track">
+              <span id="track-row-position" class="vinyl-track-row__position" data-vinyl-role="position"></span>
+              <span id="track-row-title" class="vinyl-track-row__title" data-vinyl-role="title"></span>
+              <span id="track-row-duration" class="vinyl-track-row__duration" data-vinyl-role="duration"></span>
+              <button id="track-row-favorite" class="vinyl-track-row__favorite" type="button" aria-pressed="false" aria-label="Marcar la pista como favorita" data-vinyl-role="favorite">
+                <span aria-hidden="true">★</span>
+              </button>
+            </li>
+          </template>
+
+          <!-- =============================================================
+               Plantilla de la fila editable del tracklist (UI-V11). Al
+               clonarla, la vista da a cada instancia ids únicos y localiza
+               los elementos por los atributos `data-vinyl-role`.
+               ============================================================= -->
+          <template id="vinyl-track-edit-row-template">
+            <li class="vinyls-track-edit__row" data-vinyl-role="track-edit">
+              <input class="vinyls-input vinyls-track-edit__position" type="text" data-vinyl-role="track-position" aria-label="Posición" maxlength="10" placeholder="A1">
+              <input class="vinyls-input vinyls-track-edit__title" type="text" data-vinyl-role="track-title" aria-label="Título" maxlength="300" placeholder="Título">
+              <input class="vinyls-input vinyls-track-edit__duration" type="text" data-vinyl-role="track-duration" aria-label="Duración" maxlength="10" placeholder="3:45">
+              <button id="track-edit-remove" class="btn btn--danger" type="button" data-vinyl-role="track-remove">Eliminar</button>
+            </li>
+          </template>
+
+          <!-- =============================================================
+               Plantilla de una estantería (UI-V10): nombre, recuento y
+               acciones. Al clonarla, la vista da a cada instancia ids
+               únicos (p. ej. `vinyls-collection-open-<collectionId>`) para
+               no duplicar ids y localiza los elementos por los atributos
+               `data-vinyl-role`.
+               ============================================================= -->
+          <template id="vinyl-collection-item-template">
+            <li id="vinyls-collection-item" class="vinyls-collection" data-vinyl-role="collection-item">
+              <div class="vinyls-collection__data">
+                <p class="vinyls-collection__name" data-vinyl-role="collection-name"></p>
+                <p class="vinyls-collection__count" data-vinyl-role="collection-count">0 vinilos</p>
+                <p class="vinyls-collection__description" data-vinyl-role="collection-description"></p>
+              </div>
+              <div class="vinyls-collection__actions">
+                <button id="vinyls-collection-open" class="btn btn--secondary" type="button" data-vinyl-role="collection-open">Ver vinilos</button>
+                <!-- Renombrar también permite editar la descripción (UI-V10). -->
+                <button id="vinyls-collection-rename" class="btn btn--secondary" type="button" data-vinyl-role="collection-rename">Renombrar</button>
+                <button id="vinyls-collection-delete" class="btn btn--danger" type="button" data-vinyl-role="collection-delete">Eliminar</button>
               </div>
             </li>
           </template>

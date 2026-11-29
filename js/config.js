@@ -46,7 +46,14 @@ export const RAWG_API_KEY = "91fe3e3720524e4c873839065722c917";
 // With no value (""), Google Books enrichment is disabled (NO_API_KEY),
 // no request is sent to googleapis.com, an informative warning is shown,
 // and the catalog stays fully functional with Open Library + manual entry.
-export const GOOGLE_BOOKS_API_KEY = "AIzaSyAQ0NCW84ldhfmUboMo3ErylgkqexygYZM";
+export const GOOGLE_BOOKS_API_KEY = "AIzaSyBdJP-4nKDkmJ2EGhngtXgqeaXAAMtZPi0";
+
+// Discogs personal access token (optional). Get it from
+// Discogs → Settings → Developer → Personal access tokens.
+// With no value (""), isDiscogsConfigured() is false, 0 requests are made
+// to api.discogs.com, and the catalog stays fully functional via
+// MusicBrainz (plus manual entry).
+export const DISCOGS_TOKEN = "";
 
 // Public URL of your Cloudflare Worker, IGDB (Twitch) proxy.
 // IGDB has no CORS and its Client Secret cannot be exposed in an SPA:
