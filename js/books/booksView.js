@@ -22,19 +22,21 @@
 //   - T-B11 (UI-B09, DB-B03, ALG-B09, REQ-B02, REQ-B12): «Mis
 //     Estanterías»: create, rename, describe, delete and enter to
 //     filter the library by a shelf.
+//   - T-B12 (UI-B10, ALG-B05, REQ-B01, REQ-B09): «Añadir
+//     manualmente»: required title with the Spanish notices of
+//     `books-manual-error`, optional ISBN lookup against Open
+//     Library (with a clean manual fallback and `books-isbn-error`)
+//     and the default status/format (`to_read`/`null`).
 //
 // Conventions: ESM module, English identifiers and comments, Spanish
 // (es-ES) user-facing strings, UTF-8 without BOM. Every listener
 // registered here is removed again by `unmountBooks`.
-//
-// Blocks owned by later tasks of the chain are marked with
-// `TODO(T-B0x)`:
-//   - T-B12: manual add enhancements (ISBN lookup, extra validation).
 // =============================================================
 
 import {
   browseBooksBySubject,
   isGoogleBooksConfigured,
+  lookupIsbn,
   openLibraryCoverUrl,
   searchBooks,
 } from "./booksApiClient.js";
@@ -369,6 +371,32 @@ const MANUAL_SUCCESS_MESSAGE = "Libro añadido a tu biblioteca.";
 
 /** Error notice after a failed manual add (UI-B10). */
 const MANUAL_ERROR_MESSAGE = "No se pudo añadir el libro a tu biblioteca.";
+
+/**
+ * Notice of `books-isbn-error` when Open Library does not know the
+ * ISBN (UI-B10, ALG-B05).
+ */
+const MANUAL_ISBN_ERROR_MESSAGE =
+  "No encontramos ningún libro con ese ISBN. Puedes añadirlo manualmente.";
+
+/** Default status of a manual add (UI-B10, AC-B08). */
+const DEFAULT_MANUAL_STATUS = "to_read";
+
+/**
+ * Limits of the metadata of the ISBN lookup. They mirror the limits
+ * of the repository: an external value that is too long is ignored,
+ * never a reason to reject the manual add (AC-B08).
+ */
+const MANUAL_METADATA_LIMITS = Object.freeze({
+  subtitle: 300,
+  publisher: 120,
+  seriesName: 120,
+  language: 40,
+  description: 4000,
+});
+
+/** Bounds of the year of publication of the metadata (repository). */
+const MANUAL_PUBLISH_YEAR_LIMITS = Object.freeze({ min: 1000, max: 9999 });
 
 /** Value shown when a datum is unknown (AC-B41). */
 const EMPTY_VALUE = "—";
@@ -4741,7 +4769,7 @@ function setupCollections() {
 }
 
 /* ------------------------------------------------------------------ */
-/* Manual add (UI-B10, T-B12)                                          */
+/* Manual add (UI-B10, ALG-B05, T-B12)                                  */
 /* ------------------------------------------------------------------ */
 
 /**
@@ -4779,7 +4807,201 @@ function splitAuthors(raw) {
 }
 
 /**
- * Adds a book manually, without network (REQ-B01, AC-B08).
+ * Reads a text of the metadata of the ISBN lookup.
+ * @param {Record<string, unknown>} metadata
+ * @param {string} key
+ * @returns {string}
+ */
+function metadataText(metadata, key) {
+  const value = metadata[key];
+  return typeof value === "string" ? value.trim() : "";
+}
+
+/**
+ * Reads a bounded text of the metadata of the ISBN lookup: a value
+ * longer than the limit of the repository is ignored, so the external
+ * metadata never rejects the manual add (AC-B08).
+ * @param {Record<string, unknown>} metadata
+ * @param {string} key
+ * @param {number} maxLength
+ * @returns {string}
+ */
+function boundedMetadataText(metadata, key, maxLength) {
+  const text = metadataText(metadata, key);
+  if (text === "" || text.length > maxLength) return "";
+  return text;
+}
+
+/**
+ * Authors of the metadata of the ISBN lookup (UI-B10).
+ * @param {Record<string, unknown>} metadata
+ * @returns {string[]}
+ */
+function metadataAuthors(metadata) {
+  const list = Array.isArray(metadata.authors) ? metadata.authors : [];
+  const authors = [];
+  for (const entry of list) {
+    const name = typeof entry === "string" ? entry.trim() : "";
+    if (name === "" || authors.includes(name)) continue;
+    authors.push(name);
+  }
+  return authors;
+}
+
+/**
+ * Genres of the metadata of the ISBN lookup (UI-B10).
+ * @param {Record<string, unknown>} metadata
+ * @returns {string[]}
+ */
+function metadataGenres(metadata) {
+  const list = Array.isArray(metadata.genres) ? metadata.genres : [];
+  const genres = [];
+  for (const entry of list) {
+    const name = typeof entry === "string" ? entry.trim() : "";
+    if (name === "" || genres.includes(name)) continue;
+    genres.push(name);
+  }
+  return genres;
+}
+
+/**
+ * Spanish message of a failed ISBN lookup (UI-B10, ALG-B05).
+ * @param {unknown} error
+ * @returns {string}
+ */
+function manualIsbnMessage(error) {
+  const code = errorCode(error);
+  if (code === "ISBN_NOT_FOUND") return MANUAL_ISBN_ERROR_MESSAGE;
+  return messageForApiError(error);
+}
+
+/**
+ * `true` when the normalized ISBN has a length that the repository
+ * accepts (ISBN-10 or ISBN-13). A malformed ISBN is dropped by the
+ * fallback: the manual add stays operative (ALG-B05).
+ * @param {string} isbn
+ * @returns {boolean}
+ */
+function isStorableIsbn(isbn) {
+  const normalized = normalizeIsbnInput(isbn);
+  return normalized.length === 10 || normalized.length === 13;
+}
+
+/**
+ * Looks the typed ISBN up in Open Library (ALG-B05, REQ-B01). The
+ * lookup only runs when an ISBN is typed: a manual add without ISBN
+ * never touches the network (AC-B08). A failed lookup shows the
+ * Spanish notice of `books-isbn-error` and resolves with `null`: the
+ * manual add continues with the typed data (clean fallback).
+ * @param {string} isbn
+ * @returns {Promise<Record<string, unknown>|null>}
+ */
+async function resolveManualIsbn(isbn) {
+  const normalized = normalizeIsbnInput(isbn);
+  if (normalized === "") return null;
+
+  try {
+    const item = await lookupIsbn(normalized);
+    if (isPlainObject(item)) return item;
+    // The lookup answered with an unexpected payload: the notice of
+    // `books-isbn-error` is shown anyway (ALG-B05).
+    setMessage(els.isbnError, MANUAL_ISBN_ERROR_MESSAGE);
+    return null;
+  } catch (error) {
+    setMessage(els.isbnError, manualIsbnMessage(error));
+    return null;
+  }
+}
+
+/**
+ * Builds the payload of the manual add (UI-B10, AC-B08, AC-B37). The
+ * typed values always win: the metadata of the ISBN lookup only fills
+ * the optional fields that the user left empty. The typed ISBN is
+ * stored normalized, without separators (AC-B07).
+ * @param {Record<string, unknown>} typed
+ * @param {Record<string, unknown>} metadata
+ * @returns {Record<string, unknown>}
+ */
+function buildManualPayload(typed, metadata) {
+  /** @type {Record<string, unknown>} */
+  const payload = {
+    title: typed.title,
+    authors:
+      Array.isArray(typed.authors) && typed.authors.length > 0
+        ? typed.authors
+        : metadataAuthors(metadata),
+    isbn: normalizeIsbnInput(typed.isbn),
+    totalPages: typed.totalPages,
+    publishYear: typed.publishYear,
+    status: typed.status,
+    format: typed.format,
+  };
+
+  if (payload.totalPages === null || payload.totalPages === undefined) {
+    const pages = metadata.totalPages;
+    if (typeof pages === "number" && Number.isInteger(pages) && pages > 0) {
+      payload.totalPages = pages;
+    }
+  }
+
+  if (payload.publishYear === null || payload.publishYear === undefined) {
+    const year = metadata.publishYear;
+    if (
+      typeof year === "number" &&
+      Number.isInteger(year) &&
+      year >= MANUAL_PUBLISH_YEAR_LIMITS.min &&
+      year <= MANUAL_PUBLISH_YEAR_LIMITS.max
+    ) {
+      payload.publishYear = year;
+    }
+  }
+
+  const subtitle = boundedMetadataText(
+    metadata,
+    "subtitle",
+    MANUAL_METADATA_LIMITS.subtitle
+  );
+  if (subtitle !== "") payload.subtitle = subtitle;
+
+  const publisher = boundedMetadataText(
+    metadata,
+    "publisher",
+    MANUAL_METADATA_LIMITS.publisher
+  );
+  if (publisher !== "") payload.publisher = publisher;
+
+  const seriesName = boundedMetadataText(
+    metadata,
+    "seriesName",
+    MANUAL_METADATA_LIMITS.seriesName
+  );
+  if (seriesName !== "") payload.seriesName = seriesName;
+
+  const language = boundedMetadataText(
+    metadata,
+    "language",
+    MANUAL_METADATA_LIMITS.language
+  );
+  if (language !== "") payload.language = language;
+
+  const description = boundedMetadataText(
+    metadata,
+    "description",
+    MANUAL_METADATA_LIMITS.description
+  );
+  if (description !== "") payload.description = description;
+
+  const genres = metadataGenres(metadata);
+  if (genres.length > 0) payload.genres = genres;
+
+  return payload;
+}
+
+/**
+ * Adds a book manually (REQ-B01, AC-B08, AC-B37). The title is
+ * required and the ISBN is optional: when it is typed, it is looked up
+ * in Open Library and a failed lookup falls back to a clean manual add
+ * (ALG-B05).
  * @returns {Promise<void>}
  */
 async function handleManualSubmit() {
@@ -4792,22 +5014,28 @@ async function handleManualSubmit() {
     return;
   }
 
-  // TODO(T-B12): lookup by ISBN with `lookupIsbn` and its
-  // «books-isbn-error» notice before the manual add.
-  const status = controlValue(els.manualStatus) || "to_read";
   const format = controlValue(els.manualFormat);
+  const typed = {
+    title,
+    authors: splitAuthors(controlValue(els.manualAuthor)),
+    isbn: controlValue(els.manualIsbn).trim(),
+    totalPages: controlNumber(els.manualPages),
+    publishYear: controlNumber(els.manualYear),
+    status: controlValue(els.manualStatus) || DEFAULT_MANUAL_STATUS,
+    format: format === "" ? null : format,
+  };
 
   if (els.manualSubmit) els.manualSubmit.disabled = true;
   try {
-    await addManual({
-      title,
-      authors: splitAuthors(controlValue(els.manualAuthor)),
-      isbn: controlValue(els.manualIsbn).trim(),
-      totalPages: controlNumber(els.manualPages),
-      publishYear: controlNumber(els.manualYear),
-      status,
-      format: format === "" ? null : format,
-    });
+    // The ISBN is only looked up when the user typed one: an add
+    // without ISBN never touches the network (AC-B08).
+    const metadata = await resolveManualIsbn(typed.isbn);
+    if (metadata === null) {
+      // The lookup failed: the manual add continues with the typed
+      // data and a malformed ISBN is dropped (ALG-B05).
+      typed.isbn = isStorableIsbn(typed.isbn) ? typed.isbn : "";
+    }
+    await addManual(buildManualPayload(typed, metadata ?? {}));
     if (els.manualForm) els.manualForm.reset();
     showStatusNotice(MANUAL_SUCCESS_MESSAGE);
   } catch (error) {
