@@ -7,7 +7,8 @@
 import assert from "node:assert/strict";
 import { mock } from "node:test";
 
-export const TEST_DISCOGS_TOKEN = "test-discogs-token";
+/** Value of `PROXY_URL` in the "configured" test doubles (API-PX11). */
+export const TEST_PROXY_URL = "https://proxy.test.example";
 export const NO_TOKEN_MESSAGE =
   "Discogs no está configurado: se usa MusicBrainz.";
 
@@ -28,9 +29,14 @@ const originalGlobalFetch = globalThis.fetch;
  * `mock.restoreAll()` is required because Node does not allow mocking the
  * same module twice without restoring it first.
  *
- * @param {{ discogsToken?: string }} [config]
+ * The double mirrors the post-proxy contract (REQ-PX05 / API-PX11):
+ * `PROXY_URL` is the only Discogs switch and `STEAM_PROXY_URL` is its
+ * deprecated alias; neither legacy export of the old client config
+ * exists in `js/config.js` any more.
+ *
+ * @param {{ proxyUrl?: string }} [config]
  */
-export async function loadVinylsClient({ discogsToken = "" } = {}) {
+export async function loadVinylsClient({ proxyUrl = "" } = {}) {
   mock.restoreAll();
   mock.module(new URL("../../js/config.js", import.meta.url).href, {
     namedExports: {
@@ -39,9 +45,8 @@ export async function loadVinylsClient({ discogsToken = "" } = {}) {
       TMDB_API_KEY: "",
       RAWG_API_KEY: "",
       GOOGLE_BOOKS_API_KEY: "",
-      DISCOGS_TOKEN: discogsToken,
-      IGDB_PROXY_URL: "",
-      STEAM_PROXY_URL: "",
+      PROXY_URL: proxyUrl,
+      STEAM_PROXY_URL: proxyUrl,
     },
   });
 
@@ -188,8 +193,45 @@ export function discogsReleaseDetail(overrides = {}) {
   };
 }
 
-/** `true` when the URL points at api.discogs.com. */
-export function isDiscogsUrl(url) {
+/**
+ * `true` when the URL points at the proxy origin of the `PROXY_URL`
+ * that was actually loaded into the client. An empty or whitespace
+ * `proxyUrl` means "no proxy configured", so no origin can match and
+ * the answer is always `false` (API-PX11 / AC-V01).
+ *
+ * @param {string} url
+ * @param {string} [proxyUrl] `PROXY_URL` value loaded in the test
+ */
+export function isProxyUrl(url, proxyUrl = TEST_PROXY_URL) {
+  const base = typeof proxyUrl === "string" ? proxyUrl.trim() : "";
+  if (base === "") {
+    return false;
+  }
+  return new URL(String(url)).origin === new URL(base).origin;
+}
+
+/**
+ * `true` when the URL targets the unified Worker's Discogs route of the
+ * loaded `PROXY_URL` (`{proxyUrl}/discogs/...`): BOTH the origin and
+ * the `/discogs` path must match, so a same-path URL on any other host
+ * is not a proxy Discogs call. After T-PX06 the browser never talks to
+ * `api.discogs.com` directly (NFR-PX02).
+ *
+ * @param {string} url
+ * @param {string} [proxyUrl] `PROXY_URL` value loaded in the test
+ */
+export function isDiscogsUrl(url, proxyUrl = TEST_PROXY_URL) {
+  if (!isProxyUrl(url, proxyUrl)) {
+    return false;
+  }
+  const parsed = new URL(String(url));
+  return (
+    parsed.pathname === "/discogs" || parsed.pathname.startsWith("/discogs/")
+  );
+}
+
+/** `true` when the URL points at api.discogs.com (must never happen). */
+export function isDirectDiscogsHost(url) {
   return new URL(String(url)).hostname === "api.discogs.com";
 }
 
@@ -200,7 +242,8 @@ export function isMusicBrainzUrl(url) {
 
 /**
  * Asserts a Discogs search URL carries `type=release`, `per_page=20`,
- * `page=1` and the routed field/value (AC-V02, AC-V03).
+ * `page=1` and the routed field/value, all under `{PROXY_URL}/discogs`
+ * and with no `Authorization` header (AC-V02, AC-V03, AC-PX17).
  *
  * @param {string} rawUrl
  * @param {{ field: "barcode"|"catno"|"q", value: string }} expected
@@ -208,8 +251,8 @@ export function isMusicBrainzUrl(url) {
 export function assertDiscogsSearchUrl(rawUrl, { field, value }) {
   const url = new URL(rawUrl);
 
-  assert.equal(url.origin, "https://api.discogs.com");
-  assert.equal(url.pathname, "/database/search");
+  assert.equal(url.origin, new URL(TEST_PROXY_URL).origin);
+  assert.equal(url.pathname, "/discogs/database/search");
   assert.equal(url.searchParams.get("type"), "release");
   assert.equal(url.searchParams.get("per_page"), "20");
   assert.equal(url.searchParams.get("page"), "1");

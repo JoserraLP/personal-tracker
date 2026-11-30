@@ -1,10 +1,11 @@
 // =============================================================
-// Vinyls API client suite (REQ-V17, NFR-V07).
-// Covers AC-V01, AC-V02, AC-V03, AC-V05, AC-V06, AC-V07 and AC-V42:
-// - empty token ⇒ zero requests to api.discogs.com plus the NO_TOKEN
-//   notice (AC-V01);
-// - Discogs search URLs with `type=release`/`per_page=20` and
-//   MusicBrainz URLs with `fmt=json` (AC-V02);
+// Vinyls API client suite (REQ-V17, NFR-V07, REQ-PX10).
+// Covers AC-V01, AC-V02, AC-V03, AC-V05, AC-V06, AC-V07, AC-V42,
+// AC-PX14 (browser side of NFR-PX02) and AC-PX19:
+// - empty PROXY_URL ⇒ zero requests to api.discogs.com AND to the
+//   proxy, plus the NO_TOKEN notice (AC-V01 modified / AC-PX18);
+// - Discogs search URLs on `{PROXY_URL}/discogs/...` without an
+//   `Authorization` header, MusicBrainz URLs with `fmt=json` (AC-V02);
 // - barcode (8–14 digits) / catno / free-text q routing (AC-V03);
 // - 401/429/404/network/PARSE mapped to VinylsApiError (API-V05/API-V06);
 // - silent Discogs→MusicBrainz fallback (AC-V06);
@@ -29,8 +30,10 @@ import {
   httpError,
   installCanvasMock,
   installFetchMock,
+  isDirectDiscogsHost,
   isDiscogsUrl,
   isMusicBrainzUrl,
+  isProxyUrl,
   jpegDataUrlOfBytes,
   loadVinylsClient,
   MAX_COVER_BYTES,
@@ -38,7 +41,7 @@ import {
   musicBrainzReleaseDetail,
   musicBrainzSearchBody,
   NO_TOKEN_MESSAGE,
-  TEST_DISCOGS_TOKEN,
+  TEST_PROXY_URL,
 } from "./helpers.mjs";
 
 // Every test installs its own `fetch` mock; tracking the handles lets one
@@ -65,16 +68,18 @@ const USER_AGENT = "PersonalTracker/00000000";
 const TIMER_SLACK_MS = 20;
 
 // -------------------------------------------------------------
-// AC-V01 — empty token: MusicBrainz only, zero Discogs requests
+// AC-V01 (modified) — empty PROXY_URL: MusicBrainz only, zero
+// Discogs requests (NO_TOKEN before any URL is built, AC-PX18)
 // -------------------------------------------------------------
 
-test("AC-V01 · an empty token searches MusicBrainz with zero Discogs requests and a NO_TOKEN notice", async () => {
-  const client = await loadVinylsClient({ discogsToken: "" });
+test("AC-V01 · an empty PROXY_URL searches MusicBrainz with zero requests and a NO_TOKEN notice", async () => {
+  const client = await loadVinylsClient({ proxyUrl: "" });
   const calls = installFetch(
     musicBrainzSearchBody([musicBrainzRelease()])
   );
 
   assert.equal(client.isDiscogsConfigured(), false);
+  assert.equal(client.discogsBaseUrl(), "", "API-PX11: empty base, no URL built");
   assert.equal(client.isMusicBrainzConfigured(), true);
 
   const result = await client.searchVinyls("Pink Floyd");
@@ -83,13 +88,24 @@ test("AC-V01 · an empty token searches MusicBrainz with zero Discogs requests a
   assert.equal(result[0].source, "musicbrainz");
   assert.equal(calls.length, 1, "one MusicBrainz request");
   assert.equal(
-    calls.filter((call) => isDiscogsUrl(call.url)).length,
+    calls.filter((call) => isDiscogsUrl(call.url, "")).length,
     0,
-    "no request may reach api.discogs.com without a token"
+    "no request may target the proxy Discogs route"
+  );
+  assert.equal(
+    calls.filter((call) => isDirectDiscogsHost(call.url)).length,
+    0,
+    "no request may reach api.discogs.com without a proxy"
+  );
+  assert.equal(
+    calls.filter((call) => isProxyUrl(call.url, "")).length,
+    0,
+    "no request may reach the loaded (empty) PROXY_URL either"
   );
   assert.equal(isMusicBrainzUrl(calls[0].url), true);
 
-  // The detail endpoint also refuses before touching the network.
+  // The detail endpoint refuses NO_TOKEN before building a URL, so a
+  // `new URL("")` can never throw: only the VinylsApiError surfaces.
   await assertVinylsRejection(
     client.fetchDiscogsRelease("7018"),
     "NO_TOKEN",
@@ -98,8 +114,8 @@ test("AC-V01 · an empty token searches MusicBrainz with zero Discogs requests a
   assert.equal(calls.length, 1, "NO_TOKEN must not emit any request");
 });
 
-test("AC-V01 · a whitespace-only token counts as not configured and stays offline", async () => {
-  const client = await loadVinylsClient({ discogsToken: "   " });
+test("AC-V01 · a whitespace-only PROXY_URL counts as not configured and stays offline", async () => {
+  const client = await loadVinylsClient({ proxyUrl: "   " });
   const calls = installFetch(
     musicBrainzSearchBody([musicBrainzRelease()])
   );
@@ -111,9 +127,13 @@ test("AC-V01 · a whitespace-only token counts as not configured and stays offli
 
   assert.equal(result.length, 1);
   assert.equal(calls.length, 1);
-  assert.equal(calls.filter((call) => isDiscogsUrl(call.url)).length, 0);
+  assert.equal(
+    calls.filter((call) => isDiscogsUrl(call.url, "   ")).length,
+    0
+  );
+  assert.equal(calls.filter((call) => isProxyUrl(call.url, "   ")).length, 0);
 
-  // Mirror the empty-token test: the detail endpoint refuses offline.
+  // Mirror the empty-proxy test: the detail endpoint refuses offline.
   await assertVinylsRejection(
     client.fetchDiscogsRelease("7018"),
     "NO_TOKEN",
@@ -126,13 +146,14 @@ test("AC-V01 · a whitespace-only token counts as not configured and stays offli
 // AC-V02 — Discogs type=release/per_page=20, MusicBrainz fmt=json
 // -------------------------------------------------------------
 
-test("AC-V02 · a configured token queries Discogs with type=release and per_page=20", async () => {
+test("AC-V02 · a configured PROXY_URL queries the proxy Discogs route without Authorization", async () => {
   const client = await loadVinylsClient({
-    discogsToken: TEST_DISCOGS_TOKEN,
+    proxyUrl: TEST_PROXY_URL,
   });
   const calls = installFetch(discogsSearchBody([discogsSearchResult()]));
 
   assert.equal(client.isDiscogsConfigured(), true);
+  assert.equal(client.discogsBaseUrl(), `${TEST_PROXY_URL}/discogs`);
 
   const result = await client.searchVinyls("Pink Floyd");
 
@@ -140,8 +161,13 @@ test("AC-V02 · a configured token queries Discogs with type=release and per_pag
   assert.equal(calls[0].init.method, "GET");
   assert.equal(
     calls[0].init.headers.Authorization,
-    `Discogs token=${TEST_DISCOGS_TOKEN}`
+    undefined,
+    "the browser never sends a Discogs token (REM-PX03)"
   );
+  assert.deepEqual(Object.keys(calls[0].init.headers).sort(), [
+    "Accept",
+    "User-Agent",
+  ]);
   assertDiscogsSearchUrl(calls[0].url, { field: "q", value: "Pink Floyd" });
 
   const item = result[0];
@@ -164,7 +190,7 @@ test("AC-V02 · a configured token queries Discogs with type=release and per_pag
 });
 
 test("AC-V02 · MusicBrainz search URLs always carry fmt=json and limit=20", async () => {
-  const client = await loadVinylsClient({ discogsToken: "" });
+  const client = await loadVinylsClient({ proxyUrl: "" });
   const calls = installFetch(
     musicBrainzSearchBody([musicBrainzRelease()])
   );
@@ -183,7 +209,7 @@ test("AC-V02 · MusicBrainz search URLs always carry fmt=json and limit=20", asy
 
 test("AC-V03 · 13 digits route to barcode, «PCS 7018» to catno and free text to q", async () => {
   const client = await loadVinylsClient({
-    discogsToken: TEST_DISCOGS_TOKEN,
+    proxyUrl: TEST_PROXY_URL,
   });
   const calls = installFetch(discogsSearchBody([]));
 
@@ -211,7 +237,7 @@ test("AC-V03 · 13 digits route to barcode, «PCS 7018» to catno and free text 
 });
 
 test("AC-V03 · MusicBrainz routing keeps the barcode:/catno: prefixes and free-text q", async () => {
-  const client = await loadVinylsClient({ discogsToken: "" });
+  const client = await loadVinylsClient({ proxyUrl: "" });
   const calls = installFetch(musicBrainzSearchBody([]));
 
   await client.searchVinyls("0190295944527");
@@ -238,7 +264,7 @@ test("AC-V03 · MusicBrainz routing keeps the barcode:/catno: prefixes and free-
 // -------------------------------------------------------------
 
 test("AC-V05 · MusicBrainz derives the Cover Art Archive URL and Discogs keeps cover_image", async () => {
-  const mbClient = await loadVinylsClient({ discogsToken: "" });
+  const mbClient = await loadVinylsClient({ proxyUrl: "" });
   installFetch(musicBrainzSearchBody([musicBrainzRelease()]));
 
   const mbResult = await mbClient.searchVinyls("Pink Floyd");
@@ -265,7 +291,7 @@ test("AC-V05 · MusicBrainz derives the Cover Art Archive URL and Discogs keeps 
   );
 
   const dgClient = await loadVinylsClient({
-    discogsToken: TEST_DISCOGS_TOKEN,
+    proxyUrl: TEST_PROXY_URL,
   });
   installFetch(discogsSearchBody([discogsSearchResult()]));
 
@@ -283,7 +309,7 @@ test("AC-V05 · MusicBrainz derives the Cover Art Archive URL and Discogs keeps 
 
 test("API-V06 · Discogs detail 401/429 and network failures map to VinylsApiError", async () => {
   const client = await loadVinylsClient({
-    discogsToken: TEST_DISCOGS_TOKEN,
+    proxyUrl: TEST_PROXY_URL,
   });
 
   installFetch(httpError(401));
@@ -312,7 +338,7 @@ test("API-V06 · Discogs detail 401/429 and network failures map to VinylsApiErr
 
 test("API-V06 · malformed Discogs JSON maps to PARSE", async () => {
   const client = await loadVinylsClient({
-    discogsToken: TEST_DISCOGS_TOKEN,
+    proxyUrl: TEST_PROXY_URL,
   });
 
   installFetch({
@@ -344,7 +370,7 @@ const MUSICBRAINZ_ERRORS = [
 
 for (const scenario of MUSICBRAINZ_ERRORS) {
   test(`API-V06 · MusicBrainz ${scenario.name} maps to ${scenario.code}`, async () => {
-    const client = await loadVinylsClient({ discogsToken: "" });
+    const client = await loadVinylsClient({ proxyUrl: "" });
     installFetch(scenario.make);
 
     await assertVinylsRejection(
@@ -383,7 +409,7 @@ const DISCOGS_FAILURES = [
 for (const failure of DISCOGS_FAILURES) {
   test(`AC-V06 · a Discogs ${failure.name} falls back silently to MusicBrainz`, async () => {
     const client = await loadVinylsClient({
-      discogsToken: TEST_DISCOGS_TOKEN,
+      proxyUrl: TEST_PROXY_URL,
     });
     const calls = installFetch((url) =>
       isDiscogsUrl(url)
@@ -403,7 +429,7 @@ for (const failure of DISCOGS_FAILURES) {
 
 test("AC-V06 · when MusicBrainz also fails the error reaches the caller", async () => {
   const client = await loadVinylsClient({
-    discogsToken: TEST_DISCOGS_TOKEN,
+    proxyUrl: TEST_PROXY_URL,
   });
   const calls = installFetch((url) =>
     isDiscogsUrl(url) ? httpError(429) : httpError(503)
@@ -424,7 +450,7 @@ test("AC-V06 · when MusicBrainz also fails the error reaches the caller", async
 // -------------------------------------------------------------
 
 test("AC-V07 · three MusicBrainz requests are serialized with ≥1000 ms between launches", async () => {
-  const client = await loadVinylsClient({ discogsToken: "" });
+  const client = await loadVinylsClient({ proxyUrl: "" });
   const calls = installFetch(musicBrainzSearchBody([]));
 
   await Promise.all([
@@ -501,15 +527,19 @@ test("AC-V42 · attachCoverDataUrl returns a data URL up to 900 KB and null abov
 
 test("API-V05 · fetchDiscogsRelease and fetchMusicBrainzRelease resolve 404 to null", async () => {
   const discogsClient = await loadVinylsClient({
-    discogsToken: TEST_DISCOGS_TOKEN,
+    proxyUrl: TEST_PROXY_URL,
   });
   const discogsCalls = installFetch(httpError(404));
 
   assert.equal(await discogsClient.fetchDiscogsRelease("7018"), null);
   assert.equal(discogsCalls.length, 1);
-  assert.equal(new URL(discogsCalls[0].url).pathname, "/releases/7018");
+  assert.equal(
+    new URL(discogsCalls[0].url).origin,
+    new URL(TEST_PROXY_URL).origin
+  );
+  assert.equal(new URL(discogsCalls[0].url).pathname, "/discogs/releases/7018");
 
-  const mbClient = await loadVinylsClient({ discogsToken: "" });
+  const mbClient = await loadVinylsClient({ proxyUrl: "" });
   const mbCalls = installFetch(httpError(404));
 
   assert.equal(await mbClient.fetchMusicBrainzRelease("mbid-1"), null);
@@ -521,7 +551,7 @@ test("API-V05 · fetchDiscogsRelease and fetchMusicBrainzRelease resolve 404 to 
 });
 
 test("API-V05 · a MusicBrainz search 404 maps to HTTP_404", async () => {
-  const client = await loadVinylsClient({ discogsToken: "" });
+  const client = await loadVinylsClient({ proxyUrl: "" });
   const calls = installFetch(httpError(404));
 
   await assertVinylsRejection(
@@ -539,14 +569,18 @@ test("API-V05 · a MusicBrainz search 404 maps to HTTP_404", async () => {
 
 test("API-V02 · a Discogs release detail normalizes label, format, rpm and tracklist", async () => {
   const client = await loadVinylsClient({
-    discogsToken: TEST_DISCOGS_TOKEN,
+    proxyUrl: TEST_PROXY_URL,
   });
   const calls = installFetch(discogsReleaseDetail());
 
   const detail = await client.fetchDiscogsRelease("7018");
 
   assert.equal(calls.length, 1);
-  assert.equal(new URL(calls[0].url).pathname, "/releases/7018");
+  assert.equal(
+    new URL(calls[0].url).pathname,
+    "/discogs/releases/7018",
+    "detail goes through {PROXY_URL}/discogs (API-PX11)"
+  );
   assert.equal(detail.source, "discogs");
   assert.equal(detail.artist, "Pink Floyd");
   assert.equal(detail.title, "Wish You Were Here");
@@ -562,7 +596,7 @@ test("API-V02 · a Discogs release detail normalizes label, format, rpm and trac
 });
 
 test("API-V04 · a MusicBrainz release detail normalizes tracks and durations", async () => {
-  const client = await loadVinylsClient({ discogsToken: "" });
+  const client = await loadVinylsClient({ proxyUrl: "" });
   const calls = installFetch(musicBrainzReleaseDetail());
 
   const detail = await client.fetchMusicBrainzRelease("mbid-1");
@@ -579,4 +613,38 @@ test("API-V04 · a MusicBrainz release detail normalizes tracks and durations", 
   assert.equal(detail.tracklist.length, 1);
   assert.equal(detail.tracklist[0].position, "A1");
   assert.equal(detail.tracklist[0].duration, "13:30");
+});
+
+// -------------------------------------------------------------
+// AC-PX14 (NFR-PX02) — browser side: every Discogs call goes to
+// {PROXY_URL}/discogs, never to api.discogs.com or id.twitch.tv
+// -------------------------------------------------------------
+
+test("AC-PX14 · NFR-PX02 · Discogs traffic stays on PROXY_URL with no direct host and no Authorization", async () => {
+  const client = await loadVinylsClient({ proxyUrl: TEST_PROXY_URL });
+  const calls = installFetch((url) =>
+    String(url).includes("/discogs/database/search")
+      ? discogsSearchBody([discogsSearchResult()])
+      : discogsReleaseDetail()
+  );
+
+  await client.searchVinyls("Pink Floyd");
+  await client.fetchDiscogsRelease("7018");
+
+  assert.equal(calls.length, 2, "one search plus one detail request");
+  for (const call of calls) {
+    assert.equal(isDirectDiscogsHost(call.url), false);
+    assert.notEqual(new URL(call.url).hostname, "id.twitch.tv");
+    assert.equal(
+      isProxyUrl(call.url, TEST_PROXY_URL),
+      true,
+      "everything rides the loaded PROXY_URL"
+    );
+    assert.equal(
+      isDiscogsUrl(call.url, TEST_PROXY_URL),
+      true,
+      "and always on its /discogs route"
+    );
+    assert.equal(call.init.headers.Authorization, undefined);
+  }
 });
