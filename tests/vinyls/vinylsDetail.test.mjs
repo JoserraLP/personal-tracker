@@ -18,6 +18,11 @@
 // lado de la vista: qué llamada hace la ficha y con qué argumentos.
 // AC-V34/AC-V35 se ejercitan de verdad sobre el DOM falso (foco,
 // evento `cancel` de ESC, aviso «Cambios sin guardar»).
+//
+// T-V10 (issue #177) añade el bloque «Notas del Vinilo»: la sandbox
+// extrae también sus helpers (FN_NAMES/CONST_NAMES) y sus dobles de
+// repositorio (`loadNotes`/`addNote`/`toggleNotePin`/`deleteNote`),
+// con checks focales de AC-V20, AC-V21, AC-V22 y AC-V39.
 // =============================================================
 
 import assert from "node:assert/strict";
@@ -26,11 +31,18 @@ import test from "node:test";
 
 import {
   CONDITION_LABELS,
+  NOTE_CATEGORY_LABELS,
   OWNERSHIP_LABELS,
   VINYL_FORMAT_LABELS,
   parsePrice,
   parseUserRating,
 } from "../../js/vinyls/vinylsState.js";
+
+// Literales del bloque de notas: `vinylsView.js` no los exporta, pero
+// el DOM falso del sandbox necesita los mismos valores (T-V10).
+const NOTES_FILTER_ALL = "all";
+const NOTES_FILTER_PINNED = "pinned";
+const NOTES_DEFAULT_CATEGORY = "listening";
 
 const viewSrc = readFileSync(
   new URL("../../js/vinyls/vinylsView.js", import.meta.url),
@@ -112,6 +124,39 @@ const FN_NAMES = [
   "handleDetailSave",
   "handleDetailRefresh",
   "setupDetail",
+  // T-V10 — bloque «Notas del Vinilo»: cierre transitivo de
+  // openDetail / closeDetailDialog / setupDetail.
+  "disposeScope",
+  "uniquifyIds",
+  "createNotesState",
+  "formatNoteCount",
+  "noteCategory",
+  "noteIsPinned",
+  "noteIdOf",
+  "noteCreatedMillis",
+  "sortNotes",
+  "filterNotes",
+  "disposeNoteScope",
+  "ensureNotesRetryButton",
+  "setNoteRetryBusy",
+  "setNoteFormEnabled",
+  "setNoteSubmitEnabled",
+  "setNoteRowEnabled",
+  "createNoteRow",
+  "renderNotes",
+  "resetNotes",
+  "resetNotesFilter",
+  "loadDetailNotes",
+  "handleNotesFilterChange",
+  "handleNotesRetry",
+  "setNoteError",
+  "noteErrorMessage",
+  "noteFormCategory",
+  "resetNoteForm",
+  "createdNoteId",
+  "handleNoteSubmit",
+  "handleNotePinToggle",
+  "handleNoteDelete",
 ];
 
 const CONST_NAMES = [
@@ -138,6 +183,18 @@ const CONST_NAMES = [
   "FAVORITE_LABEL",
   "UNFAVORITE_LABEL",
   "CONDITION_OPTIONS",
+  // T-V10 — textos y valores del bloque de notas.
+  "NOTES_FILTER_ALL",
+  "NOTES_FILTER_PINNED",
+  "NOTES_DEFAULT_CATEGORY",
+  "NOTE_CONTENT_ERROR_MESSAGE",
+  "NOTES_LOAD_ERROR_MESSAGE",
+  "NOTES_EMPTY_MESSAGE",
+  "NOTES_FILTER_EMPTY_MESSAGE",
+  "NOTE_WRITE_ERROR_MESSAGE",
+  "NOTE_DELETE_ERROR_MESSAGE",
+  "NOTES_UNAVAILABLE_MESSAGE",
+  "NOTES_RETRY_LABEL",
 ];
 
 /* ------------------------------------------------------------------ */
@@ -362,6 +419,20 @@ const EL_TAGS = {
   detailDelete: "button",
   detailClose: "button",
   detailDirtyWarning: "p",
+  // T-V10 — bloque «Notas del Vinilo» (UI-V07, UI-V08).
+  detailNotes: "section",
+  detailNotesCount: "span",
+  detailNotesFilter: "select",
+  detailNotesError: "p",
+  detailNotesEmpty: "p",
+  detailNotesFilterEmpty: "p",
+  detailNotesList: "div",
+  noteForm: "form",
+  noteCategory: "select",
+  noteTrackRef: "input",
+  noteContent: "textarea",
+  noteSubmit: "button",
+  noteError: "p",
 };
 
 /**
@@ -378,6 +449,29 @@ function buildSandbox(options = {}) {
   els.detailDialog = makeDialog();
   if (options.omitDetailStatus) els.detailStatus = null;
 
+  // El filtro real es un <select> con «Todas»/«Fijadas» y las
+  // categorías: `setControlValue` solo conserva valores con opción.
+  for (const value of [
+    NOTES_FILTER_ALL,
+    NOTES_FILTER_PINNED,
+    ...Object.keys(NOTE_CATEGORY_LABELS),
+  ]) {
+    const option = makeNode("option");
+    option.value = value;
+    option.textContent =
+      NOTE_CATEGORY_LABELS[value] ||
+      (value === NOTES_FILTER_PINNED ? "Fijadas" : "Todas");
+    els.detailNotesFilter.appendChild(option);
+  }
+  for (const value of Object.keys(NOTE_CATEGORY_LABELS)) {
+    const option = makeNode("option");
+    option.value = value;
+    option.textContent = NOTE_CATEGORY_LABELS[value];
+    els.noteCategory.appendChild(option);
+  }
+  els.detailNotesFilter.value = NOTES_FILTER_ALL;
+  els.noteCategory.value = NOTES_DEFAULT_CATEGORY;
+
   const trigger = makeNode("button");
   const confirmState = { answer: options.confirmAnswer === true, messages: [] };
 
@@ -390,6 +484,10 @@ function buildSandbox(options = {}) {
     updatePersonal: [],
     ensureDetailCached: [],
     getVinyl: [],
+    loadNotes: [],
+    addNote: [],
+    toggleNotePin: [],
+    deleteNote: [],
   };
 
   const detailResult =
@@ -425,6 +523,31 @@ function buildSandbox(options = {}) {
       calls.getVinyl.push([id]);
       return options.getVinylResult !== undefined ? options.getVinylResult : null;
     },
+    // Bloque de notas (T-V10): dobles del repositorio.
+    loadNotes: async (vinylId) => {
+      calls.loadNotes.push([vinylId]);
+      if (options.loadNotes) return options.loadNotes(vinylId);
+      return options.loadNotesResult !== undefined ? options.loadNotesResult : [];
+    },
+    addNote: async (vinylId, payload) => {
+      calls.addNote.push([vinylId, payload]);
+      if (options.addNote) return options.addNote(vinylId, payload);
+      return options.addNoteResult !== undefined
+        ? options.addNoteResult
+        : "note-new";
+    },
+    toggleNotePin: async (vinylId, noteId) => {
+      calls.toggleNotePin.push([vinylId, noteId]);
+      if (options.toggleNotePin) return options.toggleNotePin(vinylId, noteId);
+      return options.toggleNotePinResult !== undefined
+        ? options.toggleNotePinResult
+        : { isPinned: true };
+    },
+    deleteNote: async (vinylId, noteId) => {
+      calls.deleteNote.push([vinylId, noteId]);
+      if (options.deleteNote) return options.deleteNote(vinylId, noteId);
+      return undefined;
+    },
     ...options.stubs,
   };
 
@@ -434,12 +557,20 @@ function buildSandbox(options = {}) {
     "let detail = createDetailState();",
     "let detailTrigger = null;",
     "let detailLoadToken = 0;",
+    // Estado del bloque de notas (mismos nombres que en la vista).
+    "let notesState = createNotesState();",
+    "let notesToken = 0;",
+    "let notesScope = [];",
+    "let noteButtons = new Map();",
+    "let notesBusy = new Set();",
+    "let notesRetryBusy = false;",
     "let cleanups = [];",
     "return {",
     "  getDetail: () => detail,",
     "  setDetailState: (patch) => { detail = { ...createDetailState(), ...patch }; },",
     "  getTrigger: () => detailTrigger,",
     "  getCleanups: () => cleanups,",
+    "  getNotesState: () => notesState,",
     `  fns: { ${FN_NAMES.join(", ")} },`,
     "};",
   ].join("\n");
@@ -457,11 +588,16 @@ function buildSandbox(options = {}) {
     "ensureDetailCached",
     "getVinyl",
     "toggleVinylCollection",
+    "loadNotes",
+    "addNote",
+    "toggleNotePin",
+    "deleteNote",
     "parsePrice",
     "parseUserRating",
     "VINYL_FORMAT_LABELS",
     "OWNERSHIP_LABELS",
     "CONDITION_LABELS",
+    "NOTE_CATEGORY_LABELS",
     "confirmAction",
     body
   );
@@ -479,11 +615,16 @@ function buildSandbox(options = {}) {
     stubs.ensureDetailCached,
     stubs.getVinyl,
     stubs.toggleVinylCollection,
+    stubs.loadNotes,
+    stubs.addNote,
+    stubs.toggleNotePin,
+    stubs.deleteNote,
     parsePrice,
     parseUserRating,
     VINYL_FORMAT_LABELS,
     OWNERSHIP_LABELS,
     CONDITION_LABELS,
+    NOTE_CATEGORY_LABELS,
     (message) => {
       confirmState.messages.push(message);
       return confirmState.answer;
@@ -1044,4 +1185,174 @@ test("AC-V35 · «Cerrar» avisa, los datos no se pierden hasta confirmar y «Gu
     sb.els.detailNotice.textContent,
     "Se han descartado los cambios sin guardar."
   );
+});
+
+/* ------------------------------------------------------------------ */
+/* AC-V20 — validación del formulario de notas                          */
+/* ------------------------------------------------------------------ */
+
+test("AC-V20 · sin contenido aparece «Escribe la nota.» y no se crea documento", async () => {
+  const sb = buildSandbox();
+  await openDetail(sb);
+
+  sb.els.noteContent.value = "   ";
+  await sb.fns.handleNoteSubmit();
+
+  assert.equal(sb.els.noteError.textContent, "Escribe la nota.");
+  assert.equal(sb.els.noteError.hidden, false, "el aviso es visible");
+  assert.equal(
+    sb.calls.addNote.length,
+    0,
+    "el repositorio nunca recibe la escritura"
+  );
+
+  // Con contenido sí se escribe de inmediato con los campos del form.
+  sb.els.noteContent.value = "Prensa nueva";
+  sb.els.noteCategory.value = "pressing";
+  sb.els.noteTrackRef.value = "B2";
+  await sb.fns.handleNoteSubmit();
+
+  assert.deepEqual(sb.calls.addNote, [
+    [
+      "v1",
+      { content: "Prensa nueva", category: "pressing", trackRef: "B2" },
+    ],
+  ]);
+  assert.equal(sb.els.noteError.hidden, true, "sin aviso tras guardar");
+  assert.equal(sb.els.noteContent.value, "", "el formulario se vacía");
+  assert.equal(sb.getNotesState().notes.length, 1, "la nota se pinta en cliente");
+});
+
+/* ------------------------------------------------------------------ */
+/* AC-V21 — filtro local por categoría y «Fijadas»                     */
+/* ------------------------------------------------------------------ */
+
+test("AC-V21 · el filtro por categoría y «Fijadas» se aplica en cliente sin nuevas consultas", async () => {
+  const notes = [
+    {
+      id: "n1",
+      content: "una",
+      category: "listening",
+      trackRef: null,
+      isPinned: false,
+      createdAt: 1000,
+    },
+    {
+      id: "n2",
+      content: "dos",
+      category: "pressing",
+      trackRef: "A2",
+      isPinned: true,
+      createdAt: 2000,
+    },
+    {
+      id: "n3",
+      content: "tres",
+      category: "listening",
+      trackRef: null,
+      isPinned: false,
+      createdAt: 3000,
+    },
+    {
+      id: "n4",
+      content: "cuatro",
+      category: "pressing",
+      trackRef: null,
+      isPinned: true,
+      createdAt: 4000,
+    },
+  ];
+  const sb = buildSandbox({ loadNotesResult: notes });
+  await openDetail(sb);
+  assert.equal(sb.calls.loadNotes.length, 1, "1 consulta al abrir la ficha");
+  assert.equal(sb.getNotesState().notes.length, 4);
+
+  sb.els.detailNotesFilter.value = "pressing";
+  sb.fns.handleNotesFilterChange();
+  assert.equal(sb.calls.loadNotes.length, 1, "el filtro no dispara consultas");
+  assert.equal(sb.getNotesState().filter, "pressing");
+  assert.deepEqual(
+    sb.fns.filterNotes(notes, "pressing").map((note) => note.id),
+    ["n2", "n4"],
+    "solo la categoría elegida"
+  );
+
+  sb.els.detailNotesFilter.value = NOTES_FILTER_PINNED;
+  sb.fns.handleNotesFilterChange();
+  assert.equal(sb.calls.loadNotes.length, 1, "«Fijadas» tampoco consulta");
+  assert.equal(sb.getNotesState().filter, NOTES_FILTER_PINNED);
+  assert.deepEqual(
+    sb.fns.filterNotes(notes, NOTES_FILTER_PINNED).map((note) => note.id),
+    ["n2", "n4"],
+    "las fijadas primero, por orden de creación"
+  );
+  assert.deepEqual(
+    sb.fns.filterNotes(notes, NOTES_FILTER_ALL).map((note) => note.id),
+    ["n2", "n4", "n1", "n3"],
+    "«Todas» ordena fijadas primero"
+  );
+  assert.equal(sb.els.detailNotesCount.textContent, "4 notas");
+});
+
+/* ------------------------------------------------------------------ */
+/* AC-V22 — notas con campos opcionales a null nunca bloqueadas         */
+/* ------------------------------------------------------------------ */
+
+test("AC-V22 · una nota sin trackRef ni isPinned (null) nunca bloquea la lista", async () => {
+  const note = {
+    id: "n-null",
+    content: "Sin pista ni alfiler",
+    category: null,
+    trackRef: null,
+    isPinned: null,
+    createdAt: 1712345678901,
+  };
+  const sb = buildSandbox({ loadNotesResult: [note] });
+  await openDetail(sb);
+
+  assert.equal(sb.getNotesState().notes.length, 1, "la nota se carga igual");
+  assert.equal(sb.fns.noteIsPinned(note), false, "isPinned null ⇒ no fijada");
+  assert.equal(
+    sb.fns.noteCategory(note),
+    NOTES_DEFAULT_CATEGORY,
+    "category null ⇒ Escucha / General"
+  );
+  assert.equal(sb.fns.noteIdOf(note), "n-null");
+  assert.deepEqual(
+    sb.fns.filterNotes([note], NOTES_FILTER_PINNED),
+    [],
+    "no aparece en «Fijadas»"
+  );
+  assert.equal(sb.fns.filterNotes([note], NOTES_FILTER_ALL).length, 1);
+  assert.equal(sb.els.detailNotesCount.textContent, "1 nota");
+  assert.equal(sb.els.detailNotesEmpty.hidden, true, "no es un vinilo vacío");
+  assert.equal(sb.els.detailNotesError.hidden, true, "sin error de carga");
+});
+
+/* ------------------------------------------------------------------ */
+/* AC-V39 — carga perezosa de las notas                                 */
+/* ------------------------------------------------------------------ */
+
+test("AC-V39 · 0 consultas de notas al montar y 1 por apertura de la ficha", async () => {
+  const sb = buildSandbox();
+  sb.fns.setupDetail();
+  assert.equal(
+    sb.calls.loadNotes.length,
+    0,
+    "0 consultas al renderizar/montar la colección"
+  );
+  assert.equal(sb.getNotesState().loading, false);
+
+  await openDetail(sb);
+  assert.equal(sb.calls.loadNotes.length, 1, "1 consulta al abrir la ficha");
+  assert.deepEqual(sb.calls.loadNotes[0], ["v1"]);
+
+  // Cerrar la ficha no consulta: el estado vuelve a su valor inicial.
+  sb.setConfirmAnswer(true);
+  sb.fns.requestCloseDetail();
+  assert.equal(sb.calls.loadNotes.length, 1, "cerrar no consulta");
+  assert.equal(sb.getNotesState().vinylId, "", "el estado de notas se limpia");
+
+  await openDetail(sb);
+  assert.equal(sb.calls.loadNotes.length, 2, "una sola consulta por apertura");
 });

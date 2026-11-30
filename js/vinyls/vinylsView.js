@@ -58,6 +58,7 @@ import {
 import {
   CONDITION_LABELS,
   DECADE_OPTIONS,
+  NOTE_CATEGORY_LABELS,
   OWNERSHIP_LABELS,
   SORT_OPTIONS,
   VINYL_FORMAT_LABELS,
@@ -358,6 +359,45 @@ const DETAIL_PRICE_ERROR_MESSAGE =
 const DETAIL_RATING_ERROR_MESSAGE =
   "Introduce una nota entre 0 y 10, en medios puntos.";
 
+/* ------------------------------------------------------------------ */
+/* Notes block (UI-V07, UI-V08, ALG-V08, T-V10)                         */
+/* ------------------------------------------------------------------ */
+
+/** Value of the filter that shows every note (ALG-V08). */
+const NOTES_FILTER_ALL = "all";
+
+/** Value of the filter that shows only the pinned notes (ALG-V08). */
+const NOTES_FILTER_PINNED = "pinned";
+
+/** Category used when the form does not choose one (ALG-V08). */
+const NOTES_DEFAULT_CATEGORY = "listening";
+
+/** Validation message of an empty note (AC-V20). */
+const NOTE_CONTENT_ERROR_MESSAGE = "Escribe la nota.";
+
+/** Error shown when the notes cannot be read (UI-V07). */
+const NOTES_LOAD_ERROR_MESSAGE =
+  "No se pudieron cargar las notas. Inténtalo de nuevo.";
+
+/** Empty state of a vinyl without notes (UI-V07). */
+const NOTES_EMPTY_MESSAGE = "Todavía no hay notas en este vinilo.";
+
+/** Empty state of a filter without results (UI-V07). */
+const NOTES_FILTER_EMPTY_MESSAGE = "No hay notas fijadas todavía.";
+
+/** Error shown when a note cannot be written (AC-V20, AC-V21). */
+const NOTE_WRITE_ERROR_MESSAGE = "No se pudo guardar la nota.";
+
+/** Error shown when a note cannot be deleted (AC-V21). */
+const NOTE_DELETE_ERROR_MESSAGE = "No se pudo eliminar la nota.";
+
+/** Error shown when the notes of the repository are not available (T-V06). */
+const NOTES_UNAVAILABLE_MESSAGE =
+  "Las notas no están disponibles todavía.";
+
+/** Label of the retry button of a failed notes load (UI-V07). */
+const NOTES_RETRY_LABEL = "Reintentar";
+
 /**
  * Options of the Goldmine scale (UI-V12, AC-V13): «Sin especificar»
  * (`""`) plus M, NM, VG+, VG, G+, G, F and P with their Spanish
@@ -454,6 +494,18 @@ const getVinyl = resolveRepositoryFunction(["getVinyl"]);
 
 /** Deletion of a vinyl with the cascade of its notes (NFR-V06). */
 const deleteVinyl = resolveRepositoryFunction(["deleteVinyl"]);
+
+/** Lazy read of the notes of a vinyl (ALG-V08, AC-V39). */
+const loadNotes = resolveRepositoryFunction(["loadNotes"]);
+
+/** Creation of a note (ALG-V08, AC-V20). */
+const addNote = resolveRepositoryFunction(["addNote"]);
+
+/** Immediate pin toggle of a note (ALG-V08, AC-V21). */
+const toggleNotePin = resolveRepositoryFunction(["toggleNotePin"]);
+
+/** Immediate deletion of a note (ALG-V08, AC-V21). */
+const deleteNote = resolveRepositoryFunction(["deleteNote"]);
 
 /** Full editor write of a vinyl (UI-V11). */
 const updateVinyl = resolveRepositoryFunction(["updateVinyl"]);
@@ -576,6 +628,44 @@ let detail = createDetailState();
 
 /** Guard token of the detail loads (never reset). */
 let detailLoadToken = 0;
+
+/**
+ * State of the notes block of the detail (UI-V07, T-V10).
+ * @returns {{
+ *   vinylId: string,
+ *   notes: Array<Record<string, unknown>>,
+ *   filter: string,
+ *   loading: boolean,
+ *   failed: boolean
+ * }}
+ */
+function createNotesState() {
+  return {
+    vinylId: "",
+    notes: [],
+    filter: NOTES_FILTER_ALL,
+    loading: false,
+    failed: false,
+  };
+}
+
+/** @type {ReturnType<typeof createNotesState>} */
+let notesState = createNotesState();
+
+/** Guard token of the notes requests (never reset). */
+let notesToken = 0;
+
+/** Cleanups of the listeners owned by the note rows (UI-V08). */
+let notesScope = [];
+
+/** Buttons of the note rows by note id (UI-V08). */
+let noteButtons = new Map();
+
+/** Notes with a write in flight (their buttons are disabled). */
+let notesBusy = new Set();
+
+/** `true` while the retry of a failed notes load is in flight. */
+let notesRetryBusy = false;
 
 /**
  * Id of the vinyl edited in the `#vinyl-edit` dialog (UI-V11). It is
@@ -895,6 +985,26 @@ function cacheElements() {
   els.detailDelete = byId("vinyl-detail-delete");
   els.detailClose = byId("vinyl-detail-close");
   els.detailDirtyWarning = byId("vinyl-detail-dirty-warning");
+
+  // Detail dialog (UI-V07, UI-V08, T-V10): the notes block.
+  els.detailNotes = byId("vinyl-detail-notes");
+  els.detailNotesCount = byId("vinyl-detail-notes-count");
+  els.detailNotesFilter = byId("vinyl-detail-notes-category-filter");
+  els.detailNotesError = byId("vinyl-detail-notes-error");
+  els.detailNotesEmpty = byId("vinyl-detail-notes-empty");
+  els.detailNotesFilterEmpty = byId("vinyl-detail-notes-filter-empty");
+  els.detailNotesList = byId("vinyl-detail-notes-list");
+  els.noteForm = byId("vinyls-note-form");
+  els.noteCategory = byId("vinyls-note-category");
+  els.noteTrackRef = byId("vinyls-note-trackref");
+  els.noteContent = byId("vinyls-note-content");
+  els.noteError = byId("vinyls-note-error");
+  els.noteSubmit = byId("vinyls-note-submit");
+  els.noteTemplate = byId("vinyl-note-row-template");
+
+  // The retry button of a failed notes load is created by the view
+  // (the stable ids of `index.html` are never invented here).
+  els.detailNotesRetry = null;
 
   // The messages of the detail are created by the view (the stable ids
   // of `index.html` are never invented here).
@@ -2719,6 +2829,9 @@ function focusDetail() {
 function closeDetailDialog() {
   detail = createDetailState();
   detailLoadToken += 1;
+  // The notes of the closed vinyl are cleared, so the next detail never
+  // shows the notes of another vinyl.
+  resetNotes();
   if (
     els.detailDialog &&
     typeof els.detailDialog.close === "function" &&
@@ -2773,6 +2886,10 @@ async function openDetail(vinylId, source, trigger) {
   if (id === "") {
     // A release of the catalog that is not in the collection yet: only
     // the metadata of the release is shown.
+    resetNotes();
+    // The notes belong to a vinyl of the collection, so the block is
+    // hidden in the catalog preview (UI-V07).
+    setVisible(els.detailNotes, false);
     renderDetailMetadata(detail.source || {});
     renderDetailTracking({});
     setDetailTrackingEnabled(false);
@@ -2797,6 +2914,8 @@ async function openDetail(vinylId, source, trigger) {
 
   const vinyl = result && isPlainObject(result.vinyl) ? result.vinyl : null;
   if (!vinyl) {
+    resetNotes();
+    setVisible(els.detailNotes, false);
     renderDetailErrorState();
     focusDetail();
     return;
@@ -2806,6 +2925,12 @@ async function openDetail(vinylId, source, trigger) {
   renderDetailMetadata(vinyl);
   renderDetailTracking(vinyl);
   setDetailTrackingEnabled(true);
+
+  // The notes are loaded lazily: the query only runs when the detail
+  // of a vinyl of the collection is opened (ALG-V08, AC-V39).
+  setVisible(els.detailNotes, true);
+  resetNotesFilter();
+  void loadDetailNotes(id);
 
   if (result && typeof result.notice === "string" && result.notice !== "") {
     showDetailNotice(result.notice);
@@ -3303,23 +3428,744 @@ function setupDetail() {
       els.detailCover.setAttribute("data-missing", "true");
     });
   }
+
+  // The notes block (UI-V07, UI-V08, ALG-V08, AC-V20, AC-V21): the
+  // filter is local and the form validates the content before writing.
+  // These writes are immediate, so they never mark the pending
+  // changes of the «Guardar» block.
+  ensureNotesRetryButton();
+  if (els.detailNotesRetry) {
+    on(els.detailNotesRetry, "click", () => {
+      void handleNotesRetry();
+    });
+  }
+  if (els.detailNotesFilter) {
+    on(els.detailNotesFilter, "change", () => {
+      handleNotesFilterChange();
+    });
+  }
+  if (els.noteForm) {
+    // The Spanish notices replace the native validation of the browser.
+    els.noteForm.noValidate = true;
+    on(els.noteForm, "submit", (event) => {
+      event.preventDefault();
+      void handleNoteSubmit();
+    });
+  }
+  if (els.noteContent) {
+    on(els.noteContent, "input", () => {
+      if (
+        els.noteError &&
+        els.noteError.textContent === NOTE_CONTENT_ERROR_MESSAGE
+      ) {
+        setNoteError("");
+      }
+    });
+  }
 }
 
 /* ------------------------------------------------------------------ */
-/* TODO(T-V10) — Notes (UI-V07, UI-V08, ALG-V08)                       */
+/* Notes block (UI-V07, UI-V08, ALG-V08, T-V10)                         */
 /* ------------------------------------------------------------------ */
 
 /**
- * Loads and paints the notes of a vinyl.
- *
- * TODO(T-V10): the lazy load, the counter, the category filter, the
- * note form and the note rows are implemented by the next task of
- * the chain. The stub is inert on purpose.
- * @param {string} vinylId
+ * Counter of the notes («1 nota» / «N notas»).
+ * @param {number} count
+ * @returns {string}
+ */
+function formatNoteCount(count) {
+  const total = Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
+  return total === 1 ? "1 nota" : `${total} notas`;
+}
+
+/**
+ * Category of a note (`listening` when it is unknown).
+ * @param {unknown} note
+ * @returns {string}
+ */
+function noteCategory(note) {
+  const source = isPlainObject(note) ? note : {};
+  const category =
+    typeof source.category === "string" ? source.category.trim() : "";
+  return category === "" ? NOTES_DEFAULT_CATEGORY : category;
+}
+
+/**
+ * `true` when the note is pinned (ALG-V08).
+ * @param {unknown} note
+ * @returns {boolean}
+ */
+function noteIsPinned(note) {
+  const source = isPlainObject(note) ? note : {};
+  return source.isPinned === true;
+}
+
+/**
+ * Id of a note (`id` or `noteId`).
+ * @param {unknown} note
+ * @returns {string}
+ */
+function noteIdOf(note) {
+  const source = isPlainObject(note) ? note : {};
+  return trimmedText(source.id) || trimmedText(source.noteId);
+}
+
+/**
+ * Milliseconds of the creation of a note (0 when they are unknown).
+ * @param {unknown} note
+ * @returns {number}
+ */
+function noteCreatedMillis(note) {
+  const source = isPlainObject(note) ? note : {};
+  const value = source.createdAt;
+  if (isPlainObject(value)) {
+    const toMillis = value.toMillis;
+    if (typeof toMillis === "function") {
+      const millis = toMillis.call(value);
+      if (typeof millis === "number" && Number.isFinite(millis)) return millis;
+    }
+    return 0;
+  }
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  return 0;
+}
+
+/**
+ * Sorts the notes: the pinned ones go first (ALG-V08) and the rest
+ * keep the creation order.
+ * @param {Array<Record<string, unknown>>} notes
+ * @returns {Array<Record<string, unknown>>}
+ */
+function sortNotes(notes) {
+  const list = Array.isArray(notes) ? notes : [];
+  return list.slice().sort((a, b) => {
+    const pinned = (noteIsPinned(b) ? 1 : 0) - (noteIsPinned(a) ? 1 : 0);
+    if (pinned !== 0) return pinned;
+    const created = noteCreatedMillis(a) - noteCreatedMillis(b);
+    if (created !== 0) return created;
+    return noteIdOf(a).localeCompare(noteIdOf(b), "es-ES");
+  });
+}
+
+/**
+ * Filters the notes in the client (ALG-V08, AC-V21): «Todas» shows
+ * every note, «Fijadas» only the pinned ones and the categories only
+ * their own. The filter never triggers a new query.
+ * @param {Array<Record<string, unknown>>} notes
+ * @param {string} filter
+ * @returns {Array<Record<string, unknown>>}
+ */
+function filterNotes(notes, filter) {
+  const list = Array.isArray(notes) ? notes : [];
+  const value = typeof filter === "string" ? filter : NOTES_FILTER_ALL;
+  if (value === NOTES_FILTER_PINNED) {
+    return sortNotes(list.filter((note) => noteIsPinned(note)));
+  }
+  if (value !== NOTES_FILTER_ALL) {
+    return sortNotes(list.filter((note) => noteCategory(note) === value));
+  }
+  return sortNotes(list);
+}
+
+/**
+ * Disposes the listeners owned by the note rows, so a repaint never
+ * accumulates listeners.
  * @returns {void}
  */
-function renderNotes(vinylId) {
-  // TODO(T-V10): implement the notes block.
+function disposeNoteScope() {
+  disposeScope(notesScope);
+  notesScope = [];
+}
+
+/**
+ * Creates (once) the retry button of a failed notes load. It has no
+ * id: the stable ids of `index.html` are never invented here.
+ *
+ * A button left by a previous mount is removed first, so the block
+ * never shows two retry buttons.
+ *
+ * @returns {HTMLElement|null}
+ */
+function ensureNotesRetryButton() {
+  if (els.detailNotesRetry) return els.detailNotesRetry;
+
+  const anchor = els.detailNotesError;
+  if (!anchor || !anchor.parentNode) return null;
+
+  const section = els.detailNotes;
+  const stale = section
+    ? section.querySelector('[data-vinyl-role="notes-retry"]')
+    : null;
+  if (stale) stale.remove();
+
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "btn btn--secondary";
+  button.setAttribute("data-vinyl-role", "notes-retry");
+  button.textContent = NOTES_RETRY_LABEL;
+  button.hidden = true;
+
+  anchor.parentNode.insertBefore(button, anchor.nextSibling);
+  els.detailNotesRetry = button;
+  cleanups.push(() => button.remove());
+  return button;
+}
+
+/**
+ * Busy state of the retry button: it is disabled and marked as busy
+ * while the new load is in flight.
+ * @param {boolean} busy
+ * @returns {void}
+ */
+function setNoteRetryBusy(busy) {
+  notesRetryBusy = busy;
+  if (!els.detailNotesRetry) return;
+  els.detailNotesRetry.disabled = busy;
+  els.detailNotesRetry.setAttribute("aria-busy", busy ? "true" : "false");
+}
+
+/**
+ * Enables or disables the controls of the notes block (UI-V07): the
+ * form and the filter stay disabled while the notes are loaded.
+ * @param {boolean} enabled
+ * @returns {void}
+ */
+function setNoteFormEnabled(enabled) {
+  const controls = [
+    els.noteSubmit,
+    els.noteCategory,
+    els.noteTrackRef,
+    els.noteContent,
+    els.detailNotesFilter,
+  ];
+  for (const control of controls) {
+    if (!control) continue;
+    control.disabled = !enabled;
+  }
+}
+
+/**
+ * Enables or disables the submit button of the note form while its
+ * write is in flight (AC-V21).
+ * @param {boolean} enabled
+ * @returns {void}
+ */
+function setNoteSubmitEnabled(enabled) {
+  if (!els.noteSubmit) return;
+  els.noteSubmit.disabled = !enabled;
+  els.noteSubmit.setAttribute("aria-busy", enabled ? "false" : "true");
+}
+
+/**
+ * Enables or disables the buttons of a note row while its write is in
+ * flight (AC-V21).
+ * @param {string} noteId
+ * @param {boolean} enabled
+ * @returns {void}
+ */
+function setNoteRowEnabled(noteId, enabled) {
+  const buttons = noteButtons.get(trimmedText(noteId));
+  if (!buttons) return;
+  for (const button of buttons) {
+    if (!button) continue;
+    button.disabled = !enabled;
+  }
+}
+
+/**
+ * Creates the row of a note from the template (UI-V08): the category
+ * chip, the «Pista A2» reference, the content and the actions (the
+ * pin with `aria-pressed` and the immediate delete).
+ * @param {unknown} note
+ * @returns {HTMLElement|null}
+ */
+function createNoteRow(note) {
+  const template = els.noteTemplate;
+  if (!template || !template.content) return null;
+  const root = template.content.firstElementChild;
+  if (!root) return null;
+
+  const source = isPlainObject(note) ? note : {};
+  const noteId = noteIdOf(note);
+  const row = root.cloneNode(true);
+  uniquifyIds(row, noteId === "" ? "note" : noteId);
+
+  const category = noteCategory(note);
+  const categoryNode = findRole(row, "category");
+  if (categoryNode) {
+    categoryNode.textContent =
+      labelOf(NOTE_CATEGORY_LABELS, category) ||
+      NOTE_CATEGORY_LABELS[NOTES_DEFAULT_CATEGORY];
+    categoryNode.setAttribute("data-category", category);
+  }
+
+  const trackRef = trimmedText(source.trackRef);
+  const trackNode = findRole(row, "trackref");
+  if (trackNode) {
+    trackNode.textContent = trackRef === "" ? "" : `Pista ${trackRef}`;
+    setVisible(trackNode, trackRef !== "");
+  }
+
+  const contentNode = findRole(row, "content");
+  if (contentNode) {
+    contentNode.textContent = trimmedText(source.content);
+  }
+
+  const pinned = noteIsPinned(note);
+  const pinNode = findRole(row, "pin");
+  if (pinNode) {
+    pinNode.setAttribute("aria-pressed", pinned ? "true" : "false");
+    pinNode.textContent = pinned ? "Quitar fijar" : "Fijar";
+    pinNode.setAttribute(
+      "aria-label",
+      pinned ? "Quitar el alfiler de la nota" : "Fijar la nota"
+    );
+    on(
+      pinNode,
+      "click",
+      () => {
+        void handleNotePinToggle(noteId);
+      },
+      notesScope
+    );
+  }
+
+  const deleteNode = findRole(row, "delete");
+  if (deleteNode) {
+    deleteNode.textContent = "Eliminar";
+    deleteNode.setAttribute("aria-label", "Eliminar la nota");
+    on(
+      deleteNode,
+      "click",
+      () => {
+        void handleNoteDelete(noteId);
+      },
+      notesScope
+    );
+  }
+
+  const buttons = [];
+  if (pinNode) buttons.push(pinNode);
+  if (deleteNode) buttons.push(deleteNode);
+  noteButtons.set(noteId, buttons);
+  // A row with a write in flight keeps its buttons disabled (AC-V21).
+  const busy = notesBusy.has(noteId);
+  for (const button of buttons) button.disabled = busy;
+
+  return row;
+}
+
+/**
+ * Paints the notes block of the detail (UI-V07, UI-V08, ALG-V08): the
+ * counter, the filtered rows and the empty and error states. The state
+ * is always read from `notesState`, so the paint never depends on a
+ * vinyl id passed by the caller.
+ * @returns {void}
+ */
+function renderNotes() {
+  setText(els.detailNotesCount, formatNoteCount(notesState.notes.length));
+
+  // The listeners of the previous rows are disposed before the new
+  // ones are created, so a repaint never accumulates listeners.
+  disposeNoteScope();
+
+  const visible = filterNotes(notesState.notes, notesState.filter);
+  clearNode(els.detailNotesList);
+  noteButtons = new Map();
+  for (const note of visible) {
+    const row = createNoteRow(note);
+    if (row && els.detailNotesList) els.detailNotesList.appendChild(row);
+  }
+
+  const failed = notesState.failed;
+  const loading = notesState.loading;
+
+  // The Spanish texts of the states are always written, so they never
+  // depend on the markup of `index.html` (UI-V07).
+  setText(els.detailNotesError, NOTES_LOAD_ERROR_MESSAGE);
+  setVisible(els.detailNotesError, failed);
+
+  setText(els.detailNotesEmpty, NOTES_EMPTY_MESSAGE);
+  setVisible(
+    els.detailNotesEmpty,
+    !failed && !loading && notesState.notes.length === 0
+  );
+
+  setText(els.detailNotesFilterEmpty, NOTES_FILTER_EMPTY_MESSAGE);
+  setVisible(
+    els.detailNotesFilterEmpty,
+    !failed && !loading && notesState.notes.length > 0 && visible.length === 0
+  );
+
+  // The retry only appears when the load failed (UI-V07).
+  if (els.detailNotesRetry) setVisible(els.detailNotesRetry, failed);
+}
+
+/**
+ * Resets the notes block: the detail is closed or another vinyl is
+ * opened.
+ * @returns {void}
+ */
+function resetNotes() {
+  notesToken += 1;
+  notesState = createNotesState();
+  notesBusy = new Set();
+  notesRetryBusy = false;
+  disposeNoteScope();
+  noteButtons = new Map();
+  clearNode(els.detailNotesList);
+  // The form and the filter stay disabled until the notes are loaded.
+  setNoteFormEnabled(false);
+  setText(els.detailNotesCount, formatNoteCount(0));
+  setText(els.detailNotesError, "");
+  setVisible(els.detailNotesError, false);
+  setText(els.detailNotesEmpty, NOTES_EMPTY_MESSAGE);
+  setVisible(els.detailNotesEmpty, false);
+  setText(els.detailNotesFilterEmpty, NOTES_FILTER_EMPTY_MESSAGE);
+  setVisible(els.detailNotesFilterEmpty, false);
+  // The retry of a failed load is hidden with the rest of the block.
+  if (els.detailNotesRetry) {
+    setVisible(els.detailNotesRetry, false);
+    setNoteRetryBusy(false);
+  }
+}
+
+/**
+ * Resets the filter of the notes to «Todas».
+ * @returns {void}
+ */
+function resetNotesFilter() {
+  notesState.filter = NOTES_FILTER_ALL;
+  setControlValue(els.detailNotesFilter, NOTES_FILTER_ALL);
+}
+
+/**
+ * Loads the notes of a vinyl lazily (ALG-V08, AC-V39): the query only
+ * runs when the detail of a vinyl of the collection is opened, never
+ * when the collection is rendered.
+ * @param {string} vinylId
+ * @returns {Promise<void>}
+ */
+async function loadDetailNotes(vinylId) {
+  const id = trimmedText(vinylId);
+  const token = ++notesToken;
+  const filter = notesState.filter;
+  notesState = createNotesState();
+  notesState.filter = filter;
+  notesState.vinylId = id;
+  notesState.loading = id !== "";
+  // The form and the filter stay disabled until the load settles.
+  setNoteFormEnabled(id === "");
+  renderNotes();
+
+  if (id === "") {
+    if (token === notesToken) setNoteFormEnabled(true);
+    return;
+  }
+
+  if (!loadNotes) {
+    if (token !== notesToken) return;
+    notesState.loading = false;
+    notesState.failed = true;
+    renderNotes();
+    setNoteFormEnabled(true);
+    return;
+  }
+
+  let result = null;
+  try {
+    result = await loadNotes(id);
+  } catch (error) {
+    if (token !== notesToken) return;
+    notesState.loading = false;
+    notesState.failed = true;
+    renderNotes();
+    setNoteFormEnabled(true);
+    return;
+  }
+  if (token !== notesToken) return;
+
+  const notes = Array.isArray(result) ? result : [];
+  notesState.notes = notes.filter((item) => isPlainObject(item));
+  notesState.loading = false;
+  notesState.failed = false;
+  renderNotes();
+  setNoteFormEnabled(true);
+}
+
+/**
+ * Applies the filter of the notes (ALG-V08, AC-V21): the filter is
+ * local, so it never triggers a new query.
+ * @returns {void}
+ */
+function handleNotesFilterChange() {
+  const value = els.detailNotesFilter
+    ? controlValue(els.detailNotesFilter)
+    : NOTES_FILTER_ALL;
+  notesState.filter = value === "" ? NOTES_FILTER_ALL : value;
+  renderNotes();
+}
+
+/**
+ * Repeats the load of the notes after a failure (UI-V07). The retry
+ * only runs for the vinyl of the open detail and never overlaps with
+ * another retry.
+ * @returns {Promise<void>}
+ */
+async function handleNotesRetry() {
+  if (notesRetryBusy) return;
+
+  const vinylId = trimmedText(notesState.vinylId);
+  if (vinylId === "") return;
+
+  notesRetryBusy = true;
+  setNoteRetryBusy(true);
+  try {
+    await loadDetailNotes(vinylId);
+  } finally {
+    notesRetryBusy = false;
+    setNoteRetryBusy(false);
+  }
+}
+
+/**
+ * Shows or hides the validation error of the note form
+ * (`role="alert"`).
+ * @param {string} message
+ * @returns {void}
+ */
+function setNoteError(message) {
+  if (!els.noteError) return;
+  const text = typeof message === "string" ? message : "";
+  if (text !== "") els.noteError.textContent = text;
+  els.noteError.hidden = text === "";
+}
+
+/**
+ * Spanish message of a failed write of a note (ALG-V08). The message is
+ * always the fixed one: the raw message of the error is never shown.
+ * @returns {string}
+ */
+function noteErrorMessage() {
+  return NOTE_WRITE_ERROR_MESSAGE;
+}
+
+/**
+ * Category chosen in the note form («Escucha / General» by default).
+ * @returns {string}
+ */
+function noteFormCategory() {
+  const value = trimmedText(
+    els.noteCategory ? controlValue(els.noteCategory) : ""
+  );
+  return labelOf(NOTE_CATEGORY_LABELS, value) !== ""
+    ? value
+    : NOTES_DEFAULT_CATEGORY;
+}
+
+/**
+ * Empties the note form after a successful save.
+ * @returns {void}
+ */
+function resetNoteForm() {
+  setControlValue(els.noteCategory, NOTES_DEFAULT_CATEGORY);
+  setControlValue(els.noteTrackRef, "");
+  setControlValue(els.noteContent, "");
+  setNoteError("");
+}
+
+/**
+ * Id of a note created by the repository (the id of the document).
+ * @param {unknown} result
+ * @returns {string}
+ */
+function createdNoteId(result) {
+  if (typeof result === "string") return trimmedText(result);
+  if (isPlainObject(result)) {
+    return trimmedText(result.id) || trimmedText(result.noteId);
+  }
+  return "";
+}
+
+/**
+ * Validates and saves a note (ALG-V08, AC-V20): an empty content
+ * shows «Escribe la nota.» and never creates a document.
+ * @returns {Promise<void>}
+ */
+async function handleNoteSubmit() {
+  const vinylId = trimmedText(notesState.vinylId) || trimmedText(detail.docId);
+  if (vinylId === "") return;
+
+  const content = trimmedText(
+    els.noteContent ? controlValue(els.noteContent) : ""
+  );
+  if (content === "") {
+    setNoteError(NOTE_CONTENT_ERROR_MESSAGE);
+    return;
+  }
+  setNoteError("");
+
+  if (!addNote) {
+    setNoteError(NOTES_UNAVAILABLE_MESSAGE);
+    return;
+  }
+
+  const category = noteFormCategory();
+  const trackRef = trimmedText(
+    els.noteTrackRef ? controlValue(els.noteTrackRef) : ""
+  );
+
+  // The submit button is disabled while the write is in flight, so a
+  // double click never creates two notes (AC-V20).
+  setNoteSubmitEnabled(false);
+  let created = null;
+  try {
+    created = await addNote(vinylId, {
+      content,
+      category,
+      trackRef: trackRef === "" ? null : trackRef,
+    });
+  } catch (error) {
+    setNoteError(noteErrorMessage());
+    setNoteSubmitEnabled(true);
+    return;
+  }
+
+  // The detail may have changed while the write was in flight (the
+  // dialog was closed or another vinyl was opened): the answer is
+  // discarded and the state of the new vinyl is never touched.
+  if (trimmedText(notesState.vinylId) !== vinylId) {
+    setNoteSubmitEnabled(true);
+    return;
+  }
+
+  resetNoteForm();
+  setNoteSubmitEnabled(true);
+
+  const noteId = createdNoteId(created);
+  if (noteId === "") {
+    // The repository did not return the id of the new note: the list
+    // is read again (the only load outside the opening of the detail).
+    await loadDetailNotes(vinylId);
+    return;
+  }
+
+  // The new note is added to the list in the client, so the notes of
+  // the detail are not read twice (ALG-V08, AC-V39).
+  notesState.notes = [
+    ...notesState.notes,
+    {
+      id: noteId,
+      noteId,
+      category,
+      trackRef: trackRef === "" ? null : trackRef,
+      content,
+      isPinned: false,
+      createdAt: Date.now(),
+    },
+  ];
+  renderNotes();
+}
+
+/**
+ * Toggles the pin of a note (ALG-V08, AC-V21): the write is immediate
+ * and it never touches the pending changes of the «Guardar» block.
+ * @param {string} noteId
+ * @returns {Promise<void>}
+ */
+async function handleNotePinToggle(noteId) {
+  const id = trimmedText(noteId);
+  const vinylId = trimmedText(notesState.vinylId);
+  if (id === "" || vinylId === "") return;
+
+  if (!toggleNotePin) {
+    setNoteError(NOTES_UNAVAILABLE_MESSAGE);
+    return;
+  }
+
+  let result = null;
+  notesBusy.add(id);
+  setNoteRowEnabled(id, false);
+  try {
+    result = await toggleNotePin(vinylId, id);
+  } catch (error) {
+    // The detail may have changed while the write was in flight: the
+    // failure of the old vinyl never paints over the new one (AC-V21).
+    const stale = trimmedText(notesState.vinylId) !== vinylId;
+    if (!stale) setNoteError(NOTE_WRITE_ERROR_MESSAGE);
+    notesBusy.delete(id);
+    // A stale row is never re-enabled: its buttons belong to a repaint
+    // of another vinyl and could unlock a different in-flight note.
+    if (!stale) setNoteRowEnabled(id, true);
+    return;
+  }
+
+  // The detail may have changed while the write was in flight: the
+  // answer belongs to another vinyl and is discarded.
+  if (trimmedText(notesState.vinylId) !== vinylId) {
+    notesBusy.delete(id);
+    return;
+  }
+
+  // The repository returns the new state of the alfiler. When it does
+  // not, the local value is toggled (AC-V21).
+  const current = notesState.notes.find((note) => noteIdOf(note) === id);
+  const fallback = current ? !noteIsPinned(current) : false;
+  const pinned =
+    isPlainObject(result) && typeof result.isPinned === "boolean"
+      ? result.isPinned
+      : fallback;
+
+  notesState.notes = notesState.notes.map((note) => {
+    if (noteIdOf(note) !== id) return note;
+    return { ...note, isPinned: pinned };
+  });
+  notesBusy.delete(id);
+  renderNotes();
+}
+
+/**
+ * Deletes a note (ALG-V08, AC-V21): the write is immediate and the
+ * list is repainted without a new query.
+ * @param {string} noteId
+ * @returns {Promise<void>}
+ */
+async function handleNoteDelete(noteId) {
+  const id = trimmedText(noteId);
+  const vinylId = trimmedText(notesState.vinylId);
+  if (id === "" || vinylId === "") return;
+
+  if (!deleteNote) {
+    setNoteError(NOTES_UNAVAILABLE_MESSAGE);
+    return;
+  }
+
+  notesBusy.add(id);
+  setNoteRowEnabled(id, false);
+  try {
+    await deleteNote(vinylId, id);
+  } catch (error) {
+    // The detail may have changed while the write was in flight: the
+    // failure of the old vinyl never paints over the new one (AC-V21).
+    const stale = trimmedText(notesState.vinylId) !== vinylId;
+    if (!stale) setNoteError(NOTE_DELETE_ERROR_MESSAGE);
+    notesBusy.delete(id);
+    // A stale row is never re-enabled: its buttons belong to a repaint
+    // of another vinyl and could unlock a different in-flight note.
+    if (!stale) setNoteRowEnabled(id, true);
+    return;
+  }
+
+  // The detail may have changed while the write was in flight: the
+  // list of the new vinyl is never touched.
+  if (trimmedText(notesState.vinylId) !== vinylId) {
+    notesBusy.delete(id);
+    return;
+  }
+
+  notesState.notes = notesState.notes.filter((note) => noteIdOf(note) !== id);
+  notesBusy.delete(id);
+  renderNotes();
 }
 
 /* ------------------------------------------------------------------ */
@@ -3468,6 +4314,11 @@ export function unmountVinyls() {
   detail = createDetailState();
   detailTrigger = null;
   detailLoadToken += 1;
+  // The notes of the detail are reset, so the next mount never shows
+  // the notes of another vinyl.
+  resetNotes();
+  // The retry button of the notes is created again by the next mount.
+  els.detailNotesRetry = null;
   // The guard tokens are bumped, so the answers still in flight never
   // paint over the next mount.
   collectionToken += 1;
