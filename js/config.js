@@ -58,6 +58,14 @@ export const GOOGLE_BOOKS_API_KEY = "AIzaSyBdJP-4nKDkmJ2EGhngtXgqeaXAAMtZPi0";
 // MusicBrainz) and the Steam integration stays unavailable.
 export const PROXY_URL = "https://steam-proxy.joserralp.workers.dev";
 
+// Discogs token rotation (SEC-PX07, AC-PX26, REQ-PX11): the legacy Discogs
+// token that was committed to this file in e57a2f9 is considered compromised
+// (it was published on GitHub). Revoke/rotate it in Discogs BEFORE deploying
+// this client change; the new value must live only as a Worker secret, set via
+// `wrangler secret put DISCOGS_TOKEN`. History rewrite (BFG/filter-repo) is
+// optional: if it is skipped, rotation is the accepted mitigation. Never print
+// or hint at the old token value.
+
 // Deprecated compatibility alias. gamesApiClient still reads STEAM_PROXY_URL;
 // do not add new uses, import PROXY_URL instead.
 export const STEAM_PROXY_URL = PROXY_URL;

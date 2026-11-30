@@ -853,7 +853,22 @@ cambio de repositorio es el export nuevo `syncSteamPlaytime`.
    hallazgos (waiver: `tests/vinyls/helpers.mjs` aún con `DISCOGS_TOKEN`,
    migración de T-PX08). Smoke AC-PX16/AC-PX17 PASS; `node --check` OK;
    UTF-8 sin BOM; commit local sin `git push`. Cerrada; liberada #195
-   (T-PX07) con etiqueta `ready`.
+    (T-PX07) con etiqueta `ready`.
+- T-PX07 (#195) completada: `DISCOGS_TOKEN`/`IGDB_PROXY_URL` ausentes de
+   `js/` (0 apariciones, retirada de T-PX06) y nota de rotación
+   SEC-PX07/AC-PX26/REQ-PX11 añadida en `js/config.js` junto a `PROXY_URL`
+   (+8 líneas, solo comentario): token de `e57a2f9` comprometido,
+   revocar/rotar en Discogs ANTES de desplegar, valor nuevo solo vía
+   `wrangler secret put DISCOGS_TOKEN`, BFG/filter-repo opcional con la
+   rotación como mitigación aceptada, sin imprimir el valor. Exports y
+   valores byte-idénticos (REM-PX01); AC-PX18 verificado en
+   `js/vinyls/vinylsApiClient.js` sin tocar el fichero (NO_TOKEN antes de
+   construir URL, 0 fetch); AC-PX21 UTF-8 sin BOM sin mojibake;
+   code-reviewer APPROVED sin hallazgos. Waivers: rotación real pendiente
+   de confirmación del usuario antes del despliegue; migración de
+   `tests/vinyls/*` (AC-PX18 en tests) es de T-PX08. Commit local sin
+   `git push`. Cerrada; liberada #196 (T-PX08) con etiqueta `ready`
+   (dependencias T-PX06 y T-PX07 cerradas).
 
 ## Cambio «dlc-rawg-resolve» (DLCs por título) — delta en curso
 
