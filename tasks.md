@@ -763,7 +763,16 @@ cambio de repositorio es el export nuevo `syncSteamPlaytime`.
    vigentes: AC-V30/AC-V31 (reglas desplegadas), AC-V34 + «render ≤1 s»
    (documentados en el PR) y dry-run de T-V14/T-V15 (patrón T-G14). Cerrada;
    delta `vinyls` completo. Sin más issues listas en GitHub.
-
+- Delta `openspec/changes/proxy-unificado/` aprobado (30/11/2026, tras 1 ronda
+  de fixes de spec-review: 2 HIGH + 6 MED + 2 LOW): T-PX01..T-PX09 añadidas a
+  este fichero (estado `todo`) y en GitHub Issues con etiqueta `ready` para
+  T-PX01 y `blocked` para las dependientes (cadena única de
+  `cloudflare/proxy/src/index.js`). Mapa de issues (cambio `proxy-unificado`):
+  T-PX01=#189, T-PX02=#190, T-PX03=#191, T-PX04=#192, T-PX05=#193,
+  T-PX06=#194, T-PX07=#195, T-PX08=#196, T-PX09=#197. Las issues bloqueadas
+  se liberan cerrando su dependencia. Bloqueante de negocio
+  (SEC-PX07/AC-PX26): revocar/rotar el token de Discogs comprometido en
+  e57a2f9 antes de desplegar el cambio de cliente.
 
 ## Cambio «dlc-rawg-resolve» (DLCs por título) — delta en curso
 
@@ -869,3 +878,29 @@ cerrarse vista y estado; T-V21 cierra el delta. Ejecución de suites:
 | T-V19 | dev-backend | `tests/vinyls/ac-v24-nav-vinyls.test.mjs` | REQ-V17, NFR-V07, AC-V24, AC-V25 | T-V13 | Suite de navegación (patrón `tests/books/ac-b24-nav-books.test.mjs`): `#nav-vinyls` muestra `#vinyls-section` y oculta las 4 secciones previas (AC-V24), `#app-empty` se oculta y reaparece con el toggle (AC-V25), sin errores de consola; suite en verde | done (7/7 en verde: muestra `#vinyls-section`, oculta las 4 secciones previas, `aria-expanded` sincronizado, contadores mount/unmount, `#app-empty` restaurado con texto intacto, 0 errores de consola; dobles de `vinylsView` consistentes con las suites previas; code-reviewer APPROVED sin hallazgos; suite `tests/vinyls/` 92/92; UTF-8 sin BOM) |
 | T-V20 | tech-lead | `js/vinyls/vinylsState.js` (benchmark, sin cambios de API) | NFR-V01, ALG-V01, ALG-V02 | T-V05, T-V09, T-V13 | Benchmark con 500 documentos sintéticos sobre `computeVinylsStats`, `filterVinyls` y `sortVinyls`: p95 ≤100 ms (`performance.now()`, 20 repeticiones) y render inicial de `#vinyls-section` ≤1 s tras pulsar «Vinilos»; valores anotados en el PR; sin regresiones AC-V26, AC-V27 ni AC-V28; API exportada de `vinylsState.js` intacta (cierre de la cadena T-V05..T-V20) | done (p95 VINYLS_BENCH=1: stats 2,97 ms, filter 18,87 ms, sort 21,57 ms, presupuesto ≤100 ms; render inicial de `#vinyls-section` = 775-775,5 ms con 500 tarjetas en Chrome headless con repository/API stubbeados, presupuesto ≤1 s, harness ad-hoc en temp no commiteado; sección interna no exportada con LCG semillado, warmup + 20 reps y p95 nearest-rank; 1 ronda de fixes LOW —`complete` compara con el parámetro `repetitions` y no con la constante—; API exportada intacta; suite `vinylsState` 13/13 en verde; `node --check` OK; UTF-8 sin BOM) |
 | T-V21 | code-reviewer | (solo lectura) `openspec/changes/vinyls/*.md` + `git diff` | todos los `*-V*` | T-V13, T-V14, T-V15, T-V16, T-V17, T-V18, T-V19, T-V20 | Auditoría sin hallazgos abiertos de ambigüedad/testabilidad/cobertura AC (AC-V01..AC-V42 con tarea propietaria); cero inconsistencias de IDs entre specs-delta y tasks; cero tildes rotas o BOM | done (APPROVED sin rondas de fix: cobertura AC-V01..AC-V42 42/42 con tarea propietaria en las dos tablas; cero inconsistencias de IDs entre specs-delta y las dos tablas; reglas owner-only de vinyls sin `isValid*` verificadas; cero BOM/mojibake; diff pendiente del delta (sincronización de estados T-V01/T-V09) consistente con la raíz; waivers vigentes anotados en el Estado del delta) |
+
+## Cambio «proxy-unificado» (Worker Cloudflare: Steam + IGDB + Discogs) — delta aprobado
+
+Fuente de verdad: `openspec/changes/proxy-unificado/specs-delta.md` (namespace
+`PX`). Reemplaza al proxy Steam actual por un Worker único con rutas `/steam/*`,
+`/igdb/*` y `/discogs/*`; los secretos (`STEAM_API_KEY`, `IGDB_CLIENT_ID`,
+`IGDB_CLIENT_SECRET`, `DISCOGS_TOKEN`) viven solo en Cloudflare
+(`wrangler secret put`), nunca en el repo. T-PX01..T-PX05 comparten
+`cloudflare/proxy/src/index.js`: en cadena, no en paralelo. T-PX06 y T-PX07
+comparten `js/config.js` (segunda cadena). MOD del delta `vinyls`
+(REQ-V01, API-V01/V02/V06, AC-V01/V02/V03/V06/V07): Discogs deja de usar el
+token del cliente y pasa por el proxy. Referencia del proxy Steam original:
+`cloudflare/steam-proxy-original.js` (código verbatim del usuario). Specs
+citadas por ID (`rg "API-PX01" openspec/changes/proxy-unificado/`).
+
+| Task | Owner | Files | Spec refs | Depends | Done when (resumen BDD) | Status |
+|---|---|---|---|---|---|---|
+| T-PX01 | devops | `cloudflare/proxy/wrangler.toml`, `cloudflare/proxy/src/index.js` | REQ-PX01, D-PX01, AC-PX01, AC-PX20 | — | Scaffolding del Worker (`personal-tracker-proxy`): fetch handler con dispatch por path, esqueleto de rutas `/steam/*`, `/igdb/*`, `/discogs/*`, var `ALLOWED_ORIGIN` documentada en `wrangler.toml` (sin valores de secretos en ficheros); `node --check` OK; UTF-8 sin BOM | todo |
+| T-PX02 | dev-backend | `cloudflare/proxy/src/index.js` | API-PX01..PX04, ALG-PX01, ALG-PX02, NFR-PX05, REQ-PX02, REQ-PX09, AC-PX02..PX07, AC-PX24 | T-PX01 | Rutas Steam portadas con paridad del original (`cloudflare/steam-proxy-original.js`): health `GET /`, `GET /login` (OpenID redirect), `GET /callback` (verificación `check_authentication` ⇒ redirect `#/steam-callback?steamid=…`), `GET /owned?steamid=` con normalización `{total, games[{appid,name,playtimeHours,lastPlayedAt}]}`, errores y mensajes es idénticos (400/403/404/500/502); tests offline con fetch simulado | todo |
+| T-PX03 | dev-backend | `cloudflare/proxy/src/index.js` | API-PX05, API-PX08..PX10, ALG-PX04, NFR-PX04, REQ-PX03, AC-PX08..PX10, AC-PX23, AC-PX25 | T-PX02 | Ruta `/igdb/*`: passthrough POST fijo a api.igdb.com con `Client-ID` + `Authorization: Bearer` del token Twitch OAuth (`IGDB_CLIENT_ID`/`IGDB_CLIENT_SECRET`), token cacheado en memoria hasta `expires_in`; 400 sin path; 401/429 mapeados; sin secretos en logs/respuestas | todo |
+| T-PX04 | dev-backend | `cloudflare/proxy/src/index.js` | API-PX06, API-PX09, API-PX11, ALG-PX03, SEC-PX05, NFR-PX04, REQ-PX04, AC-PX11, AC-PX12 | T-PX03 | Ruta `/discogs/*`: passthrough a api.discogs.com añadiendo `Authorization: Discogs token=` desde el secret `DISCOGS_TOKEN`; soporta `/release/{id}` y `/releases/{id}`; mapeo 401/404/429; lista blanca de métodos; el valor del token nunca aparece en respuestas ni logs | todo |
+| T-PX05 | devops | `cloudflare/proxy/src/index.js`, `cloudflare/proxy/wrangler.toml` | SEC-PX01..PX03, API-PX07, REQ-PX06, NFR-PX01, AC-PX13..PX15 | T-PX04 | CORS fail-closed con lista blanca `ALLOWED_ORIGIN` (dominio propio + `http://localhost:5500`; divergencia declarada del original, que fallaba abierto); timeout 10 s upstream con AbortController; OPTIONS 204; 403 origen no permitido; cero filtración de secretos | todo |
+| T-PX06 | dev-backend | `js/config.js`, `js/vinyls/vinylsApiClient.js` | REQ-PX05, REQ-PX07, D-PX08, API-PX11, AC-PX16, AC-PX17 | T-PX05 | `PROXY_URL` único en `js/config.js` (sustituye `STEAM_PROXY_URL`/`IGDB_PROXY_URL`); `js/games/gamesApiClient.js` usa el proxy nuevo; cliente de vinilos enruta Discogs vía `PROXY_URL` (MusicBrainz directo); sin referencias a `api.discogs.com` desde el navegador | todo |
+| T-PX07 | tech-lead | `js/config.js` | SEC-PX04, SEC-PX07, REQ-PX08, REQ-PX11, NFR-PX02, AC-PX18, AC-PX21, AC-PX26 | T-PX06 | `DISCOGS_TOKEN` retirado del cliente; bloqueante de negocio resuelto: token comprometido en e57a2f9 revocado/rotado antes de desplegar (SEC-PX07); limpieza de historial anotada (BFG o rotación como mitigación); UTF-8 sin BOM | todo |
+| T-PX08 | qa-engineer | `tests/vinyls/`, `tests/proxy/` | REQ-PX10, AC-PX19, AC-V01 | T-PX06, T-PX07 | Suites actualizadas y en verde sin red con fetch simulado (`mock.module`): tests que citaban `DISCOGS_TOKEN` migrados a `PROXY_URL` con cortocircuito `NO_TOKEN` antes de construir URL; pruebas de rutas Worker (health/login/owned/igdb/discogs) con dobles | todo |
+| T-PX09 | devops | `cloudflare/proxy/README.md` | NFR-PX06, NFR-PX07, SEC-PX01, AC-PX22, AC-PX27 | T-PX05 | README de despliegue: `wrangler deploy`, `wrangler secret put` de los 4 secretos (nombres, nunca valores), `ALLOWED_ORIGIN`, rotación e higiene de secretos; cero secretos en el árbol del repo (verificado con grep) | todo |
