@@ -28,11 +28,17 @@
 //     seven sort keys (default «Fecha de añadido»), the counter
 //     («1 vinilo» / «N vinilos») and the cards of the collection
 //     with their favorite toggle (`aria-pressed`).
+//   - T-V09 (UI-V06, ALG-V04, ALG-V06, ALG-V12, REQ-V06..V08,
+//     REQ-V10): the detail dialog `<dialog id="vinyl-detail">` with
+//     the metadata of the release (tolerant to a 404), the tracking
+//     and the inventory block, the immediate writes (state, favorite,
+//     Goldmine conditions and shelves), the «Guardar» block (date,
+//     price, currency, estimated value, rating, review and tags),
+//     the «Actualizar datos» cache, the «Editar» and the «Eliminar»
+//     entries and the «Cambios sin guardar» warning.
 //
 // Scope of the next tasks of the chain (inert stubs, see the
 // `TODO(T-Vxx)` markers):
-//   - T-V09 (UI-V06, ALG-V06, ALG-V12): the detail dialog
-//     `<dialog id="vinyl-detail">`.
 //   - T-V10 (UI-V07, UI-V08, ALG-V08): the «Notas del Vinilo» block.
 //   - T-V11 (UI-V09, ALG-V13): the tracklist of the detail.
 //   - T-V12 (UI-V10, UI-V11, ALG-V09, ALG-V13): «Mis Estanterías» and
@@ -44,9 +50,13 @@
 // registered here is removed again by `unmountVinyls`.
 // =============================================================
 
-import { isDiscogsConfigured, searchVinyls } from "./vinylsApiClient.js";
+import {
+  isDiscogsConfigured,
+  searchVinyls,
+} from "./vinylsApiClient.js";
 
 import {
+  CONDITION_LABELS,
   DECADE_OPTIONS,
   OWNERSHIP_LABELS,
   SORT_OPTIONS,
@@ -54,8 +64,10 @@ import {
   computeVinylsStats,
   filterVinyls,
   findDuplicateVinyl,
+  parsePrice,
   parseReleaseYear,
   parseRpm,
+  parseUserRating,
   sortVinyls,
 } from "./vinylsState.js";
 
@@ -268,6 +280,96 @@ const currencyFormatter = new Intl.NumberFormat("es-ES", {
 });
 
 /* ------------------------------------------------------------------ */
+/* Detail dialog (UI-V06, T-V09)                                        */
+/* ------------------------------------------------------------------ */
+
+/** Title shown while the data of the detail is loaded (AC-V04). */
+const DETAIL_LOADING_TITLE = "Cargando…";
+
+/** Label of the link to the Discogs catalog (UI-V06). */
+const DETAIL_CATALOG_LINK_DISCOGS = "Ver en Discogs";
+
+/** Label of the link to the MusicBrainz catalog (UI-V06). */
+const DETAIL_CATALOG_LINK_MUSICBRAINZ = "Ver en MusicBrainz";
+
+/** Label of the favorite button of the detail (AC-V18). */
+const DETAIL_FAVORITE_LABEL = "Marcar como favorito";
+
+/** Label of the favorite button when the vinyl is already a favorite. */
+const DETAIL_UNFAVORITE_LABEL = "Quitar favorito";
+
+/** Confirmation of the deletion of a vinyl (UI-V06). */
+const DETAIL_DELETE_CONFIRM_MESSAGE =
+  "¿Eliminar este vinilo de tu colección?";
+
+/** Confirmation asked when the detail is closed with pending changes. */
+const DETAIL_DISCARD_CONFIRM_MESSAGE = "¿Cerrar sin guardar los cambios?";
+
+/** Notice of the pending changes of «Guardar» (AC-V35, UI-V06). */
+const DETAIL_DIRTY_MESSAGE = "Cambios sin guardar";
+
+/** Notice shown after the «Guardar» block is written (AC-V15). */
+const DETAIL_SAVE_SUCCESS_MESSAGE = "Cambios guardados.";
+
+/** Notice shown after the catalog data is reloaded (AC-V32). */
+const DETAIL_REFRESH_SUCCESS_MESSAGE = "Datos actualizados.";
+
+/** Notice shown when the reload brings no new data (AC-V32). */
+const DETAIL_REFRESH_EMPTY_MESSAGE =
+  "No hay datos nuevos para este vinilo.";
+
+/** Notice shown after a vinyl is deleted (UI-V06). */
+const DETAIL_DELETE_SUCCESS_MESSAGE = "Vinilo eliminado de tu colección.";
+
+/** Notice shown when the pending changes are discarded (AC-V35). */
+const DETAIL_DISCARD_MESSAGE = "Se han descartado los cambios sin guardar.";
+
+/** Error shown when a write of the detail fails (ALG-V12). */
+const DETAIL_WRITE_ERROR_MESSAGE = "No se pudo guardar el vinilo.";
+
+/** Error shown when the document of the detail cannot be read (AC-V04). */
+const DETAIL_LOAD_ERROR_MESSAGE =
+  "No se pudieron cargar los datos del vinilo.";
+
+/** Error shown when the reload of the metadata fails (ALG-V06). */
+const DETAIL_REFRESH_ERROR_MESSAGE =
+  "No se pudieron actualizar los datos del vinilo.";
+
+/** Notice shown when the vinyl is not in the collection yet. */
+const DETAIL_NOT_IN_COLLECTION_MESSAGE =
+  "Este vinilo todavía no está en tu colección.";
+
+/** Notice shown when the user has no shelves yet (DB-V03). */
+const DETAIL_NO_COLLECTIONS_MESSAGE = "Todavía no tienes estanterías.";
+
+/**
+ * Exact message of an invalid price (ALG-V04, AC-V12). It is the same
+ * text thrown by `parsePrice`, so the notice of the browser (a
+ * `number` input with a text it cannot read) and the one of the
+ * parser never differ.
+ */
+const DETAIL_PRICE_ERROR_MESSAGE =
+  "Introduce un precio válido, mayor o igual a 0.";
+
+/**
+ * Exact message of an invalid rating (ALG-V04, AC-V16). It is the same
+ * text thrown by `parseUserRating`.
+ */
+const DETAIL_RATING_ERROR_MESSAGE =
+  "Introduce una nota entre 0 y 10, en medios puntos.";
+
+/**
+ * Options of the Goldmine scale (UI-V12, AC-V13): «Sin especificar»
+ * (`""`) plus M, NM, VG+, VG, G+, G, F and P with their Spanish
+ * labels.
+ */
+const CONDITION_OPTIONS = Object.freeze(
+  Object.keys(CONDITION_LABELS).map((key) =>
+    Object.freeze({ value: key, label: CONDITION_LABELS[key] })
+  )
+);
+
+/* ------------------------------------------------------------------ */
 /* Repository contract (T-V06, written in parallel)                    */
 /* ------------------------------------------------------------------ */
 
@@ -311,6 +413,50 @@ const listVinyls = resolveRepositoryFunction([
 
 /** Immediate favorite write of a card of the collection (ALG-V12). */
 const setFavorite = resolveRepositoryFunction(["setFavorite"]);
+
+/** Immediate ownership write with the AC-V11 `acquiredAt` rule. */
+const setOwnershipStatus = resolveRepositoryFunction(["setOwnershipStatus"]);
+
+/** Immediate Goldmine write of the media (AC-V15). */
+const setConditionMedia = resolveRepositoryFunction([
+  "setConditionMedia",
+  "setCondition",
+]);
+
+/** Immediate Goldmine write of the sleeve (AC-V15). */
+const setConditionSleeve = resolveRepositoryFunction([
+  "setConditionSleeve",
+  "setCondition",
+]);
+
+/** Write of the «Guardar» block (ALG-V12, AC-V15, AC-V17). */
+const updatePersonal = resolveRepositoryFunction([
+  "updatePersonal",
+  "savePersonal",
+]);
+
+/** Assignment of the complete set of shelves of a vinyl (DB-V01). */
+const setCollections = resolveRepositoryFunction([
+  "setCollections",
+  "setVinylCollections",
+]);
+
+/** Immediate shelf toggle of a vinyl (ALG-V09, AC-V23). */
+const toggleVinylCollection = resolveRepositoryFunction([
+  "toggleVinylCollection",
+]);
+
+/** Detail cache of the metadata (ALG-V06, AC-V32). */
+const ensureDetailCached = resolveRepositoryFunction(["ensureDetailCached"]);
+
+/** One-shot read of a vinyl of the collection. */
+const getVinyl = resolveRepositoryFunction(["getVinyl"]);
+
+/** Deletion of a vinyl with the cascade of its notes (NFR-V06). */
+const deleteVinyl = resolveRepositoryFunction(["deleteVinyl"]);
+
+/** Full editor write of a vinyl (UI-V11). */
+const updateVinyl = resolveRepositoryFunction(["updateVinyl"]);
 
 /** Real-time subscription to the shelves (DB-V03, UI-V05). */
 const subscribeCollections = resolveRepositoryFunction([
@@ -400,6 +546,42 @@ let collectionToken = 0;
 
 /** Guard token of the shelves requests (never reset). */
 let shelvesToken = 0;
+
+/**
+ * State of the detail dialog (UI-V06, T-V09).
+ * @returns {{
+ *   docId: string,
+ *   vinyl: Record<string, unknown>|null,
+ *   source: Record<string, unknown>|null,
+ *   trigger: HTMLElement|null,
+ *   dirty: boolean,
+ *   baseline: string,
+ *   busy: boolean
+ * }}
+ */
+function createDetailState() {
+  return {
+    docId: "",
+    vinyl: null,
+    source: null,
+    trigger: null,
+    dirty: false,
+    baseline: "",
+    busy: false,
+  };
+}
+
+/** @type {ReturnType<typeof createDetailState>} */
+let detail = createDetailState();
+
+/** Guard token of the detail loads (never reset). */
+let detailLoadToken = 0;
+
+/**
+ * Id of the vinyl edited in the `#vinyl-edit` dialog (UI-V11). It is
+ * empty when the dialog creates a new vinyl (T-V07).
+ */
+let editingVinylId = "";
 
 /* ------------------------------------------------------------------ */
 /* DOM helpers                                                         */
@@ -680,6 +862,44 @@ function cacheElements() {
   els.collectionsForm = byId("vinyls-collections-form");
   els.collectionsList = byId("vinyls-collections-list");
   els.collectionsEmpty = byId("vinyls-collections-empty");
+
+  // Detail dialog (UI-V06, T-V09): catalog metadata.
+  els.detailDialog = byId("vinyl-detail");
+  els.detailCover = byId("vinyl-detail-cover");
+  els.detailArtist = byId("vinyl-detail-artist");
+  els.detailTitle = byId("vinyl-detail-title");
+  els.detailYear = byId("vinyl-detail-year");
+  els.detailLabel = byId("vinyl-detail-label");
+  els.detailFormat = byId("vinyl-detail-format");
+  els.detailCountry = byId("vinyl-detail-country");
+  els.detailBarcode = byId("vinyl-detail-barcode");
+  els.detailGenres = byId("vinyl-detail-genres");
+  els.detailCatalogLink = byId("vinyl-detail-catalog-link");
+
+  // Detail dialog (UI-V06, T-V09): tracking and inventory.
+  els.detailStatus = byId("vinyl-detail-status");
+  els.detailFavorite = byId("vinyl-detail-favorite");
+  els.detailConditionMedia = byId("vinyl-detail-condition-media");
+  els.detailConditionSleeve = byId("vinyl-detail-condition-sleeve");
+  els.detailAcquired = byId("vinyl-detail-acquired");
+  els.detailPrice = byId("vinyl-detail-price");
+  els.detailCurrency = byId("vinyl-detail-currency");
+  els.detailEstimated = byId("vinyl-detail-estimated");
+  els.detailUserRating = byId("vinyl-detail-user-rating");
+  els.detailReview = byId("vinyl-detail-review");
+  els.detailTags = byId("vinyl-detail-tags");
+  els.detailCollections = byId("vinyl-detail-collections");
+  els.detailSave = byId("vinyl-detail-save");
+  els.detailRefresh = byId("vinyl-detail-refresh");
+  els.detailEdit = byId("vinyl-detail-edit");
+  els.detailDelete = byId("vinyl-detail-delete");
+  els.detailClose = byId("vinyl-detail-close");
+  els.detailDirtyWarning = byId("vinyl-detail-dirty-warning");
+
+  // The messages of the detail are created by the view (the stable ids
+  // of `index.html` are never invented here).
+  els.detailError = null;
+  els.detailNotice = null;
 
   // Editor (UI-V11): the manual add of T-V07 writes the basic
   // metadata; the tracklist and the cover file belong to T-V12.
@@ -1437,6 +1657,8 @@ function openManualEditor() {
  * Closes the editor of the manual add.
  */
 function closeManualEditor() {
+  // The edition of a vinyl opened from the detail ends here.
+  editingVinylId = "";
   if (!els.editDialog) return;
   if (typeof els.editDialog.close === "function" && els.editDialog.open) {
     els.editDialog.close();
@@ -1468,6 +1690,13 @@ function buildManualPayload() {
  * `source:"manual"` (the repository owns the write, ALG-V12).
  */
 async function handleManualSubmit() {
+  // The editor writes a new vinyl or saves the edition of the one
+  // opened from the detail (T-V09).
+  if (editingVinylId !== "") {
+    await handleEditSubmit();
+    return;
+  }
+
   if (!addManual) {
     setMessage(els.editError, REPOSITORY_UNAVAILABLE_MESSAGE);
     return;
@@ -1933,22 +2162,1147 @@ function setupCollectionControls() {
 }
 
 /* ------------------------------------------------------------------ */
-/* TODO(T-V09) — Detail dialog (UI-V06, ALG-V06, ALG-V12)              */
+/* Detail dialog (UI-V06, ALG-V04, ALG-V06, ALG-V12, T-V09)              */
 /* ------------------------------------------------------------------ */
 
 /**
- * Opens the detail dialog of a vinyl.
- *
- * TODO(T-V09): the metadata of the release, the tracking and the
- * inventory fields, the «Guardar» block and the deletion are
- * implemented by the next task of the chain. The stub is inert on
- * purpose.
+ * Element that opened the detail dialog: the focus returns to it when
+ * the dialog closes (UI-V13, AC-V34).
+ * @type {HTMLElement|null}
+ */
+let detailTrigger = null;
+
+/**
+ * Formats a number with the Spanish decimal comma («7,5»).
+ * @param {number|null} value
+ * @returns {string}
+ */
+function formatDecimalEs(value) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "";
+  return String(value).replace(".", ",");
+}
+
+/**
+ * Local date of today in the `YYYY-MM-DD` format (AC-V11).
+ * @returns {string}
+ */
+function todayLocalDate() {
+  const now = new Date();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `${now.getFullYear()}-${month}-${day}`;
+}
+
+/**
+ * Label of a map of labels ("" when the key does not exist).
+ * @param {Record<string, string>} map
+ * @param {string} key
+ * @returns {string}
+ */
+function labelOf(map, key) {
+  if (!isPlainObject(map) || typeof key !== "string" || key === "") return "";
+  if (!Object.prototype.hasOwnProperty.call(map, key)) return "";
+  const label = map[key];
+  return typeof label === "string" ? label : "";
+}
+
+/**
+ * Writes the value of a control. The value of a select is only kept
+ * when its option exists.
+ * @param {HTMLInputElement|HTMLSelectElement|HTMLTextAreaElement|null} control
+ * @param {string} value
+ * @returns {void}
+ */
+function setControlValue(control, value) {
+  if (!control) return;
+  const text = typeof value === "string" ? value : "";
+  if (control.tagName === "SELECT") {
+    const options = Array.from(control.options || []);
+    const exists = options.some((option) => option.value === text);
+    control.value = exists ? text : "";
+    return;
+  }
+  control.value = text;
+}
+
+/**
+ * Label of the revolutions of the release (UI-V06).
+ * @param {unknown} rpm
+ * @returns {string}
+ */
+function rpmLabel(rpm) {
+  if (rpm === 33) return "33⅓ rpm";
+  if (rpm === 45) return "45 rpm";
+  if (rpm === 78) return "78 rpm";
+  return "";
+}
+
+/**
+ * Creates (once) the error and the notice nodes of the detail dialog.
+ * The stable ids of `index.html` are never invented here: the nodes
+ * are found by their `data-vinyl-role`.
+ * @returns {void}
+ */
+function ensureDetailMessageNodes() {
+  if (!els.detailDialog) return;
+
+  let error = els.detailDialog.querySelector(
+    '[data-vinyl-role="detail-error"]'
+  );
+  let notice = els.detailDialog.querySelector(
+    '[data-vinyl-role="detail-notice"]'
+  );
+
+  const host =
+    els.detailDialog.querySelector(".vinyl-detail__body") || els.detailDialog;
+
+  if (!error) {
+    error = document.createElement("p");
+    error.className = "vinyls-message vinyls-message--error";
+    error.setAttribute("role", "alert");
+    error.setAttribute("data-vinyl-role", "detail-error");
+    error.hidden = true;
+    host.insertBefore(error, host.firstChild);
+  }
+  if (!notice) {
+    notice = document.createElement("p");
+    notice.className = "vinyls-message vinyls-message--status";
+    notice.setAttribute("role", "status");
+    notice.setAttribute("data-vinyl-role", "detail-notice");
+    notice.hidden = true;
+    host.insertBefore(notice, error.nextSibling);
+  }
+
+  els.detailError = error;
+  els.detailNotice = notice;
+}
+
+/**
+ * Writes the error of the detail (`role="alert"`).
+ * @param {string} message
+ * @returns {void}
+ */
+function showDetailError(message) {
+  ensureDetailMessageNodes();
+  setMessage(els.detailError, message);
+}
+
+/**
+ * Writes the notice of the detail (`role="status"`).
+ * @param {string} message
+ * @returns {void}
+ */
+function showDetailNotice(message) {
+  ensureDetailMessageNodes();
+  setMessage(els.detailNotice, message);
+}
+
+/**
+ * Paints the skeleton of the detail while its data is loaded (AC-V04).
+ * @returns {void}
+ */
+function renderDetailSkeleton() {
+  setText(els.detailTitle, DETAIL_LOADING_TITLE);
+  setText(els.detailArtist, "");
+  setText(els.detailYear, "");
+  setVisible(els.detailCover, false);
+  setText(els.detailLabel, "");
+  setVisible(els.detailLabel, false);
+  setText(els.detailFormat, "");
+  setVisible(els.detailFormat, false);
+  setText(els.detailCountry, "");
+  setVisible(els.detailCountry, false);
+  setText(els.detailBarcode, "");
+  setVisible(els.detailBarcode, false);
+  setText(els.detailGenres, "");
+  setVisible(els.detailGenres, false);
+  setVisible(els.detailCatalogLink, false);
+}
+
+/**
+ * Paints the error state of the detail (AC-V04): the data of the
+ * release are not available and the user is told in Spanish.
+ * @returns {void}
+ */
+function renderDetailErrorState() {
+  renderDetailSkeleton();
+  setText(els.detailTitle, EMPTY_VALUE);
+  showDetailError(DETAIL_LOAD_ERROR_MESSAGE);
+}
+
+/**
+ * Paints the catalog metadata of the detail (UI-V06, AC-V04). A missing
+ * value never paints `null`, `undefined` nor a broken placeholder.
+ * @param {Record<string, unknown>} vinyl
+ * @returns {void}
+ */
+function renderDetailMetadata(vinyl) {
+  const source = isPlainObject(vinyl) ? vinyl : {};
+
+  const title = trimmedText(source.title);
+  const artist = trimmedText(source.artist);
+  const releaseYear =
+    typeof source.releaseYear === "number" && Number.isFinite(source.releaseYear)
+      ? String(source.releaseYear)
+      : "";
+
+  setText(els.detailTitle, title === "" ? EMPTY_VALUE : title);
+  setText(els.detailArtist, artist);
+  setText(els.detailYear, releaseYear);
+
+  // Cover (AC-V05): the CSS placeholder replaces the missing one and a
+  // broken cover never shows a broken icon.
+  const cover = trimmedText(source.coverDataUrl) || trimmedText(source.coverUrl);
+  if (els.detailCover) {
+    if (cover !== "") {
+      els.detailCover.setAttribute("src", cover);
+      els.detailCover.setAttribute(
+        "alt",
+        title === "" ? "Portada del vinilo" : `Portada de ${title}`
+      );
+      els.detailCover.removeAttribute("data-missing");
+    } else {
+      els.detailCover.removeAttribute("src");
+      els.detailCover.setAttribute("alt", "");
+      els.detailCover.setAttribute("data-missing", "true");
+    }
+    setVisible(els.detailCover, cover !== "");
+  }
+
+  // «Sello: … · Cat. nº: …» is hidden when both are `null` (UI-V06).
+  const label = trimmedText(source.label);
+  const catalogNumber = trimmedText(source.catalogNumber);
+  const labelParts = [];
+  if (label !== "") labelParts.push(`Sello: ${label}`);
+  if (catalogNumber !== "") labelParts.push(`Cat. nº: ${catalogNumber}`);
+  setText(els.detailLabel, labelParts.join(" · "));
+  setVisible(els.detailLabel, labelParts.length > 0);
+
+  // «LP · 33⅓ rpm» is hidden when there is no format (UI-V06).
+  const formatValue =
+    typeof source.vinylFormat === "string" ? source.vinylFormat : "";
+  const formatParts = [];
+  const formatText = labelOf(VINYL_FORMAT_LABELS, formatValue);
+  if (formatText !== "") formatParts.push(formatText);
+  const rpmText = rpmLabel(source.rpm);
+  if (rpmText !== "") formatParts.push(rpmText);
+  setText(els.detailFormat, formatParts.join(" · "));
+  setVisible(els.detailFormat, formatParts.length > 0);
+
+  const country = trimmedText(source.country);
+  setText(els.detailCountry, country);
+  setVisible(els.detailCountry, country !== "");
+
+  const barcode = trimmedText(source.barcode);
+  setText(els.detailBarcode, barcode === "" ? "" : `Código de barras: ${barcode}`);
+  setVisible(els.detailBarcode, barcode !== "");
+
+  const genres = Array.isArray(source.genres)
+    ? source.genres.filter(
+        (genre) => typeof genre === "string" && genre.trim() !== ""
+      )
+    : [];
+  setText(els.detailGenres, genres.join(", "));
+  setVisible(els.detailGenres, genres.length > 0);
+
+  // The catalog link only exists with a `catalogUrl` (AC-V04).
+  const catalogUrl = trimmedText(source.catalogUrl);
+  if (els.detailCatalogLink) {
+    if (catalogUrl === "") {
+      els.detailCatalogLink.removeAttribute("href");
+      setVisible(els.detailCatalogLink, false);
+    } else {
+      els.detailCatalogLink.setAttribute("href", catalogUrl);
+      els.detailCatalogLink.setAttribute("target", "_blank");
+      els.detailCatalogLink.setAttribute("rel", "noopener noreferrer");
+      const isDiscogs = trimmedText(source.discogsReleaseId) !== "";
+      setText(
+        els.detailCatalogLink,
+        isDiscogs
+          ? DETAIL_CATALOG_LINK_DISCOGS
+          : DETAIL_CATALOG_LINK_MUSICBRAINZ
+      );
+      setVisible(els.detailCatalogLink, true);
+    }
+  }
+}
+
+/**
+ * Paints the checkboxes of the shelves of the detail (UI-V06, DB-V03).
+ * @param {Record<string, unknown>} vinyl
+ * @returns {void}
+ */
+function renderDetailCollections(vinyl) {
+  const container = els.detailCollections;
+  if (!container) return;
+
+  clearNode(container);
+
+  const source = isPlainObject(vinyl) ? vinyl : {};
+  const assigned = Array.isArray(source.collectionIds)
+    ? source.collectionIds.filter((id) => typeof id === "string")
+    : [];
+
+  if (shelves.length === 0) {
+    container.appendChild(
+      createTextElement("p", DETAIL_NO_COLLECTIONS_MESSAGE, "vinyls-empty")
+    );
+    return;
+  }
+
+  for (const shelf of shelves) {
+    const item = isPlainObject(shelf) ? shelf : {};
+    const id = trimmedText(item.id) || trimmedText(item.collectionId);
+    if (id === "") continue;
+
+    const wrapper = document.createElement("label");
+    wrapper.className = "vinyls-field";
+
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.value = id;
+    input.checked = assigned.includes(id);
+    input.id = `vinyl-detail-collection-${id.replace(/[^A-Za-z0-9_-]+/g, "-")}`;
+    input.setAttribute("data-vinyl-role", "detail-collection");
+
+    wrapper.appendChild(input);
+    wrapper.appendChild(createTextElement("span", trimmedText(item.name) || id));
+    container.appendChild(wrapper);
+  }
+}
+
+/**
+ * Writes the favorite state of the button of the detail (AC-V18).
+ * @param {boolean} isFavorite
+ * @returns {void}
+ */
+function applyDetailFavorite(isFavorite) {
+  if (!els.detailFavorite) return;
+  els.detailFavorite.setAttribute("aria-pressed", isFavorite ? "true" : "false");
+  setText(
+    favoriteLabelElement(els.detailFavorite),
+    isFavorite ? DETAIL_UNFAVORITE_LABEL : DETAIL_FAVORITE_LABEL
+  );
+}
+
+/**
+ * Paints the tracking and the inventory block (UI-V06, AC-V13).
+ * @param {Record<string, unknown>} vinyl
+ * @returns {void}
+ */
+function renderDetailTracking(vinyl) {
+  const source = isPlainObject(vinyl) ? vinyl : {};
+
+  const status =
+    typeof source.ownershipStatus === "string" ? source.ownershipStatus : "owned";
+  setControlValue(
+    els.detailStatus,
+    labelOf(OWNERSHIP_LABELS, status) !== "" ? status : "owned"
+  );
+
+  applyDetailFavorite(source.isFavorite === true);
+
+  setControlValue(
+    els.detailConditionMedia,
+    labelOf(CONDITION_LABELS, source.conditionMedia ?? "") !== ""
+      ? String(source.conditionMedia)
+      : ""
+  );
+  setControlValue(
+    els.detailConditionSleeve,
+    labelOf(CONDITION_LABELS, source.conditionSleeve ?? "") !== ""
+      ? String(source.conditionSleeve)
+      : ""
+  );
+
+  setControlValue(
+    els.detailAcquired,
+    typeof source.acquiredAt === "string" ? source.acquiredAt : ""
+  );
+  setControlValue(
+    els.detailPrice,
+    formatDecimalEs(
+      typeof source.purchasePrice === "number" ? source.purchasePrice : null
+    )
+  );
+  setControlValue(
+    els.detailCurrency,
+    typeof source.currency === "string" && source.currency !== ""
+      ? source.currency
+      : "EUR"
+  );
+  setControlValue(
+    els.detailEstimated,
+    formatDecimalEs(
+      typeof source.estimatedValue === "number" ? source.estimatedValue : null
+    )
+  );
+  setControlValue(
+    els.detailUserRating,
+    formatDecimalEs(typeof source.userRating === "number" ? source.userRating : null)
+  );
+  setControlValue(
+    els.detailReview,
+    typeof source.userReview === "string" ? source.userReview : ""
+  );
+  setControlValue(
+    els.detailTags,
+    Array.isArray(source.tags)
+      ? source.tags.filter((tag) => typeof tag === "string").join(", ")
+      : ""
+  );
+
+  renderDetailCollections(source);
+
+  captureDetailBaseline();
+  clearDetailDirty();
+}
+
+/**
+ * Serializes the fields of the «Guardar» block (ALG-V12, AC-V35).
+ * @returns {string}
+ */
+function detailBaselineSnapshot() {
+  return JSON.stringify({
+    acquiredAt: controlValue(els.detailAcquired),
+    purchasePrice: controlValue(els.detailPrice),
+    currency: controlValue(els.detailCurrency),
+    estimatedValue: controlValue(els.detailEstimated),
+    userRating: controlValue(els.detailUserRating),
+    userReview: controlValue(els.detailReview),
+    tags: controlValue(els.detailTags),
+  });
+}
+
+/**
+ * Stores the current values of the «Guardar» block as the baseline.
+ * @returns {void}
+ */
+function captureDetailBaseline() {
+  detail.baseline = detailBaselineSnapshot();
+}
+
+/**
+ * Updates one field of the baseline: the repository already wrote it,
+ * so it is not a pending change.
+ * @param {string} key
+ * @param {string} value
+ * @returns {void}
+ */
+function updateDetailBaselineField(key, value) {
+  let state = {};
+  try {
+    const parsed = JSON.parse(detail.baseline || "{}");
+    if (isPlainObject(parsed)) state = parsed;
+  } catch (error) {
+    state = {};
+  }
+  state[key] = value;
+  detail.baseline = JSON.stringify(state);
+}
+
+/**
+ * Marks the pending changes of the «Guardar» block (AC-V15, AC-V35).
+ * @returns {void}
+ */
+function markDetailDirty() {
+  if (detail.baseline === "") return;
+  const dirty = detailBaselineSnapshot() !== detail.baseline;
+  detail.dirty = dirty;
+  setText(els.detailDirtyWarning, DETAIL_DIRTY_MESSAGE);
+  setVisible(els.detailDirtyWarning, dirty);
+}
+
+/**
+ * Clears the pending changes of the «Guardar» block (AC-V35).
+ * @returns {void}
+ */
+function clearDetailDirty() {
+  detail.dirty = false;
+  setText(els.detailDirtyWarning, DETAIL_DIRTY_MESSAGE);
+  setVisible(els.detailDirtyWarning, false);
+}
+
+/**
+ * Enables or disables the tracking and the inventory block.
+ * @param {boolean} enabled
+ * @returns {void}
+ */
+function setDetailTrackingEnabled(enabled) {
+  const controls = [
+    els.detailStatus,
+    els.detailFavorite,
+    els.detailConditionMedia,
+    els.detailConditionSleeve,
+    els.detailAcquired,
+    els.detailPrice,
+    els.detailCurrency,
+    els.detailEstimated,
+    els.detailUserRating,
+    els.detailReview,
+    els.detailTags,
+    els.detailSave,
+    els.detailRefresh,
+    els.detailEdit,
+    els.detailDelete,
+  ];
+  for (const control of controls) {
+    if (control) control.disabled = !enabled;
+  }
+  if (els.detailCollections) {
+    const inputs = els.detailCollections.querySelectorAll(
+      'input[type="checkbox"]'
+    );
+    for (const input of inputs) input.disabled = !enabled;
+  }
+}
+
+/**
+ * Asks the user for a confirmation. When the browser has no
+ * `window.confirm` the action follows the given fallback.
+ * @param {string} message
+ * @param {boolean} fallback
+ * @returns {boolean}
+ */
+function confirmAction(message, fallback) {
+  try {
+    if (typeof window !== "undefined" && typeof window.confirm === "function") {
+      return window.confirm(message) === true;
+    }
+  } catch (error) {
+    return fallback;
+  }
+  return fallback;
+}
+
+/**
+ * Opens the modal dialog of the detail (UI-V06).
+ * @returns {void}
+ */
+function openDetailDialog() {
+  if (!els.detailDialog) return;
+  if (typeof els.detailDialog.showModal === "function") {
+    if (!els.detailDialog.open) els.detailDialog.showModal();
+  }
+}
+
+/**
+ * Returns the focus to the element that opened the detail (UI-V13).
+ * @returns {void}
+ */
+function restoreDetailFocus() {
+  const trigger = detailTrigger;
+  detailTrigger = null;
+  if (!trigger || typeof trigger.focus !== "function") return;
+  if (trigger.isConnected === false) return;
+  trigger.focus();
+}
+
+/**
+ * Gives the focus to the first control of the detail (UI-V13, AC-V34).
+ * @returns {void}
+ */
+function focusDetail() {
+  const status = els.detailStatus;
+  if (status && status.disabled !== true && typeof status.focus === "function") {
+    status.focus();
+    return;
+  }
+  const title = els.detailTitle;
+  if (title && typeof title.focus === "function") title.focus();
+}
+
+/**
+ * Closes the dialog of the detail (UI-V06).
+ * @returns {void}
+ */
+function closeDetailDialog() {
+  detail = createDetailState();
+  detailLoadToken += 1;
+  if (
+    els.detailDialog &&
+    typeof els.detailDialog.close === "function" &&
+    els.detailDialog.open
+  ) {
+    els.detailDialog.close();
+  }
+  restoreDetailFocus();
+}
+
+/**
+ * Handles a close attempt of the detail (AC-V35): with pending changes
+ * the warning is shown and the data is kept until the user confirms.
+ * @returns {void}
+ */
+function requestCloseDetail() {
+  if (detail.dirty) {
+    setText(els.detailDirtyWarning, DETAIL_DIRTY_MESSAGE);
+    setVisible(els.detailDirtyWarning, true);
+    if (!confirmAction(DETAIL_DISCARD_CONFIRM_MESSAGE, false)) return;
+    showDetailNotice(DETAIL_DISCARD_MESSAGE);
+  }
+  closeDetailDialog();
+}
+
+/**
+ * Opens the detail dialog of a vinyl and loads its data (UI-V06,
+ * ALG-V06). The skeleton is painted first and a failure shows the
+ * Spanish error state, so a missing release never breaks the dialog.
+ * @param {string} vinylId
+ * @param {Record<string, unknown>|null} source
+ * @param {HTMLElement|null} trigger
+ * @returns {Promise<void>}
+ */
+async function openDetail(vinylId, source, trigger) {
+  const token = ++detailLoadToken;
+  const id = trimmedText(vinylId);
+
+  detail = createDetailState();
+  detail.docId = id;
+  detail.source = isPlainObject(source) ? source : null;
+  detail.trigger = trigger || null;
+  detailTrigger = trigger || null;
+
+  ensureDetailMessageNodes();
+  showDetailError("");
+  showDetailNotice("");
+  renderDetailSkeleton();
+  setDetailTrackingEnabled(false);
+  openDetailDialog();
+
+  if (id === "") {
+    // A release of the catalog that is not in the collection yet: only
+    // the metadata of the release is shown.
+    renderDetailMetadata(detail.source || {});
+    renderDetailTracking({});
+    setDetailTrackingEnabled(false);
+    showDetailNotice(DETAIL_NOT_IN_COLLECTION_MESSAGE);
+    focusDetail();
+    return;
+  }
+
+  let result = null;
+  try {
+    if (ensureDetailCached) {
+      result = await ensureDetailCached(id);
+    } else if (getVinyl) {
+      const vinyl = await getVinyl(id);
+      result = vinyl ? { vinyl, fromCache: true, refreshed: false } : null;
+    }
+  } catch (error) {
+    result = null;
+  }
+
+  if (token !== detailLoadToken) return;
+
+  const vinyl = result && isPlainObject(result.vinyl) ? result.vinyl : null;
+  if (!vinyl) {
+    renderDetailErrorState();
+    focusDetail();
+    return;
+  }
+
+  detail.vinyl = vinyl;
+  renderDetailMetadata(vinyl);
+  renderDetailTracking(vinyl);
+  setDetailTrackingEnabled(true);
+
+  if (result && typeof result.notice === "string" && result.notice !== "") {
+    showDetailNotice(result.notice);
+  }
+
+  focusDetail();
+}
+
+/**
+ * Opens the detail dialog of a vinyl (UI-V06).
  * @param {VinylCatalogItem|VinylDocument} item
  * @param {HTMLElement|null} trigger
  * @returns {void}
  */
 function openVinylDetail(item, trigger) {
-  // TODO(T-V09): implement the detail dialog.
+  const source = isPlainObject(item) ? item : {};
+  void openDetail(trimmedText(source.id), source, trigger || null);
+}
+
+/**
+ * Writes the ownership status of the detail (ALG-V12, AC-V11, AC-V15).
+ * The repository owns the idempotent `acquiredAt` rule.
+ * @returns {Promise<void>}
+ */
+async function handleDetailStatusChange() {
+  if (!setOwnershipStatus) {
+    showDetailError(REPOSITORY_UNAVAILABLE_MESSAGE);
+    return;
+  }
+  const id = detail.docId;
+  if (id === "") return;
+
+  const status = controlValue(els.detailStatus);
+  if (status === "") return;
+
+  try {
+    await setOwnershipStatus(id, status);
+    if (detail.vinyl) detail.vinyl.ownershipStatus = status;
+    // A vinyl that enters the collection is acquired today (AC-V11):
+    // the repository already stored it, so it is not a pending change.
+    if (status === "owned" && controlValue(els.detailAcquired) === "") {
+      const today = todayLocalDate();
+      setControlValue(els.detailAcquired, today);
+      if (detail.vinyl) detail.vinyl.acquiredAt = today;
+      updateDetailBaselineField("acquiredAt", today);
+    }
+    showDetailError("");
+  } catch (error) {
+    showDetailError(DETAIL_WRITE_ERROR_MESSAGE);
+  }
+}
+
+/**
+ * Writes the favorite of the detail (AC-V18): the write is immediate.
+ * @returns {Promise<void>}
+ */
+async function handleDetailFavoriteToggle() {
+  if (!setFavorite) {
+    showDetailError(REPOSITORY_UNAVAILABLE_MESSAGE);
+    return;
+  }
+  const id = detail.docId;
+  if (id === "") return;
+
+  const next = !(detail.vinyl && detail.vinyl.isFavorite === true);
+  try {
+    await setFavorite(id, next);
+    if (detail.vinyl) detail.vinyl.isFavorite = next;
+    applyDetailFavorite(next);
+    showDetailError("");
+  } catch (error) {
+    showDetailError(DETAIL_WRITE_ERROR_MESSAGE);
+  }
+}
+
+/**
+ * Writes a Goldmine condition of the detail (AC-V13, AC-V15): the
+ * write is immediate.
+ * @param {"media"|"sleeve"} kind
+ * @returns {Promise<void>}
+ */
+async function handleDetailConditionChange(kind) {
+  const id = detail.docId;
+  if (id === "") return;
+
+  const writer = kind === "sleeve" ? setConditionSleeve : setConditionMedia;
+  if (!writer) {
+    showDetailError(REPOSITORY_UNAVAILABLE_MESSAGE);
+    return;
+  }
+
+  const control =
+    kind === "sleeve" ? els.detailConditionSleeve : els.detailConditionMedia;
+  const value = controlValue(control);
+
+  // The generic writer needs the kind of the condition (ALG-V12).
+  const generic = vinylsRepository.setCondition;
+  const isGeneric = typeof generic === "function" && writer === generic;
+
+  try {
+    if (isGeneric) {
+      await generic(id, kind === "sleeve" ? "sleeve" : "media", value);
+    } else {
+      await writer(id, value);
+    }
+    if (detail.vinyl) {
+      if (kind === "sleeve") detail.vinyl.conditionSleeve = value;
+      else detail.vinyl.conditionMedia = value;
+    }
+    showDetailError("");
+  } catch (error) {
+    showDetailError(DETAIL_WRITE_ERROR_MESSAGE);
+  }
+}
+
+/**
+ * Writes the shelf of a vinyl of the detail (ALG-V09, AC-V23): the
+ * write is immediate.
+ * @param {Event} event
+ * @returns {Promise<void>}
+ */
+async function handleDetailCollectionChange(event) {
+  if (!toggleVinylCollection) {
+    showDetailError(REPOSITORY_UNAVAILABLE_MESSAGE);
+    return;
+  }
+  const id = detail.docId;
+  if (id === "") return;
+
+  const target = event && event.target ? event.target : null;
+  if (!target || target.type !== "checkbox") return;
+
+  const collectionId = trimmedText(target.value);
+  if (collectionId === "") return;
+
+  target.disabled = true;
+  try {
+    await toggleVinylCollection(id, collectionId);
+    if (detail.vinyl) {
+      const current = Array.isArray(detail.vinyl.collectionIds)
+        ? detail.vinyl.collectionIds.filter((item) => typeof item === "string")
+        : [];
+      detail.vinyl.collectionIds = target.checked
+        ? [...new Set([...current, collectionId])]
+        : current.filter((item) => item !== collectionId);
+    }
+    showDetailError("");
+  } catch (error) {
+    target.checked = !target.checked;
+    showDetailError(DETAIL_WRITE_ERROR_MESSAGE);
+  } finally {
+    target.disabled = false;
+  }
+}
+
+/**
+ * Saves the «Guardar» block of the detail (ALG-V12, AC-V12, AC-V16,
+ * AC-V17). The price and the rating are parsed with the pure parsers
+ * of ALG-V04 and an invalid value never reaches Firestore.
+ * @returns {Promise<void>}
+ */
+async function handleDetailSave() {
+  if (!updatePersonal) {
+    showDetailError(REPOSITORY_UNAVAILABLE_MESSAGE);
+    return;
+  }
+  const id = detail.docId;
+  if (id === "") return;
+
+  let purchasePrice = null;
+  let estimatedValue = null;
+  try {
+    purchasePrice = parsePrice(controlValue(els.detailPrice));
+    estimatedValue = parsePrice(controlValue(els.detailEstimated));
+  } catch (error) {
+    showDetailError(DETAIL_PRICE_ERROR_MESSAGE);
+    return;
+  }
+
+  let userRating = null;
+  try {
+    userRating = parseUserRating(controlValue(els.detailUserRating));
+  } catch (error) {
+    showDetailError(DETAIL_RATING_ERROR_MESSAGE);
+    return;
+  }
+
+  const fields = {
+    acquiredAt: controlValue(els.detailAcquired) || null,
+    purchasePrice,
+    currency: controlValue(els.detailCurrency) || "EUR",
+    estimatedValue,
+    userRating,
+    userReview: trimmedText(controlValue(els.detailReview)) || null,
+    tags: splitList(controlValue(els.detailTags)),
+  };
+
+  try {
+    await updatePersonal(id, fields);
+    if (detail.vinyl) {
+      detail.vinyl.acquiredAt = fields.acquiredAt;
+      detail.vinyl.purchasePrice = fields.purchasePrice;
+      detail.vinyl.currency = fields.currency;
+      detail.vinyl.estimatedValue = fields.estimatedValue;
+      detail.vinyl.userRating = fields.userRating;
+      detail.vinyl.userReview = fields.userReview;
+      detail.vinyl.tags = fields.tags;
+    }
+    captureDetailBaseline();
+    clearDetailDirty();
+    showDetailError("");
+    showDetailNotice(DETAIL_SAVE_SUCCESS_MESSAGE);
+  } catch (error) {
+    showDetailError(DETAIL_WRITE_ERROR_MESSAGE);
+  }
+}
+
+/**
+ * Forces the reload of the metadata of the detail (ALG-V06, AC-V32).
+ * The pending changes of the «Guardar» block are never lost.
+ * @returns {Promise<void>}
+ */
+async function handleDetailRefresh() {
+  if (!ensureDetailCached) {
+    showDetailError(REPOSITORY_UNAVAILABLE_MESSAGE);
+    return;
+  }
+  const id = detail.docId;
+  if (id === "") return;
+
+  try {
+    const result = await ensureDetailCached(id, { force: true });
+    const vinyl = result && isPlainObject(result.vinyl) ? result.vinyl : null;
+    if (!vinyl) {
+      showDetailError(DETAIL_REFRESH_ERROR_MESSAGE);
+      return;
+    }
+    detail.vinyl = vinyl;
+    renderDetailMetadata(vinyl);
+    if (typeof result.notice === "string" && result.notice !== "") {
+      showDetailNotice(result.notice);
+    } else if (result.refreshed === true) {
+      showDetailNotice(DETAIL_REFRESH_SUCCESS_MESSAGE);
+    } else {
+      showDetailNotice(DETAIL_REFRESH_EMPTY_MESSAGE);
+    }
+    showDetailError("");
+  } catch (error) {
+    showDetailError(DETAIL_REFRESH_ERROR_MESSAGE);
+  }
+}
+
+/**
+ * Fills the editor with the metadata of the vinyl (UI-V11).
+ * @param {Record<string, unknown>} vinyl
+ * @returns {void}
+ */
+function fillEditorFields(vinyl) {
+  const source = isPlainObject(vinyl) ? vinyl : {};
+  setControlValue(els.editArtist, trimmedText(source.artist));
+  setControlValue(els.editTitle, trimmedText(source.title));
+  setControlValue(
+    els.editYear,
+    typeof source.releaseYear === "number" && Number.isFinite(source.releaseYear)
+      ? String(source.releaseYear)
+      : ""
+  );
+  setControlValue(els.editLabel, trimmedText(source.label));
+  setControlValue(els.editCatno, trimmedText(source.catalogNumber));
+  setControlValue(els.editBarcode, trimmedText(source.barcode));
+  setControlValue(
+    els.editFormat,
+    typeof source.vinylFormat === "string" ? source.vinylFormat : ""
+  );
+  setControlValue(
+    els.editRpm,
+    typeof source.rpm === "number" && Number.isFinite(source.rpm)
+      ? String(source.rpm)
+      : ""
+  );
+  setControlValue(els.editCountry, trimmedText(source.country));
+  setControlValue(
+    els.editGenres,
+    Array.isArray(source.genres)
+      ? source.genres.filter((genre) => typeof genre === "string").join(", ")
+      : ""
+  );
+  setControlValue(els.editCoverUrl, trimmedText(source.coverUrl));
+}
+
+/**
+ * Opens the editor with the metadata of the vinyl of the detail
+ * (UI-V11). The save of the editor calls `updateVinyl`.
+ * @returns {void}
+ */
+function handleDetailEdit() {
+  const id = detail.docId;
+  if (id === "") return;
+  editingVinylId = id;
+  openManualEditor();
+  fillEditorFields(detail.vinyl || {});
+}
+
+/**
+ * Saves the edition of a vinyl opened from the detail (UI-V11).
+ * @returns {Promise<void>}
+ */
+async function handleEditSubmit() {
+  if (!updateVinyl) {
+    setMessage(els.editError, REPOSITORY_UNAVAILABLE_MESSAGE);
+    return;
+  }
+
+  const id = editingVinylId;
+  const artist = trimmedText(controlValue(els.editArtist));
+  const title = trimmedText(controlValue(els.editTitle));
+
+  if (artist === "") {
+    setMessage(els.editError, MANUAL_ARTIST_ERROR_MESSAGE);
+    if (els.editArtist && typeof els.editArtist.focus === "function") {
+      els.editArtist.focus();
+    }
+    return;
+  }
+  if (title === "") {
+    setMessage(els.editError, MANUAL_TITLE_ERROR_MESSAGE);
+    if (els.editTitle && typeof els.editTitle.focus === "function") {
+      els.editTitle.focus();
+    }
+    return;
+  }
+
+  let payload;
+  try {
+    payload = buildManualPayload();
+  } catch (error) {
+    const message =
+      isPlainObject(error) && typeof error.message === "string"
+        ? error.message
+        : MANUAL_ERROR_MESSAGE;
+    setMessage(els.editError, message);
+    return;
+  }
+
+  setMessage(els.editError, "");
+
+  try {
+    await updateVinyl(id, payload);
+    closeManualEditor();
+    resetManualForm();
+    showStatusNotice(MANUAL_SUCCESS_MESSAGE);
+    await refreshDetailMetadata(id);
+  } catch (error) {
+    const message =
+      isPlainObject(error) && typeof error.message === "string"
+        ? error.message
+        : MANUAL_ERROR_MESSAGE;
+    setMessage(els.editError, message);
+  }
+}
+
+/**
+ * Reads the vinyl again and repaints its metadata in the detail.
+ * @param {string} vinylId
+ * @returns {Promise<void>}
+ */
+async function refreshDetailMetadata(vinylId) {
+  if (!getVinyl || vinylId === "" || detail.docId !== vinylId) return;
+  try {
+    const vinyl = await getVinyl(vinylId);
+    if (!vinyl || detail.docId !== vinylId) return;
+    detail.vinyl = vinyl;
+    renderDetailMetadata(vinyl);
+  } catch (error) {
+    // The metadata is read again the next time the dialog opens.
+  }
+}
+
+/**
+ * Deletes the vinyl of the detail (UI-V06) after the confirmation.
+ * @returns {Promise<void>}
+ */
+async function handleDetailDelete() {
+  if (!deleteVinyl) {
+    showDetailError(REPOSITORY_UNAVAILABLE_MESSAGE);
+    return;
+  }
+  const id = detail.docId;
+  if (id === "") return;
+
+  if (!confirmAction(DETAIL_DELETE_CONFIRM_MESSAGE, false)) return;
+
+  try {
+    await deleteVinyl(id);
+    closeDetailDialog();
+    showStatusNotice(DETAIL_DELETE_SUCCESS_MESSAGE);
+  } catch (error) {
+    showDetailError(DETAIL_WRITE_ERROR_MESSAGE);
+  }
+}
+
+/**
+ * Wires the listeners of the detail dialog (UI-V06, UI-V13). Every
+ * listener is registered once per mount and removed by `unmountVinyls`.
+ * @returns {void}
+ */
+function setupDetail() {
+  ensureDetailMessageNodes();
+
+  // The Goldmine options of the block (AC-V13): «Sin especificar» is
+  // always the first one.
+  const conditionOptions = CONDITION_OPTIONS.slice().sort((a, b) => {
+    if (a.value === "") return -1;
+    if (b.value === "") return 1;
+    return 0;
+  });
+  fillSelect(els.detailConditionMedia, conditionOptions, "");
+  fillSelect(els.detailConditionSleeve, conditionOptions, "");
+
+  if (els.detailStatus) {
+    on(els.detailStatus, "change", () => {
+      void handleDetailStatusChange();
+    });
+  }
+  if (els.detailFavorite) {
+    on(els.detailFavorite, "click", () => {
+      void handleDetailFavoriteToggle();
+    });
+  }
+  if (els.detailConditionMedia) {
+    on(els.detailConditionMedia, "change", () => {
+      void handleDetailConditionChange("media");
+    });
+  }
+  if (els.detailConditionSleeve) {
+    on(els.detailConditionSleeve, "change", () => {
+      void handleDetailConditionChange("sleeve");
+    });
+  }
+  if (els.detailCollections) {
+    on(els.detailCollections, "change", (event) => {
+      void handleDetailCollectionChange(event);
+    });
+  }
+
+  // The fields of the «Guardar» block mark the pending changes
+  // (AC-V15, AC-V35).
+  const pendingControls = [
+    els.detailAcquired,
+    els.detailPrice,
+    els.detailCurrency,
+    els.detailEstimated,
+    els.detailUserRating,
+    els.detailReview,
+    els.detailTags,
+  ];
+  for (const control of pendingControls) {
+    if (!control) continue;
+    on(control, "input", () => markDetailDirty());
+    on(control, "change", () => markDetailDirty());
+  }
+
+  if (els.detailSave) {
+    on(els.detailSave, "click", () => {
+      void handleDetailSave();
+    });
+  }
+  if (els.detailRefresh) {
+    on(els.detailRefresh, "click", () => {
+      void handleDetailRefresh();
+    });
+  }
+  if (els.detailEdit) {
+    on(els.detailEdit, "click", () => handleDetailEdit());
+  }
+  if (els.detailDelete) {
+    on(els.detailDelete, "click", () => {
+      void handleDetailDelete();
+    });
+  }
+  if (els.detailClose) {
+    on(els.detailClose, "click", () => requestCloseDetail());
+  }
+  if (els.detailDialog) {
+    // ESC closes the dialog and the focus returns to the trigger
+    // (AC-V34).
+    on(els.detailDialog, "cancel", (event) => {
+      event.preventDefault();
+      requestCloseDetail();
+    });
+    on(els.detailDialog, "close", () => restoreDetailFocus());
+  }
+  if (els.detailCover) {
+    on(els.detailCover, "error", () => {
+      els.detailCover.setAttribute("data-missing", "true");
+    });
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -2052,6 +3406,7 @@ export function mountVinyls() {
   setupCatalog();
   setupManualAdd();
   setupCollectionControls();
+  setupDetail();
 
   subscribeToLibrary();
   void loadCollection();
@@ -2101,6 +3456,18 @@ export function unmountVinyls() {
   debouncedCollectionSearch = null;
   collectionFilters = { ...DEFAULT_COLLECTION_FILTERS };
   shelves = [];
+  // The detail dialog is closed and its pending load is invalidated,
+  // so the answers still in flight never paint over the next mount.
+  if (
+    els.detailDialog &&
+    typeof els.detailDialog.close === "function" &&
+    els.detailDialog.open
+  ) {
+    els.detailDialog.close();
+  }
+  detail = createDetailState();
+  detailTrigger = null;
+  detailLoadToken += 1;
   // The guard tokens are bumped, so the answers still in flight never
   // paint over the next mount.
   collectionToken += 1;
