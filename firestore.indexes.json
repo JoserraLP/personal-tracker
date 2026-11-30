@@ -239,6 +239,38 @@
         { "fieldPath": "genreIds", "arrayConfig": "CONTAINS" },
         { "fieldPath": "collectionIds", "arrayConfig": "CONTAINS" }
       ]
+    },
+    {
+      "collectionGroup": "vinyls",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "ownershipStatus", "order": "ASCENDING" },
+        { "fieldPath": "collectionIds", "arrayConfig": "CONTAINS" }
+      ]
+    },
+    {
+      "collectionGroup": "vinyls",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "isFavorite", "order": "ASCENDING" },
+        { "fieldPath": "collectionIds", "arrayConfig": "CONTAINS" }
+      ]
+    },
+    {
+      "collectionGroup": "vinyls",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "ownershipStatus", "order": "ASCENDING" },
+        { "fieldPath": "decadeId", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "vinyls",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "isFavorite", "order": "ASCENDING" },
+        { "fieldPath": "decadeId", "order": "ASCENDING" }
+      ]
     }
   ],
   "fieldOverrides": [
