@@ -1125,8 +1125,8 @@ paralelizables T-W05, T-W06 y T-W10; T-W11 va tras T-W10 (reglas primero,
 | T-W11 | devops | `firestore.indexes.json` | REQ-F2 (MOD), DB-W02, Q-W02 | T-W10 | Los 4 índices compuestos de DB-W02 con `collectionGroup:"wishlist_items"` añadidos con la estructura existente preservada y sin redundantes; publicación manual anotada (patrón T-V15) | done (4 índices exactos: status ASC+addedAt DESC, categoryId ASC+addedAt DESC, status ASC+price DESC, categoryId ASC+priority DESC; 33 previos + 3 fieldOverrides intactos, 37 en total sin duplicados; JSON validado con parse; UTF-8 sin BOM; dry-run/publicación diferida a despliegue manual, waiver patrón T-V15; review APPROVED) |
 | T-W12 | qa-engineer | `tests/wishlist/wishlistRepository.test.mjs`, `tests/wishlist/helpers.mjs` | AC-W01, AC-W02, AC-W03, AC-W04, AC-W07, AC-W08, AC-W09, AC-W13 | T-W04 | Suites con `node --test` + `mock.module` (patrón `tests/vinyls/`): seed idempotente con 0 escrituras en la 2ª pasada, validación de slug sin escrituras, rename `cat_juegos` → `cat_games` migrando ítems, CRUD con defectos de DB-W01, importación inversa (6 creados / 0 en la 2ª) y promoción idempotente en las 3 bibliotecas con los campos exactos de ALG-W03 | done (helpers con doble Firestore en memoria + `mock.module` de `js/firebase.js`; 10 tests: seed 10 categorías es con 0 escrituras en 2ª pasada (AC-W01), slug válido/inválido sin escrituras (AC-W02), rename con 3 ítems migrados y no-op en 2ª (AC-W03), CRUD + defectos DB-W01 (AC-W04), importación 6/0 y 6 saltados (AC-W07/W08), promoción vinilo con campos exactos de ALG-W03 (AC-W08), no-op 2ª marca `backlog`/`to_read` (AC-W09), 3 bibliotecas + owner-scope + `SESSION_EXPIRED` (AC-W13); suite glob `tests/wishlist/` 20/20 en verde; `node --check` OK; UTF-8 sin BOM; review APPROVED) |
 | T-W13 | qa-engineer | `tests/wishlist/wishlistState.test.mjs` | AC-W05, AC-W10, AC-W11, AC-W15 | T-W01 | Suite del módulo puro: normalización de docs parciales sin `NaN`, filtros combinables, orden con nulos al final, stats exactas «3 pendientes · 30,00 € pendientes · 1 comprados · 5,00 € en total» y snapshot de impresión con `cat_other` al final; los fallos vuelven a T-W01 → T-W07 | done (10/10 en verde sin red: normalización parcial sin undefined/NaN, defectos EUR/`cat_other`/`normal`/`pending`, precios con coma ⇒ null (AC-W05); filtros AND, `price:null` al final, collación es-ES (AC-W10); stats literales exactas con U+00A0/U+00B7 (AC-W11); snapshot `cat_other` al final sin secciones vacías (AC-W15); `node --check` OK; UTF-8 sin BOM; review APPROVED) |
-| T-W14 | qa-engineer | `tests/wishlist/wishlistSearch.test.mjs` | AC-W06, REQ-W11, Q-W01 | T-W05 | Suite del adaptador con `mock.module` de los 3 clientes: `< 2` caracteres sin red, agregación paralela, degradación cuando una biblioteca rechaza y mapeo de sugerencias con `catalogUrl` | todo |
-| T-W15 | qa-engineer | `tests/wishlist/ac-w14-nav-wishlist.test.mjs` | AC-W14, REQ-D2 (MOD), REQ-D3 (MOD) | T-W08 | Suite de navegación (patrón `ac-v24-nav-vinyls.test.mjs`): `#nav-wishlist` presente con «Lista de deseos», sección excluyente, `#app-empty` oculto y sin imports rotos | todo |
+| T-W14 | qa-engineer | `tests/wishlist/wishlistSearch.test.mjs` | AC-W06, REQ-W11, Q-W01 | T-W05 | Suite del adaptador con `mock.module` de los 3 clientes: `< 2` caracteres sin red, agregación paralela, degradación cuando una biblioteca rechaza y mapeo de sugerencias con `catalogUrl` | done (6/6 en verde con `mock.module` de los 3 clientes + registro de fetch: `<2` caracteres ⇒ 0 peticiones, agregación paralela con barrera de deadlock, AC-W06 con libros rechazados ⇒ vinilos+juegos conservados y 0 `console.error`, mapeo completo con `catalogUrl` por biblioteca, Q-W01 `searchGames` preferido y fallback `searchRawgGames` vía `restore()`+re-mock; glob `tests/wishlist/` 33/33; `node --check` OK; UTF-8 sin BOM; review APPROVED con 3 LOW + 2 INFO no bloqueantes) |
+| T-W15 | qa-engineer | `tests/wishlist/ac-w14-nav-wishlist.test.mjs` | AC-W14, REQ-D2 (MOD), REQ-D3 (MOD) | T-W08 | Suite de navegación (patrón `ac-v24-nav-vinyls.test.mjs`): `#nav-wishlist` presente con «Lista de deseos», sección excluyente, `#app-empty` oculto y sin imports rotos | done (7/7 en verde: «Lista de deseos» en `#nav-wishlist`, toggle excluyente de las 5 secciones previas, `#app-empty` oculto/restaurado con texto intacto, `aria-expanded` sincronizado, contadores mount/unmount y 0 errores de consola; glob `tests/wishlist/` 33/33; `node --check` OK; UTF-8 sin BOM; review APPROVED) |
 
 ## Estado (wishlist)
 
@@ -1137,6 +1137,18 @@ paralelizables T-W05, T-W06 y T-W10; T-W11 va tras T-W10 (reglas primero,
   state 10). Issues cerradas; sin dependientes liberados (T-W09 depende de
   T-W04/T-W06/T-W08, ya cerradas; T-W16 espera al resto del delta). Commit
   local sin `git push`.
+- T-W14 (#212) y T-W15 (#213) completadas en paralelo (ficheros disjuntos):
+  `tests/wishlist/wishlistSearch.test.mjs` (6/6: `<2` caracteres sin red,
+  agregación paralela, degradación AC-W06, mapeo con `catalogUrl`, Q-W01
+  `searchGames`/fallback `searchRawgGames`) y
+  `tests/wishlist/ac-w14-nav-wishlist.test.mjs` (7/7: «Lista de deseos»,
+  toggle excluyente, `#app-empty`, `aria-expanded`, 0 errores de consola;
+  filtro de `ExperimentalWarning` de Node en la captura). Glob
+  `tests/wishlist/` 33/33 en verde; `node --check` OK; UTF-8 sin BOM;
+  code-reviewer APPROVED (3 LOW + 2 INFO no bloqueantes: registro `after`
+  antes del import, filtro de ruido acotado). Commit 519cccb local sin
+  `git push`. Cerradas; sin dependientes liberados (T-W09 depende de
+  T-W04/T-W06/T-W08, ya cerradas; T-W16 espera a T-W09).
 - T-W04 (#205), T-W05 (#202) y T-W10 (#204) completadas en paralelo (ficheros
   disjuntos), revisadas por `code-reviewer` (T-W04: 1 ronda de fixes, 1 MINOR
   DB-W01; T-W05 y T-W10 APPROVED sin hallazgos) y cerradas. Liberadas con
