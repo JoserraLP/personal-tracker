@@ -143,6 +143,9 @@ function health() {
 // -----------------------------------------------------------------------------
 
 const IGDB_BASE = 'https://api.igdb.com/v4';
+const DISCOGS_BASE = 'https://api.discogs.com';
+// Self-declared User-Agent required by the Discogs API (API-PX06).
+const DISCOGS_USER_AGENT = 'PersonalTracker/1.0';
 const TWITCH_TOKEN_URL = 'https://id.twitch.tv/oauth2/token';
 const TOKEN_MARGIN_SECONDS = 60;
 // Conservative cache window when Twitch omits or returns a non-finite
@@ -283,6 +286,92 @@ async function handleIgdb(request, env, url) {
   });
 }
 
+/**
+ * API-PX06 / ALG-PX03 passthrough: only the whitelisted Discogs paths are
+ * accepted (`/database/search`, `/release/{id}`, `/releases/{id}` with a
+ * numeric id). SEC-PX05: the path is validated before the upstream call and
+ * before reading `env.DISCOGS_TOKEN`, so unknown paths cannot reach another
+ * host or reveal whether the secret is configured (AC-PX11 / AC-PX12).
+ * The token is only attached to the upstream request and is never reflected
+ * in a response body or header (SEC-PX04 / ALG-PX04).
+ */
+async function handleDiscogs(request, env, url) {
+  const path = url.pathname;
+  const allowedPath = /^\/discogs\/(?:database\/search|releases?\/\d+)$/.test(
+    path
+  );
+  if (!allowedPath) {
+    return textError('Ruta Discogs no válida.', 400);
+  }
+
+  if (!['GET', 'POST', 'PUT', 'DELETE'].includes(request.method)) {
+    return textError('Método no permitido.', 405);
+  }
+
+  const token =
+    typeof env.DISCOGS_TOKEN === 'string' ? env.DISCOGS_TOKEN.trim() : '';
+  if (!token) {
+    return textError('Falta DISCOGS_TOKEN en el Worker.', 500);
+  }
+
+  // Forward the request body verbatim as text (NFR-PX04). GET carries no body.
+  let bodyText = '';
+  if (request.method !== 'GET') {
+    try {
+      bodyText = await request.text();
+    } catch {
+      bodyText = '';
+    }
+  }
+
+  const headers = {
+    Authorization: `Discogs token=${token}`,
+    'User-Agent': DISCOGS_USER_AGENT,
+  };
+  const requestContentType = request.headers.get('Content-Type');
+  if (requestContentType) {
+    headers['Content-Type'] = requestContentType;
+  }
+
+  // API-PX06 / AC-PX11: drop the local `/discogs` prefix so the upstream is
+  // `https://api.discogs.com` + subpath (same slice pattern as handleIgdb).
+  const subpath = path.slice('/discogs'.length).replace(/^\/+/, '');
+  const upstreamUrl = `${DISCOGS_BASE}/${subpath}${url.search}`;
+
+  const init = { method: request.method, headers };
+  if (request.method !== 'GET') {
+    init.body = bodyText;
+  }
+
+  let upstream;
+  try {
+    upstream = await fetch(upstreamUrl, init);
+  } catch {
+    // SEC-PX04: never log the error object (it may embed the request URL).
+    return textError('No se pudo contactar con Discogs.', 502);
+  }
+
+  let responseText;
+  try {
+    responseText = await upstream.text();
+  } catch {
+    return textError('No se pudo contactar con Discogs.', 502);
+  }
+
+  const contentType =
+    upstream.headers.get('Content-Type') || 'text/plain; charset=utf-8';
+  const bodyAllowed =
+    upstream.status !== 204 &&
+    upstream.status !== 205 &&
+    upstream.status !== 304;
+
+  // AC-PX12: upstream 401/404/429 are propagated with the same status.
+  return new Response(bodyAllowed ? responseText : null, {
+    status: upstream.status,
+    headers: { 'Content-Type': contentType },
+  });
+}
+
 /** Dispatch by path. Unknown routes => 404 "Ruta no encontrada." (API-PX09). */
 async function route(request, env, ctx) {
   const url = new URL(request.url);
@@ -412,10 +501,7 @@ async function route(request, env, ctx) {
   }
 
   if (path === '/discogs' || path.startsWith('/discogs/')) {
-    // TODO(T-PX04): whitelist per ALG-PX03 (/database/search, /release/{id},
-    // /releases/{id}) forwarding Authorization: Discogs token=env.DISCOGS_TOKEN
-    // (API-PX06).
-    return textError('Ruta no encontrada.', 404);
+    return handleDiscogs(request, env, url);
   }
 
   return textError('Ruta no encontrada.', 404);
