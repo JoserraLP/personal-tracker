@@ -4,6 +4,7 @@
  * Plain ESM JavaScript: no bundler, no npm dependencies, no package.json
  * (REQ-PX01 / NFR-PX03 / D-PX01). Route skeletons live here; real handlers
  * arrive in T-PX02..T-PX05 (single writer per file, chained tasks).
+ * IGDB route + Twitch token cache landed in T-PX03.
  *
  * Source of truth for the route map is specs-delta API-PX01..API-PX06:
  * the Steam-backed routes are "/", "/login", "/callback" and "/owned"
@@ -134,6 +135,154 @@ function health() {
   return Response.json({ ok: true, service: 'unified-proxy', routes: ROUTES });
 }
 
+// -----------------------------------------------------------------------------
+// IGDB / Twitch token (API-PX05, API-PX10, REQ-PX03, SEC-PX06). The access
+// token lives only in module memory (never in a response or a log, ALG-PX04)
+// and is renewed after `expires_in - 60` seconds. A single in-flight promise
+// guarantees one token request per window (AC-PX09).
+// -----------------------------------------------------------------------------
+
+const IGDB_BASE = 'https://api.igdb.com/v4';
+const TWITCH_TOKEN_URL = 'https://id.twitch.tv/oauth2/token';
+const TOKEN_MARGIN_SECONDS = 60;
+// Conservative cache window when Twitch omits or returns a non-finite
+// `expires_in`, so the token is not re-fetched on every IGDB call.
+const FALLBACK_TTL_SECONDS = 300;
+
+let igdbToken = null;
+let igdbTokenExpiresAt = 0;
+let igdbTokenInFlight = null;
+
+/**
+ * Resolve a valid Twitch app access token, fetching one on demand.
+ * Returns `null` when Twitch fails or omits `access_token` (API-PX10/AC-PX10).
+ * Concurrent callers share the same in-flight promise (single-flight).
+ */
+function getIgdbToken(env) {
+  if (igdbToken && Date.now() < igdbTokenExpiresAt) {
+    return Promise.resolve(igdbToken);
+  }
+  if (igdbTokenInFlight) {
+    return igdbTokenInFlight;
+  }
+
+  const pending = (async () => {
+    try {
+      const form = new URLSearchParams({
+        client_id: env.IGDB_CLIENT_ID,
+        client_secret: env.IGDB_CLIENT_SECRET,
+        grant_type: 'client_credentials',
+      });
+      const res = await fetch(TWITCH_TOKEN_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: form.toString(),
+      });
+      if (!res.ok) {
+        return null;
+      }
+      const data = await res.json();
+      const accessToken =
+        data && typeof data.access_token === 'string' ? data.access_token : '';
+      if (!accessToken) {
+        return null;
+      }
+      const expiresIn = Number(data.expires_in);
+      const ttlSeconds = Number.isFinite(expiresIn)
+        ? Math.max(0, expiresIn - TOKEN_MARGIN_SECONDS)
+        : FALLBACK_TTL_SECONDS;
+      igdbToken = accessToken;
+      igdbTokenExpiresAt = Date.now() + ttlSeconds * 1000;
+      return accessToken;
+    } catch {
+      // ALG-PX04: never log the error object or the token.
+      return null;
+    }
+  })();
+
+  igdbTokenInFlight = pending;
+  const clear = () => {
+    if (igdbTokenInFlight === pending) {
+      igdbTokenInFlight = null;
+    }
+  };
+  pending.then(clear, clear);
+  return pending;
+}
+
+/**
+ * API-PX05 passthrough: always POST to `https://api.igdb.com/v4/{path}`,
+ * forwarding the body and query string verbatim, and returning the upstream
+ * status/body with its Content-Type (NFR-PX04 / AC-PX25). SEC-PX06: only the
+ * server-side Client-ID and Bearer token are attached; neither is reflected.
+ */
+async function handleIgdb(request, env, url) {
+  // AC-PX10: validate the path BEFORE the env config check (mirror /owned).
+  const subpath = url.pathname.slice('/igdb'.length).replace(/^\/+/, '');
+  if (subpath === '') {
+    return textError('Ruta IGDB no válida.', 400);
+  }
+
+  if (!env.IGDB_CLIENT_ID || !env.IGDB_CLIENT_SECRET) {
+    return textError('Falta la configuración de IGDB en el Worker.', 500);
+  }
+
+  const accessToken = await getIgdbToken(env);
+  if (!accessToken) {
+    return textError('No se pudo autenticar con IGDB.', 502);
+  }
+
+  // Forward the request body verbatim (no re-serialisation, NFR-PX04).
+  // If the client body cannot be read, fall back to an empty body and let the
+  // upstream call decide the outcome (the upstream-only 502 text is reserved
+  // for IGDB network failures).
+  let bodyText = '';
+  try {
+    bodyText = await request.text();
+  } catch {
+    bodyText = '';
+  }
+
+  const upstreamUrl = new URL(`${IGDB_BASE}/${subpath}`);
+  upstreamUrl.search = url.search;
+
+  const headers = {
+    'Client-ID': env.IGDB_CLIENT_ID,
+    Authorization: `Bearer ${accessToken}`,
+    'Content-Type': request.headers.get('Content-Type') || 'text/plain',
+  };
+
+  let upstream;
+  try {
+    upstream = await fetch(upstreamUrl.toString(), {
+      method: 'POST',
+      headers,
+      body: bodyText,
+    });
+  } catch {
+    return textError('No se pudo contactar con IGDB.', 502);
+  }
+
+  let responseText;
+  try {
+    responseText = await upstream.text();
+  } catch {
+    return textError('No se pudo contactar con IGDB.', 502);
+  }
+
+  const contentType =
+    upstream.headers.get('Content-Type') || 'text/plain; charset=utf-8';
+  const bodyAllowed =
+    upstream.status !== 204 &&
+    upstream.status !== 205 &&
+    upstream.status !== 304;
+
+  return new Response(bodyAllowed ? responseText : null, {
+    status: upstream.status,
+    headers: { 'Content-Type': contentType },
+  });
+}
+
 /** Dispatch by path. Unknown routes => 404 "Ruta no encontrada." (API-PX09). */
 async function route(request, env, ctx) {
   const url = new URL(request.url);
@@ -259,10 +408,7 @@ async function route(request, env, ctx) {
   }
 
   if (path === '/igdb' || path.startsWith('/igdb/')) {
-    // TODO(T-PX03): always POST upstream to
-    // https://api.igdb.com/v4/{path} using env.IGDB_CLIENT_ID and the OAuth
-    // bearer token fetched with env.IGDB_CLIENT_SECRET (D-PX09b, API-PX05).
-    return textError('Ruta no encontrada.', 404);
+    return handleIgdb(request, env, url);
   }
 
   if (path === '/discogs' || path.startsWith('/discogs/')) {

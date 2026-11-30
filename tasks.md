@@ -805,6 +805,23 @@ cambio de repositorio es el export nuevo `syncSteamPlaytime`.
   respaldadas por IDs (API-PX03, API-PX04, API-PX08, ALG-PX02, NFR-PX05).
   `node --check` OK; UTF-8 sin BOM; sin `git push`. Cerrada; liberada #191
   (T-PX03) con etiqueta `ready`.
+- T-PX03 (#191) completada: ruta IGDB en `cloudflare/proxy/src/index.js` —
+  passthrough siempre POST a `api.igdb.com/v4/{path}` con `Client-ID` +
+  `Authorization: Bearer` de los secrets `IGDB_CLIENT_ID`/`IGDB_CLIENT_SECRET`,
+  body y query reenviados verbatim sin re-serializar (NFR-PX04/AC-PX25),
+  caché del token Twitch en memoria con single-flight, expiración
+  `expires_in - 60` y TTL por defecto de 300 s si falta (1 fix LOW),
+  `/igdb/` sin path ⇒ 400 `Ruta IGDB no válida.` antes de la config, 500
+  `Falta la configuración de IGDB en el Worker.`, 502 `No se pudo autenticar
+  con IGDB.`/`No se pudo contactar con IGDB.` (API-PX05, AC-PX08..AC-PX10),
+  errores text/plain utf-8 es-ES (API-PX09) y cero secretos en
+  respuestas/logs (ALG-PX04). El trabajo existía sin commitear en el árbol;
+  code-reviewer APPROVED (1 ronda: 1 LOW) y qa PASS (AC-PX08/PX09/PX10/PX25
+  con fetch simulado en harness ad-hoc). AC-PX23 con waiver: el bloque
+  `IGDB_PROXY_URL` de `js/config.js` es preexistente, congelado por el
+  usuario en P-4, y su retirada es propiedad de T-PX06 (AC-PX16); T-PX03 no
+  añade ninguna referencia nueva en `js/`. `node --check` OK; UTF-8 sin BOM.
+  Cerrada; liberada #192 (T-PX04) con etiqueta `ready`.
 
 ## Cambio «dlc-rawg-resolve» (DLCs por título) — delta en curso
 
@@ -929,7 +946,7 @@ citadas por ID (`rg "API-PX01" openspec/changes/proxy-unificado/`).
 |---|---|---|---|---|---|---|
 | T-PX01 | devops | `cloudflare/proxy/wrangler.toml`, `cloudflare/proxy/src/index.js` | REQ-PX01, D-PX01, AC-PX01, AC-PX20 | — | Scaffolding del Worker (`personal-tracker-proxy`): fetch handler con dispatch por path, esqueleto de rutas `/steam/*`, `/igdb/*`, `/discogs/*`, var `ALLOWED_ORIGIN` documentada en `wrangler.toml` (sin valores de secretos en ficheros); `node --check` OK; UTF-8 sin BOM | done (health `GET /` `{ok:true, service:"unified-proxy", routes}` y stubs `TODO(T-PX02..T-PX05)` 404 `Ruta no encontrada.`; CORS fail-closed con parseo SEC-PX03; log sin objeto de error (SEC-PX04, 1 hallazgo LOW de review); compatibility_date 2026-11-01; sin package.json/node_modules; UTF-8 sin BOM) |
 | T-PX02 | dev-backend | `cloudflare/proxy/src/index.js` | API-PX01..PX04, API-PX08, ALG-PX01, ALG-PX02, NFR-PX05, REQ-PX02, REQ-PX09, AC-PX02..PX07, AC-PX24 | T-PX01 | Rutas Steam portadas con paridad del original (`cloudflare/steam-proxy-original.js`): health `GET /`, `GET /login` (302 OpenID con `openid.return_to`={primer origen de `ALLOWED_ORIGIN`}/callback y `realm` igual, sin eco de parámetros del usuario), `GET /callback` (POST `check_authentication`, solo `is_valid:true` ⇒ 302 `{primer origen}/#steamid={id}`; 401/400/502 con textos es de API-PX03), `GET /owned?steamid=` con trim+17 dígitos ⇒ 400 sin red, 500/502 de API-PX04 y normalización `{total, games[{appid,name,playtimeHours,lastPlayedAt}]}` idéntica al original (AC-PX24); verificación offline con fetch simulado en temp (la suite formal es T-PX08) | done (1 ronda de fixes: MAJOR — `return_to` sin validar eliminado como vector de open-redirect, `realm`/`return_to` sobre `primaryOrigin` según API-PX02/AC-PX03, helper muerto `steamidFromIdentity` eliminado; paridad de `/owned` verificada función a función contra el original; divergencias `/callback`/`/owned` con respaldo de spec API-PX03/API-PX04/ALG-PX02; `node --check` OK; UTF-8 sin BOM) |
-| T-PX03 | dev-backend | `cloudflare/proxy/src/index.js` | API-PX05, API-PX08..PX10, ALG-PX04, NFR-PX04, REQ-PX03, AC-PX08..PX10, AC-PX23, AC-PX25 | T-PX02 | Ruta `/igdb/*`: passthrough POST fijo a api.igdb.com con `Client-ID` + `Authorization: Bearer` del token Twitch OAuth (`IGDB_CLIENT_ID`/`IGDB_CLIENT_SECRET`), token cacheado en memoria hasta `expires_in`; 400 sin path; 401/429 mapeados; sin secretos en logs/respuestas | todo |
+| T-PX03 | dev-backend | `cloudflare/proxy/src/index.js` | API-PX05, API-PX08..PX10, ALG-PX04, NFR-PX04, REQ-PX03, AC-PX08..PX10, AC-PX23, AC-PX25 | T-PX02 | Ruta `/igdb/*`: passthrough POST fijo a api.igdb.com con `Client-ID` + `Authorization: Bearer` del token Twitch OAuth (`IGDB_CLIENT_ID`/`IGDB_CLIENT_SECRET`), token cacheado en memoria hasta `expires_in`; 400 sin path; 401/429 mapeados; sin secretos en logs/respuestas | done (trabajo preexistente en el árbol, auditado y verificado: code-reviewer APPROVED en 1 ronda de fixes —1 LOW: TTL por defecto de 300 s si Twitch omite `expires_in`—; qa: AC-PX08/PX09/PX10/PX25 PASS con fetch simulado (harness ad-hoc, la suite formal es T-PX08) y AC-PX23 con waiver —el bloque `IGDB_PROXY_URL` de `js/config.js` es preexistente y congelado por el usuario en P-4; su retirada es de T-PX06 según AC-PX16—; errores 400/500/502 con textos es de API-PX05; `node --check` OK; UTF-8 sin BOM) |
 | T-PX04 | dev-backend | `cloudflare/proxy/src/index.js` | API-PX06, API-PX09, API-PX11, ALG-PX03, SEC-PX05, NFR-PX04, REQ-PX04, AC-PX11, AC-PX12 | T-PX03 | Ruta `/discogs/*`: passthrough a api.discogs.com añadiendo `Authorization: Discogs token=` desde el secret `DISCOGS_TOKEN`; soporta `/release/{id}` y `/releases/{id}`; mapeo 401/404/429; lista blanca de métodos; el valor del token nunca aparece en respuestas ni logs | todo |
 | T-PX05 | devops | `cloudflare/proxy/src/index.js`, `cloudflare/proxy/wrangler.toml` | SEC-PX01..PX03, API-PX07, REQ-PX06, NFR-PX01, AC-PX13..PX15 | T-PX04 | CORS fail-closed con lista blanca `ALLOWED_ORIGIN` (dominio propio + `http://localhost:5500`; divergencia declarada del original, que fallaba abierto); timeout 10 s upstream con AbortController; OPTIONS 204; 403 origen no permitido; cero filtración de secretos | todo |
 | T-PX06 | dev-backend | `js/config.js`, `js/vinyls/vinylsApiClient.js` | REQ-PX05, REQ-PX07, D-PX08, API-PX11, AC-PX16, AC-PX17 | T-PX05 | `PROXY_URL` único en `js/config.js` (sustituye `STEAM_PROXY_URL`/`IGDB_PROXY_URL`); `js/games/gamesApiClient.js` usa el proxy nuevo; cliente de vinilos enruta Discogs vía `PROXY_URL` (MusicBrainz directo); sin referencias a `api.discogs.com` desde el navegador | todo |
