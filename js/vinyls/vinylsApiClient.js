@@ -7,15 +7,17 @@
 // API-V01..V07, ALG-V03, ALG-V05, ALG-V07, ALG-V13, NFR-V04).
 //
 // Single network entry point of the "vinyls" change. Discogs is only
-// queried when DISCOGS_TOKEN has content; otherwise zero requests reach
-// api.discogs.com and the catalog falls back to MusicBrainz. MusicBrainz
-// requests go through a serialized queue with >= 1000 ms between launches
-// and its own User-Agent header (AC-V07). No request imports a CDN URL.
+// queried when PROXY_URL has content, and every Discogs request goes
+// through the unified Worker at {PROXY_URL}/discogs/... which injects the
+// token server-side; the browser never sends an Authorization header and
+// never calls api.discogs.com directly. Without a proxy URL the catalog
+// falls back to MusicBrainz. MusicBrainz and Cover Art Archive stay direct;
+// MusicBrainz requests go through a serialized queue with >= 1000 ms between
+// launches and its own User-Agent header (AC-V07). No request imports a CDN URL.
 // =============================================================
 
-import { APP_VERSION, DISCOGS_TOKEN } from "../config.js";
+import { APP_VERSION, PROXY_URL } from "../config.js";
 
-const DISCOGS_BASE_URL = "https://api.discogs.com";
 const MUSICBRAINZ_BASE_URL = "https://musicbrainz.org/ws/2";
 const COVER_ART_ARCHIVE_BASE_URL = "https://coverartarchive.org";
 const DISCOGS_RELEASE_BASE_URL = "https://www.discogs.com/release";
@@ -69,13 +71,22 @@ export class VinylsApiError extends Error {
 // Configuration predicates (API-V06, ALG-V03, AC-V01)
 // -------------------------------------------------------------
 
-function getDiscogsToken() {
-  return typeof DISCOGS_TOKEN === "string" ? DISCOGS_TOKEN.trim() : "";
+function getProxyUrl() {
+  return typeof PROXY_URL === "string" ? PROXY_URL.trim() : "";
 }
 
-/** `true` only if DISCOGS_TOKEN has content after trimming. */
+/**
+ * Base URL for Discogs requests served by the unified Worker, or "" when
+ * PROXY_URL is empty/whitespace (API-PX11).
+ */
+export function discogsBaseUrl() {
+  const proxyUrl = getProxyUrl();
+  return proxyUrl === "" ? "" : `${proxyUrl}/discogs`;
+}
+
+/** `true` only if PROXY_URL has content after trimming (API-PX11). */
 export function isDiscogsConfigured() {
-  return getDiscogsToken() !== "";
+  return getProxyUrl() !== "";
 }
 
 /** MusicBrainz never needs a key. */
@@ -84,7 +95,7 @@ export function isMusicBrainzConfigured() {
 }
 
 /**
- * Without a token no request is performed: NO_TOKEN is thrown before
+ * Without a proxy URL no request is performed: NO_TOKEN is thrown before
  * touching `fetch` (AC-V01).
  */
 function assertDiscogsConfigured() {
@@ -268,14 +279,11 @@ function errorMessage(code) {
 }
 
 function discogsHeaders() {
-  const headers = {
+  // No Authorization header in the browser: the Worker injects the token.
+  return {
     Accept: "application/json",
     "User-Agent": USER_AGENT,
   };
-  const token = getDiscogsToken();
-  // Authorization is added only when the token has content (AC-V01).
-  if (token !== "") headers.Authorization = `Discogs token=${token}`;
-  return headers;
 }
 
 function musicBrainzHeaders() {
@@ -412,7 +420,7 @@ function routeQuery(query) {
 function buildDiscogsSearchUrl(routing) {
   const value = encodeURIComponent(routing.value);
   return (
-    `${DISCOGS_BASE_URL}/database/search` +
+    `${discogsBaseUrl()}/database/search` +
     `?type=release&per_page=${LIST_LIMIT}&page=1&${routing.field}=${value}`
   );
 }
@@ -746,7 +754,7 @@ async function searchMusicBrainz(routing) {
 /**
  * Catalog search. Routes barcode (8-14 digits) / catno / free text and
  * falls back silently from Discogs to MusicBrainz (ALG-V03, AC-V06).
- * Without a token Discogs is never touched (AC-V01).
+ * Without a proxy URL Discogs is never touched (AC-V01).
  */
 export async function searchVinyls(query) {
   const cleaned = typeof query === "string" ? query.trim() : "";
@@ -771,8 +779,8 @@ export async function searchVinyls(query) {
 // -------------------------------------------------------------
 
 /**
- * Discogs release detail. Without a token it throws NO_TOKEN before any
- * request; a 404 resolves to `null` (tolerant partial payload).
+ * Discogs release detail. Without a proxy URL it throws NO_TOKEN before
+ * any request; a 404 resolves to `null` (tolerant partial payload).
  */
 export async function fetchDiscogsRelease(releaseId) {
   assertDiscogsConfigured();
@@ -785,7 +793,7 @@ export async function fetchDiscogsRelease(releaseId) {
     );
   }
 
-  const url = `${DISCOGS_BASE_URL}/releases/${encodeURIComponent(id)}`;
+  const url = `${discogsBaseUrl()}/releases/${encodeURIComponent(id)}`;
 
   try {
     const payload = await requestJson(url, discogsHeaders());

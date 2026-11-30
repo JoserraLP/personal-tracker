@@ -1962,8 +1962,8 @@ function setupCatalog() {
     });
   }
 
-  // Discogs is an optional enrichment: without a token there are zero
-  // requests to `api.discogs.com` and the notice explains it (AC-V01).
+  // Discogs is an optional enrichment: without a proxy URL there are
+  // zero Discogs requests and the notice explains it (AC-V01).
   if (isDiscogsConfigured()) {
     setMessage(els.mbWarning, "");
   } else {

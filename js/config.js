@@ -48,27 +48,16 @@ export const RAWG_API_KEY = "91fe3e3720524e4c873839065722c917";
 // and the catalog stays fully functional with Open Library + manual entry.
 export const GOOGLE_BOOKS_API_KEY = "AIzaSyBdJP-4nKDkmJ2EGhngtXgqeaXAAMtZPi0";
 
-// Discogs personal access token (optional). Get it from
-// Discogs → Settings → Developer → Personal access tokens.
-// With no value (""), isDiscogsConfigured() is false, 0 requests are made
-// to api.discogs.com, and the catalog stays fully functional via
-// MusicBrainz (plus manual entry).
-export const DISCOGS_TOKEN = "ROFeYbmZCFWykaHwJVEowjvHgIEGBNdTfoFBLUdX";
+// Public URL of the unified Cloudflare Worker (cloudflare/proxy). It keeps
+// the Steam, IGDB and Discogs secrets server-side and forwards the browser
+// requests, so none of those secrets is exposed in this SPA.
+// IMPORTANT: replace this value with the EXACT URL printed by
+// `wrangler deploy` for cloudflare/proxy. Until that Worker is deployed,
+// this points to the existing Steam Worker to preserve current behavior.
+// With no value (""), Discogs is treated as unconfigured (falls back to
+// MusicBrainz) and the Steam integration stays unavailable.
+export const PROXY_URL = "https://steam-proxy.joserralp.workers.dev";
 
-// Public URL of your Cloudflare Worker, IGDB (Twitch) proxy.
-// IGDB has no CORS and its Client Secret cannot be exposed in an SPA:
-// the Worker keeps the secrets and forwards the requests to IGDB.
-// IMPORTANT: put here the EXACT URL printed by `wrangler deploy`
-// (format https://igdb-proxy.<your-subdomain>.workers.dev). If you set
-// a URL that doesn't exist, the videogame search will fail.
-// Deploy the Worker and configure the secrets following
-// cloudflare/igdb-proxy/README.md, and put its URL here.
-// With no value (""), the videogame search shows a clear warning
-// («Falta IGDB_PROXY_URL…») and the rest of the app works the same.
-export const IGDB_PROXY_URL = "https://igdb-proxy.gonzalojh596.workers.dev";
-
-// Public URL of the Steam proxy (Cloudflare Worker; see
-// cloudflare/steam-proxy/README.md). The Steam API secret
-// is not exposed on the web: the Worker keeps it. If it is empty (""),
-// the Settings card warns and the integration is unavailable.
-export const STEAM_PROXY_URL = "https://steam-proxy.joserralp.workers.dev";
+// Deprecated compatibility alias. gamesApiClient still reads STEAM_PROXY_URL;
+// do not add new uses, import PROXY_URL instead.
+export const STEAM_PROXY_URL = PROXY_URL;
