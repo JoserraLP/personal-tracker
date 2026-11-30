@@ -9,9 +9,9 @@
 // `js/app.js` importa Firebase (CDN), así que no se puede cargar tal
 // cual en Node. Estas pruebas lo cargan con `mock.module` (flag
 // `--experimental-test-module-mocks`) sustituyendo `firebase.js`,
-// `allowed-emails.js`, `moviesView.js` y `seriesView.js` por dobles,
-// contra un DOM falso mínimo. No se modifica ningún fichero de la
-// aplicación.
+// `allowed-emails.js`, `moviesView.js`, `seriesView.js`,
+// `games/gamesView.js` y `books/booksView.js` por dobles, contra un
+// DOM falso mínimo. No se modifica ningún fichero de la aplicación.
 // =============================================================
 
 import assert from "node:assert/strict";
@@ -134,6 +134,38 @@ mock.module(new URL("../../js/movies/moviesView.js", import.meta.url).href, {
     unmountMovies: () => {
       calls.unmountMovies += 1;
     },
+  },
+});
+
+// `js/app.js` también importa `js/games/gamesView.js`; sin este doble
+// se arrastraría la cadena transiva real (`gamesRepository.js` →
+// `firebase.js`), cuyos exports mockeados no son suficientes.
+mock.module(new URL("../../js/games/gamesView.js", import.meta.url).href, {
+  namedExports: {
+    mountGames: () => {},
+    unmountGames: () => {},
+  },
+});
+
+// `js/app.js` también importa `js/books/booksView.js` (T-B13); sin
+// este doble se arrastraría la cadena transiva real
+// (`booksRepository.js` → `firebase.js`), cuyos exports mockeados no
+// son suficientes.
+mock.module(new URL("../../js/books/booksView.js", import.meta.url).href, {
+  namedExports: {
+    mountBooks: () => {},
+    unmountBooks: () => {},
+  },
+});
+
+// `js/app.js` también importa `js/vinyls/vinylsView.js` (T-V13); sin
+// este doble se arrastraría la cadena transitiva real
+// (`vinylsRepository.js` → `firebase.js`), cuyos exports mockeados no
+// son suficientes.
+mock.module(new URL("../../js/vinyls/vinylsView.js", import.meta.url).href, {
+  namedExports: {
+    mountVinyls: () => {},
+    unmountVinyls: () => {},
   },
 });
 

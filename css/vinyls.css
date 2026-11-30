@@ -1,0 +1,1334 @@
+/* =============================================================
+   Personal Tracker — styles for the vinyls section.
+
+   Scope (T-V04, UI-V13 / NFR-V02, NFR-V03):
+
+   - Section `#vinyls-section` and its header.
+   - Quick stats bar (`#vinyls-stats`).
+   - Tabs (`role="tablist"`) and panels.
+   - Search inputs, filters and forms (catalog, collection,
+     shelves and manual entry).
+   - Responsive grids and vinyl card
+     (`<article class="vinyl-card">`).
+   - Tracklist rows (`<li class="vinyl-track-row">`).
+   - Note rows (`<article class="note-row">`).
+   - Empty, error and warning states.
+   - Detail dialog (`<dialog id="vinyl-detail">`) and editor
+     dialog (`<dialog id="vinyl-edit">`) with visible focus and
+     cover preview.
+
+   It relies on the tokens of `css/app.css` (`--bg`, `--panel`,
+   `--text`, `--muted`, `--accent`, `--error`, `--border`,
+   `--radius`); none of them is redefined here, so the shell stays
+   intact. Section tokens are declared on `.vinyls-section`,
+   `.vinyl-detail` and `.vinyl-edit` and inherited by children.
+
+   Nothing in this file overrides rules of `css/app.css`,
+   `css/movies.css`, `css/series.css`, `css/games.css` or
+   `css/books.css`: selectors are prefixed with `vinyls-`, `vinyl-`
+   or `track-`, and the shared `note-row` family is scoped under
+   `#vinyls-section` so the books notes keep their own look.
+
+   Contract with the view (T-V07 / T-V08 / T-V09 / T-V11):
+
+   - The status badge text is written by the view in Spanish
+     (UI-V12); the badge tint is driven by the `data-status`
+     attribute with the internal value (`owned`, `wishlist`,
+     `ordered`, `sold`). Without it the badge keeps the neutral
+     look.
+   - Note category chips accept `data-category` with the internal
+     value (`pressing`, `purchase`, `listening`).
+   - Covers (D-V06, AC-V05): when a vinyl has no cover or the
+     image fails to load, the view must drop the `src` attribute
+     (or flag the image with `data-missing="true"`). In both cases
+     the placeholder of this stylesheet is shown
+     (`--vinyls-cover-placeholder`) and a broken image icon is
+     never rendered.
+   - The editor cover preview (`.vinyl-edit__cover-preview`, the
+     image `#vinyl-edit-cover-preview`) follows the same
+     `data-missing="true"` contract.
+
+   Accessibility (UI-V13, NFR-V02, AC-V34): visible focus ring on
+   every control, highlighted initial focus inside both dialogs,
+   AA contrast (>=4.5:1 normal text, >=3:1 large text, control
+   icons and focus ring) and consistent `focus-visible`. Colors
+   measured on the section surfaces: `--text` 15.9:1, `--muted`
+   7.3:1, `--accent` 8.8:1, `--error` 8.2:1, `--vinyls-warning`
+   13.2:1 and `--vinyls-success` 11.6:1 over `--vinyls-surface`;
+   the strong control border stays at 3.9:1 (non-text UI >=3:1).
+   ============================================================= */
+
+/* -------------------------------------------------------------
+   Local tokens
+   ------------------------------------------------------------- */
+
+.vinyls-section,
+.vinyl-detail,
+.vinyl-edit {
+  /* Surfaces (darker than `--panel` to stand apart from the
+     shell). `--vinyls-surface` reuses the shell `--bg` token. */
+  --vinyls-surface: var(--bg, #171512);
+  --vinyls-surface-raised: #2a2620;
+  --vinyls-surface-sunken: #131110;
+
+  /* Borders: `--vinyls-border` is decorative, `--vinyls-border-strong`
+     outlines controls (meets 3:1 for non-text UI). */
+  --vinyls-border: #3a352e;
+  --vinyls-border-strong: #7a7266;
+
+  /* Semantic colors (AA contrast over the surfaces above). */
+  --vinyls-warning: #ffd479;
+  --vinyls-success: #7ee0a8;
+
+  /* Cover placeholder (D-V06, AC-V05): inline SVG with the
+     «Sin portada» caption. It replaces the broken image icon
+     when a vinyl has no cover or the image fails. */
+  --vinyls-cover-placeholder: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 200' width='200' height='200'%3E%3Crect width='200' height='200' fill='%232a2620'/%3E%3Cg fill='none' stroke='%238a8175' stroke-width='5'%3E%3Ccircle cx='100' cy='84' r='52'/%3E%3Ccircle cx='100' cy='84' r='26'/%3E%3C/g%3E%3Ccircle cx='100' cy='84' r='6' fill='%238a8175'/%3E%3Ctext x='100' y='172' fill='%23c9c2b6' font-family='system-ui,sans-serif' font-size='20' text-anchor='middle'%3ESin portada%3C/text%3E%3C/svg%3E");
+
+  color-scheme: dark;
+}
+
+/* -------------------------------------------------------------
+   Section base
+   ------------------------------------------------------------- */
+
+/* The stable id `#vinyls-section` from index.html is used here so
+   the class selector is not repeated (the token block already
+   uses it) and the cascade stays equivalent. */
+#vinyls-section {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.vinyls-section__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.vinyls-section__title {
+  margin: 0;
+  font-size: 1.3rem;
+  line-height: 1.2;
+}
+
+/* Visible focus ring for every control of the section
+   (UI-V13, NFR-V02). Controls with their own background refine
+   it below. */
+.vinyls-section :focus-visible,
+.vinyl-detail :focus-visible,
+.vinyl-edit :focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* Panels (`role="tabpanel"`) are reachable with the keyboard: the
+   ring is pushed a bit further so it does not touch the edge. */
+.vinyls-section [role="tabpanel"]:focus-visible {
+  outline-offset: 4px;
+}
+
+/* -------------------------------------------------------------
+   Buttons inside the section
+   ------------------------------------------------------------- */
+
+.vinyls-section .btn,
+.vinyl-detail .btn,
+.vinyl-edit .btn {
+  width: auto;
+  max-width: 100%;
+}
+
+.vinyls-section .btn--secondary,
+.vinyl-detail .btn--secondary,
+.vinyl-edit .btn--secondary {
+  background: var(--vinyls-surface-raised);
+  color: var(--text);
+  border-color: var(--vinyls-border-strong);
+}
+
+.vinyls-section .btn--secondary:hover,
+.vinyl-detail .btn--secondary:hover,
+.vinyl-edit .btn--secondary:hover {
+  background: #35302a;
+  border-color: var(--accent);
+}
+
+.vinyls-section .btn--danger,
+.vinyl-detail .btn--danger,
+.vinyl-edit .btn--danger {
+  background: transparent;
+  color: var(--error);
+  border-color: var(--error);
+}
+
+.vinyls-section .btn--danger:hover,
+.vinyl-detail .btn--danger:hover,
+.vinyl-edit .btn--danger:hover {
+  background: rgb(255 138 128 / 0.14);
+}
+
+/* Disabled button (e.g. «En colección»): it is not a pending
+   state, so it keeps a `not-allowed` cursor. */
+.vinyls-section .btn:disabled,
+.vinyl-detail .btn:disabled,
+.vinyl-edit .btn:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+/* Favorite / pin / favorite track toggles: `aria-pressed` always
+   reflects the real state (AC-V18, AC-V19, AC-V21). */
+.vinyls-section .btn[aria-pressed="true"],
+.vinyl-detail .btn[aria-pressed="true"],
+.vinyl-edit .btn[aria-pressed="true"] {
+  color: var(--accent);
+  background: rgb(138 180 248 / 0.16);
+  border-color: var(--accent);
+}
+
+/* -------------------------------------------------------------
+   Messages: error (`role="alert"`), warning (`role="status"`) and
+   plain status
+   ------------------------------------------------------------- */
+
+.vinyls-message {
+  margin: 0;
+  padding: 10px 14px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+
+.vinyls-message--error {
+  color: var(--error);
+  background: rgb(255 138 128 / 0.12);
+  border-color: rgb(255 138 128 / 0.45);
+}
+
+.vinyls-message--warning {
+  color: var(--vinyls-warning);
+  background: rgb(255 212 121 / 0.12);
+  border-color: rgb(255 212 121 / 0.45);
+}
+
+.vinyls-message--status {
+  color: var(--vinyls-success);
+  background: rgb(126 224 168 / 0.12);
+  border-color: rgb(126 224 168 / 0.45);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Empty state */
+.vinyls-empty {
+  margin: 0;
+  padding: 24px 16px;
+  text-align: center;
+  color: var(--muted);
+  background: var(--vinyls-surface);
+  border: 1px dashed var(--vinyls-border-strong);
+  border-radius: var(--radius);
+}
+
+/* -------------------------------------------------------------
+   Stats bar (UI-V02)
+   ------------------------------------------------------------- */
+
+.vinyls-stats {
+  padding: 14px 16px;
+  background: var(--vinyls-surface);
+  border: 1px solid var(--vinyls-border);
+  border-radius: var(--radius);
+}
+
+.vinyls-stats__list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 12px;
+  margin: 0;
+}
+
+.vinyls-stats__item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.vinyls-stats__label {
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  overflow-wrap: anywhere;
+}
+
+.vinyls-stats__value {
+  margin: 0;
+  font-size: 1.25rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+/* -------------------------------------------------------------
+   Tabs (UI-V01)
+   ------------------------------------------------------------- */
+
+.vinyls-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  border-bottom: 1px solid var(--vinyls-border);
+}
+
+.vinyls-tab {
+  appearance: none;
+  font: inherit;
+  font-weight: 600;
+  color: var(--muted);
+  background: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 8px 8px 0 0;
+  padding: 10px 14px;
+  cursor: pointer;
+}
+
+.vinyls-tab:hover {
+  color: var(--text);
+  background: var(--vinyls-surface-raised);
+}
+
+.vinyls-tab[aria-selected="true"] {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+}
+
+/* -------------------------------------------------------------
+   Panels
+   ------------------------------------------------------------- */
+
+.vinyls-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.vinyls-panel__subtitle {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.vinyls-panel__results {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+/* -------------------------------------------------------------
+   Search inputs, filters and forms
+   ------------------------------------------------------------- */
+
+.vinyls-search {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 460px;
+  width: 100%;
+}
+
+.vinyls-label {
+  color: var(--muted);
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.vinyls-input {
+  font: inherit;
+  color: var(--text);
+  background: var(--vinyls-surface-sunken);
+  border: 1px solid var(--vinyls-border-strong);
+  border-radius: 10px;
+  padding: 10px 12px;
+  width: 100%;
+  min-width: 0;
+}
+
+.vinyls-input::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+
+.vinyls-input:hover {
+  border-color: #8a8175;
+}
+
+.vinyls-input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-color: var(--accent);
+}
+
+.vinyls-input:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* File picker of the editor (UI-V11). */
+.vinyls-input[type="file"] {
+  padding: 8px 10px;
+}
+
+.vinyls-input[type="file"]::file-selector-button {
+  font: inherit;
+  font-weight: 600;
+  color: var(--text);
+  background: var(--vinyls-surface-raised);
+  border: 1px solid var(--vinyls-border-strong);
+  border-radius: 8px;
+  padding: 6px 10px;
+  margin-right: 10px;
+  cursor: pointer;
+}
+
+.vinyls-input[type="file"]::file-selector-button:hover {
+  background: #35302a;
+  border-color: var(--accent);
+}
+
+/* Checkbox with its label on the same line (shelves of the
+   detail dialog). */
+.vinyls-checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: 0.9rem;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.vinyls-checkbox input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent);
+}
+
+.vinyls-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 12px;
+  padding: 14px 16px;
+  background: var(--vinyls-surface);
+  border: 1px solid var(--vinyls-border);
+  border-radius: var(--radius);
+}
+
+.vinyls-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.vinyls-field--actions {
+  align-self: end;
+}
+
+.vinyls-count {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.vinyls-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  background: var(--vinyls-surface);
+  border: 1px solid var(--vinyls-border);
+  border-radius: var(--radius);
+}
+
+/* Note form (inside the detail dialog). */
+.vinyls-form--note {
+  background: var(--vinyls-surface-raised);
+}
+
+/* Editor form (inside the edit dialog): the dialog itself owns
+   the frame, so the form has no border and scrolls. */
+.vinyls-form--edit {
+  gap: 12px;
+  padding: 16px;
+  overflow-y: auto;
+  background: var(--vinyls-surface);
+  border: 0;
+  border-radius: 0;
+}
+
+/* -------------------------------------------------------------
+   Card grid
+   ------------------------------------------------------------- */
+
+.vinyls-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 16px;
+  align-items: start;
+}
+
+/* -------------------------------------------------------------
+   Vinyl card (UI-V04)
+   ------------------------------------------------------------- */
+
+.vinyl-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--vinyls-surface);
+  border: 1px solid var(--vinyls-border);
+  border-radius: var(--radius);
+  overflow: hidden;
+  transition: border-color 120ms ease, transform 120ms ease;
+}
+
+.vinyl-card:hover {
+  border-color: var(--vinyls-border-strong);
+  transform: translateY(-2px);
+}
+
+/* Main button: cover + artist + title + year. */
+.vinyl-card__open {
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+/* Placeholder layer of the cover (D-V06, AC-V05): it sits behind
+   the real image and shows when the vinyl has no cover or the
+   image is flagged as missing. The broken image icon is never
+   shown. */
+.vinyl-card__open::before {
+  content: "";
+  display: block;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  background-color: var(--vinyls-surface-raised);
+  background-image: var(--vinyls-cover-placeholder);
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 100% 100%;
+  border-bottom: 1px solid var(--vinyls-border);
+}
+
+.vinyl-card__cover {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 1;
+  display: block;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  object-fit: cover;
+  border-bottom: 1px solid var(--vinyls-border);
+}
+
+/* No cover: the image is hidden and the placeholder shows. */
+.vinyl-card__cover[data-missing="true"],
+.vinyl-card__cover:not([src]),
+.vinyl-card__cover[src=""] {
+  visibility: hidden;
+}
+
+.vinyl-card__artist {
+  display: block;
+  padding: 10px 12px 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
+.vinyl-card__title {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  padding: 2px 12px 0;
+  font-size: 0.95rem;
+  font-weight: 600;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.vinyl-card__year {
+  display: block;
+  padding: 2px 12px 10px;
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.vinyl-card__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 0 12px 8px;
+}
+
+/* Status badge (Spanish text set by the view, see UI-V12). */
+.vinyl-card__status {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  color: var(--text);
+  background: var(--vinyls-surface-raised);
+  border: 1px solid var(--vinyls-border-strong);
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.vinyl-card__status[data-status="owned"] {
+  color: var(--vinyls-success);
+  border-color: var(--vinyls-success);
+}
+
+.vinyl-card__status[data-status="wishlist"] {
+  color: var(--vinyls-warning);
+  border-color: var(--vinyls-warning);
+}
+
+.vinyl-card__status[data-status="ordered"] {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.vinyl-card__status[data-status="sold"] {
+  color: var(--muted);
+  border-color: var(--muted);
+}
+
+/* Format badge (`LP`, `7"`, …). */
+.vinyl-card__format {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  color: var(--text);
+  background: var(--vinyls-surface-raised);
+  border: 1px solid var(--vinyls-border-strong);
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+/* Paid price / estimated value (collection only). */
+.vinyl-card__price {
+  color: var(--accent);
+  font-size: 0.85rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.vinyl-card__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: auto;
+  padding: 10px 12px 12px;
+  border-top: 1px solid var(--vinyls-border);
+}
+
+.vinyl-card__actions .btn {
+  flex: 1 1 auto;
+  padding: 8px 10px;
+  font-size: 0.85rem;
+}
+
+/* -------------------------------------------------------------
+   Detail dialog (UI-V06)
+   ------------------------------------------------------------- */
+
+#vinyl-detail {
+  width: min(920px, calc(100vw - 32px));
+  max-height: min(88vh, 900px);
+  padding: 0;
+  color: var(--text);
+  background: var(--vinyls-surface);
+  border: 1px solid var(--vinyls-border-strong);
+  border-radius: var(--radius);
+  box-shadow: 0 20px 60px rgb(0 0 0 / 0.5);
+  overflow: hidden;
+}
+
+.vinyl-detail[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.vinyl-detail::backdrop {
+  background: rgb(0 0 0 / 0.65);
+}
+
+.vinyl-detail__header {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 16px;
+  background: var(--vinyls-surface-raised);
+  border-bottom: 1px solid var(--vinyls-border);
+  overflow: hidden;
+}
+
+.vinyl-detail__headline {
+  position: relative;
+  display: flex;
+  flex: 1 1 320px;
+  align-items: flex-start;
+  gap: 16px;
+  min-width: 0;
+}
+
+/* Placeholder layer of the cover of the detail dialog
+   (D-V06, AC-V05). */
+.vinyl-detail__headline::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 132px;
+  aspect-ratio: 1 / 1;
+  background-color: var(--vinyls-surface-sunken);
+  background-image: var(--vinyls-cover-placeholder);
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 100% 100%;
+  border: 1px solid var(--vinyls-border);
+  border-radius: 10px;
+}
+
+.vinyl-detail__cover {
+  position: relative;
+  z-index: 1;
+  flex: 0 0 auto;
+  width: 132px;
+  aspect-ratio: 1 / 1;
+  object-fit: cover;
+  border: 1px solid var(--vinyls-border);
+  border-radius: 10px;
+}
+
+/* No cover: the image is hidden and the placeholder shows. */
+.vinyl-detail__cover[data-missing="true"],
+.vinyl-detail__cover:not([src]),
+.vinyl-detail__cover[src=""] {
+  visibility: hidden;
+}
+
+.vinyl-detail__headline-text {
+  min-width: 0;
+}
+
+/* Initial focus of the dialog (UI-V13, AC-V34): the ring is shown
+   also with a programmatic `focus()`, not only with
+   `:focus-visible`. */
+.vinyl-detail__title {
+  margin: 0;
+  font-size: 1.4rem;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+.vinyl-detail__title:focus,
+.vinyl-detail__title:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+  border-radius: 4px;
+}
+
+.vinyl-detail__artist {
+  margin: 4px 0 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.vinyl-detail__facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.vinyl-detail__format,
+.vinyl-detail__country {
+  color: var(--muted);
+}
+
+.vinyl-detail__label,
+.vinyl-detail__barcode,
+.vinyl-detail__genres {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
+.vinyl-detail__genres {
+  color: var(--accent);
+}
+
+.vinyl-detail__links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 10px 0 0;
+}
+
+.vinyl-detail__body {
+  display: grid;
+  flex: 1 1 auto;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 16px;
+  min-height: 0;
+  padding: 16px;
+  overflow-y: auto;
+}
+
+.vinyl-detail__block {
+  display: flex;
+  flex-direction: column;
+  align-content: start;
+  gap: 12px;
+  min-width: 0;
+  padding: 14px;
+  background: var(--vinyls-surface-raised);
+  border: 1px solid var(--vinyls-border);
+  border-radius: var(--radius);
+}
+
+/* Notes and tracklist blocks span the whole width of the dialog. */
+.vinyl-detail__block--notes,
+.vinyl-detail__block--tracklist {
+  grid-column: 1 / -1;
+}
+
+.vinyl-detail__subtitle {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.vinyl-detail__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 16px;
+}
+
+.vinyl-detail__row > .vinyls-field {
+  flex: 1 1 150px;
+}
+
+.vinyl-detail__row--actions {
+  align-items: center;
+}
+
+.vinyl-detail__collections {
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--vinyls-border);
+  border-radius: 10px;
+}
+
+.vinyl-detail__collections > legend {
+  padding: 0 6px;
+}
+
+.vinyl-detail__collections-list {
+  display: grid;
+  gap: 8px;
+  max-height: 170px;
+  overflow-y: auto;
+}
+
+.vinyl-detail__collections-list label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.9rem;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.vinyl-detail__collections-list input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent);
+}
+
+/* Unsaved changes notice (AC-V35). */
+.vinyl-detail__warning {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 8px 12px;
+  color: var(--vinyls-warning);
+  background: rgb(255 212 121 / 0.12);
+  border: 1px solid rgb(255 212 121 / 0.45);
+  border-radius: 10px;
+  font-size: 0.85rem;
+}
+
+.vinyl-detail__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.vinyl-detail__notes-count,
+.vinyl-detail__tracklist-count {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+}
+
+/* -------------------------------------------------------------
+   Tracklist (UI-V09)
+   ------------------------------------------------------------- */
+
+.vinyl-tracklist {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.vinyl-track-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+}
+
+.vinyl-track-row:hover {
+  background: var(--vinyls-surface);
+  border-color: var(--vinyls-border);
+}
+
+.vinyl-track-row__position,
+.track-row-position {
+  flex: 0 0 44px;
+  color: var(--muted);
+  font-size: 0.85rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.vinyl-track-row__title,
+.track-row-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Favorite track: the view may flag the row as well. */
+.vinyl-track-row__title[data-favorite="true"],
+.vinyl-track-row[data-favorite="true"] .vinyl-track-row__title {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.vinyl-track-row__duration,
+.track-row-duration {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Star toggle of a track (UI-V09, AC-V19). */
+.vinyl-track-row__favorite,
+.track-row-favorite {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  font-size: 1rem;
+  line-height: 1;
+  color: var(--text);
+  background: var(--vinyls-surface-raised);
+  border: 1px solid var(--vinyls-border-strong);
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.vinyl-track-row__favorite:hover,
+.track-row-favorite:hover {
+  border-color: var(--accent);
+}
+
+.vinyl-track-row__favorite[aria-pressed="true"],
+.track-row-favorite[aria-pressed="true"] {
+  color: var(--accent);
+  background: rgb(138 180 248 / 0.16);
+  border-color: var(--accent);
+}
+
+/* -------------------------------------------------------------
+   Notes (UI-V07, UI-V08)
+   ------------------------------------------------------------- */
+
+/* The `note-row` family is also used by the books section, so
+   every rule is scoped under `#vinyls-section`: the books notes
+   keep their own styles and the shell is never affected. */
+.vinyls-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+#vinyls-section .note-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px;
+  background: var(--vinyls-surface);
+  border: 1px solid var(--vinyls-border);
+  border-radius: var(--radius);
+}
+
+#vinyls-section .note-row__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0;
+}
+
+/* Category chip («Sonido / Prensaje», …). */
+#vinyls-section .note-row__category,
+#vinyls-section .note-row-category {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  color: var(--text);
+  background: var(--vinyls-surface-raised);
+  border: 1px solid var(--vinyls-border-strong);
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+#vinyls-section .note-row__category[data-category="pressing"] {
+  color: var(--vinyls-warning);
+  border-color: var(--vinyls-warning);
+}
+
+#vinyls-section .note-row__category[data-category="purchase"] {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+#vinyls-section .note-row__category[data-category="listening"] {
+  color: var(--vinyls-success);
+  border-color: var(--vinyls-success);
+}
+
+/* «Pista A2» (empty when the note has no track). */
+#vinyls-section .note-row__trackref,
+#vinyls-section .note-row-trackref {
+  color: var(--muted);
+  font-size: 0.85rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+#vinyls-section .note-row__content,
+#vinyls-section .note-row-content {
+  margin: 0;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+#vinyls-section .note-row__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: auto;
+}
+
+#vinyls-section .note-row__actions .btn {
+  padding: 6px 10px;
+  font-size: 0.8rem;
+}
+
+/* -------------------------------------------------------------
+   Shelves (UI-V10)
+   ------------------------------------------------------------- */
+
+.vinyls-collections {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.vinyls-collection {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  background: var(--vinyls-surface);
+  border: 1px solid var(--vinyls-border);
+  border-radius: var(--radius);
+}
+
+.vinyls-collection__data {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.vinyls-collection__name {
+  margin: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.vinyls-collection__count {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.vinyls-collection__description {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
+.vinyls-collection__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.vinyls-collection__actions .btn {
+  padding: 8px 12px;
+  font-size: 0.85rem;
+}
+
+/* -------------------------------------------------------------
+   Editor dialog (UI-V11)
+   ------------------------------------------------------------- */
+
+#vinyl-edit {
+  width: min(720px, calc(100vw - 32px));
+  max-height: min(90vh, 900px);
+  padding: 0;
+  color: var(--text);
+  background: var(--vinyls-surface);
+  border: 1px solid var(--vinyls-border-strong);
+  border-radius: var(--radius);
+  box-shadow: 0 20px 60px rgb(0 0 0 / 0.5);
+  overflow: hidden;
+}
+
+.vinyl-edit[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.vinyl-edit::backdrop {
+  background: rgb(0 0 0 / 0.65);
+}
+
+.vinyl-edit__title {
+  margin: 0;
+  font-size: 1.25rem;
+  line-height: 1.25;
+}
+
+/* Initial focus of the editor (UI-V13, AC-V34). */
+.vinyl-edit__title:focus,
+.vinyl-edit__title:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+  border-radius: 4px;
+}
+
+/* Live cover preview (AC-V40, AC-V42). */
+.vinyl-edit__cover-preview {
+  display: block;
+  width: 160px;
+  max-width: 100%;
+  aspect-ratio: 1 / 1;
+  object-fit: cover;
+  background-color: var(--vinyls-surface-raised);
+  background-image: var(--vinyls-cover-placeholder);
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 100% 100%;
+  border: 1px solid var(--vinyls-border-strong);
+  border-radius: 10px;
+}
+
+.vinyl-edit__cover-preview[data-missing="true"],
+.vinyl-edit__cover-preview:not([src]),
+.vinyl-edit__cover-preview[src=""] {
+  visibility: hidden;
+}
+
+.vinyl-edit__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* Editable tracklist rows (UI-V11, ALG-V13). */
+.vinyls-track-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.vinyls-track-edit__row {
+  display: grid;
+  grid-template-columns: 76px 1fr 92px auto;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  background: var(--vinyls-surface-raised);
+  border: 1px solid var(--vinyls-border);
+  border-radius: 10px;
+}
+
+.vinyls-track-edit__row .vinyls-input {
+  padding: 8px 10px;
+  font-size: 0.9rem;
+}
+
+.vinyls-track-edit__row .btn {
+  padding: 8px 10px;
+  font-size: 0.85rem;
+}
+
+/* -------------------------------------------------------------
+   Responsive
+   ------------------------------------------------------------- */
+
+@media (max-width: 720px) {
+  .vinyl-detail__body {
+    grid-template-columns: 1fr;
+  }
+
+  .vinyl-detail__cover {
+    width: 104px;
+  }
+
+  .vinyl-detail__headline::before {
+    width: 104px;
+  }
+}
+
+@media (max-width: 560px) {
+  .vinyls-grid {
+    grid-template-columns: repeat(auto-fill, minmax(124px, 1fr));
+    gap: 12px;
+  }
+
+  .vinyls-stats__list {
+    grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+  }
+
+  .vinyls-filters {
+    grid-template-columns: 1fr;
+  }
+
+  #vinyl-detail,
+  #vinyl-edit {
+    width: calc(100vw - 16px);
+    max-height: 92vh;
+  }
+
+  .vinyl-detail__headline {
+    flex-direction: column;
+  }
+
+  .vinyl-detail__cover {
+    width: 92px;
+  }
+
+  .vinyl-detail__headline::before {
+    width: 92px;
+  }
+
+  .vinyl-detail__actions .btn,
+  .vinyl-edit__actions .btn,
+  .vinyls-collection__actions .btn {
+    width: 100%;
+  }
+
+  .vinyls-track-edit__row {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Respects the reduced motion preference. */
+@media (prefers-reduced-motion: reduce) {
+  .vinyl-card {
+    transition: none;
+  }
+
+  .vinyl-card:hover {
+    transform: none;
+  }
+}

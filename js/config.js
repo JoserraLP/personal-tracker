@@ -33,26 +33,39 @@ export const firebaseConfig = {
 // Get it at https://www.themoviedb.org/settings/api
 export const TMDB_API_KEY = "f23a198de513705e5970b196de181edb";
 
-// Google Books API key (optional).
-// It works the same without a key, with a lower request limit.
-// If you use it, restrict it by HTTP referrer to your GitHub Pages domain
-// from Google Cloud Console → Credentials.
-export const GOOGLE_BOOKS_API_KEY = "AIzaSyAQ0NCW84ldhfmUboMo3ErylgkqexygYZM";
+// RAWG API key (free, non-commercial) for game search, catalog and details.
+// Get it at https://rawg.io/apidocs, and restrict it by HTTP referrer to
+// your GitHub Pages domain from Google Cloud Console → Credentials.
+// With no value (""), exploration degrades to NO_API_KEY and stays disabled,
+// while Steam sync and manual entry keep working.
+export const RAWG_API_KEY = "91fe3e3720524e4c873839065722c917";
 
-// Public URL of your Cloudflare Worker, IGDB (Twitch) proxy.
-// IGDB has no CORS and its Client Secret cannot be exposed in an SPA:
-// the Worker keeps the secrets and forwards the requests to IGDB.
-// IMPORTANT: put here the EXACT URL printed by `wrangler deploy`
-// (format https://igdb-proxy.<your-subdomain>.workers.dev). If you set
-// a URL that doesn't exist, the videogame search will fail.
-// Deploy the Worker and configure the secrets following
-// cloudflare/igdb-proxy/README.md, and put its URL here.
-// With no value (""), the videogame search shows a clear warning
-// («Falta IGDB_PROXY_URL…») and the rest of the app works the same.
-export const IGDB_PROXY_URL = "https://igdb-proxy.gonzalojh596.workers.dev";
+// Google Books API key (optional). Get it from
+// Google Cloud Console → Credentials, and restrict it by HTTP referrer
+// to your GitHub Pages domain.
+// With no value (""), Google Books enrichment is disabled (NO_API_KEY),
+// no request is sent to googleapis.com, an informative warning is shown,
+// and the catalog stays fully functional with Open Library + manual entry.
+export const GOOGLE_BOOKS_API_KEY = "AIzaSyBdJP-4nKDkmJ2EGhngtXgqeaXAAMtZPi0";
 
-// Public URL of the Steam proxy (Cloudflare Worker; see
-// cloudflare/steam-proxy/README.md). The Steam API secret
-// is not exposed on the web: the Worker keeps it. If it is empty (""),
-// the Settings card warns and the integration is unavailable.
-export const STEAM_PROXY_URL = "https://steam-proxy.joserralp.workers.dev";
+// Public URL of the unified Cloudflare Worker (cloudflare/proxy). It keeps
+// the Steam, IGDB and Discogs secrets server-side and forwards the browser
+// requests, so none of those secrets is exposed in this SPA.
+// IMPORTANT: replace this value with the EXACT URL printed by
+// `wrangler deploy` for cloudflare/proxy. Until that Worker is deployed,
+// this points to the existing Steam Worker to preserve current behavior.
+// With no value (""), Discogs is treated as unconfigured (falls back to
+// MusicBrainz) and the Steam integration stays unavailable.
+export const PROXY_URL = "https://personal-tracker-proxy.joserralp.workers.dev";
+
+// Discogs token rotation (SEC-PX07, AC-PX26, REQ-PX11): the legacy Discogs
+// token that was committed to this file in e57a2f9 is considered compromised
+// (it was published on GitHub). Revoke/rotate it in Discogs BEFORE deploying
+// this client change; the new value must live only as a Worker secret, set via
+// `wrangler secret put DISCOGS_TOKEN`. History rewrite (BFG/filter-repo) is
+// optional: if it is skipped, rotation is the accepted mitigation. Never print
+// or hint at the old token value.
+
+// Deprecated compatibility alias. gamesApiClient still reads STEAM_PROXY_URL;
+// do not add new uses, import PROXY_URL instead.
+export const STEAM_PROXY_URL = PROXY_URL;

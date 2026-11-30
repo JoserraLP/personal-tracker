@@ -7,11 +7,13 @@
 //      Entrar / Salir / Volver y el aviso de acceso no autorizado.
 //   2. Barra superior con los datos del usuario autenticado.
 //   3. Área principal con el estado vacío inicial.
-//   4. Navegación por categorías: las entradas «Películas» y
-//      «Series» alternan su sección (`#movies-section` y
-//      `#series-section`) de forma **excluyente**, mantienen
-//      sincronizado `aria-expanded` y el estado vacío `#app-empty`
-//      (UI-M01, UI-S01, REQ-D2 MOD, REQ-D3 MOD).
+//   4. Navegación por categorías: las entradas «Películas»,
+//      «Series», «Videojuegos», «Libros» y «Vinilos» alternan su
+//      sección (`#movies-section`, `#series-section`,
+//      `#games-section`, `#books-section` y `#vinyls-section`) de
+//      forma **excluyente**, mantienen sincronizado `aria-expanded`
+//      y el estado vacío `#app-empty` (UI-M01, UI-S01, UI-G01, UI-B01,
+//      UI-V01, REQ-D2 MOD, REQ-D3 MOD).
 //
 // Convenciones:
 //   - Módulos ESM sin build step (specs/00-overview.md §3, REQ-C1).
@@ -19,8 +21,11 @@
 //   - `js/firebase.js` es el único punto que conoce las URLs del
 //     CDN de Firebase; `js/allowed-emails.js` es la lista de
 //     correos autorizados (control de acceso web).
-//   - `js/movies/moviesView.js` orquesta la sección de películas y
-//     `js/series/seriesView.js` la de series: este módulo solo las
+//   - `js/movies/moviesView.js` orquesta la sección de películas,
+//     `js/series/seriesView.js` la de series,
+//     `js/games/gamesView.js` la de videojuegos,
+//     `js/books/booksView.js` la de libros y
+//     `js/vinyls/vinylsView.js` la de vinilos: este módulo solo las
 //     monta y las desmonta al alternar la visibilidad.
 // =============================================================
 
@@ -28,6 +33,9 @@ import { login, logout, watchAuthState } from "./firebase.js";
 import { isEmailAllowed } from "./allowed-emails.js";
 import { mountMovies, unmountMovies } from "./movies/moviesView.js";
 import { mountSeries, unmountSeries } from "./series/seriesView.js";
+import { mountGames, unmountGames } from "./games/gamesView.js";
+import { mountBooks, unmountBooks } from "./books/booksView.js";
+import { mountVinyls, unmountVinyls } from "./vinyls/vinylsView.js";
 
 // -------------------------------------------------------------
 // Referencias del DOM (app shell de index.html)
@@ -76,6 +84,34 @@ const navSeries = document.getElementById("nav-series");
 const seriesSection = document.getElementById("series-section");
 
 /**
+ * Entrada de navegación de la sección de videojuegos (UI-G01,
+ * REQ-D2 MOD). Es un `button` con `aria-expanded` que este módulo
+ * mantiene al día.
+ */
+const navGames = document.getElementById("nav-games");
+
+/** Contenedor de la sección de videojuegos (UI-G01). */
+const gamesSection = document.getElementById("games-section");
+
+/**
+ * Entrada de navegación de la sección de libros (UI-B01, REQ-D2 MOD).
+ * Es un `button` con `aria-expanded` que este módulo mantiene al día.
+ */
+const navBooks = document.getElementById("nav-books");
+
+/** Contenedor de la sección de libros (UI-B01). */
+const booksSection = document.getElementById("books-section");
+
+/**
+ * Entrada de navegación de la sección de vinilos (UI-V01, REQ-D2 MOD).
+ * Es un `button` con `aria-expanded` que este módulo mantiene al día.
+ */
+const navVinyls = document.getElementById("nav-vinyls");
+
+/** Contenedor de la sección de vinilos (UI-V01). */
+const vinylsSection = document.getElementById("vinyls-section");
+
+/**
  * True tras rechazar un correo: la vista `denied` persiste aunque
  * el `logout()` automático dispare `watchAuthState` con null.
  * @type {boolean}
@@ -97,6 +133,30 @@ let moviesMounted = false;
  * @type {boolean}
  */
 let seriesMounted = false;
+
+/**
+ * True mientras la sección de videojuegos está montada y visible. El
+ * montaje y el desmontaje van ligados a la visibilidad: se monta al
+ * mostrarla y se desmonta al ocultarla (T-G12).
+ * @type {boolean}
+ */
+let gamesMounted = false;
+
+/**
+ * True mientras la sección de libros está montada y visible. El
+ * montaje y el desmontaje van ligados a la visibilidad: se monta al
+ * mostrarla y se desmonta al ocultarla (T-B13).
+ * @type {boolean}
+ */
+let booksMounted = false;
+
+/**
+ * True mientras la sección de vinilos está montada y visible. El
+ * montaje y el desmontaje van ligados a la visibilidad: se monta al
+ * mostrarla y se desmonta al ocultarla (T-V13).
+ * @type {boolean}
+ */
+let vinylsMounted = false;
 
 // -------------------------------------------------------------
 // Máquina de estados
@@ -151,8 +211,22 @@ function renderAllowed(user) {
 }
 
 // -------------------------------------------------------------
-// Secciones de categoría (UI-M01, UI-S01, REQ-D2 MOD, REQ-D3 MOD)
+// Secciones de categoría (UI-M01, UI-S01, UI-G01, UI-B01, UI-V01,
+// REQ-D2 MOD, REQ-D3 MOD)
 // -------------------------------------------------------------
+
+/**
+ * Etiqueta en español de cada sección de categoría, para los avisos
+ * de consola (REQ-C3).
+ * @type {Readonly<Record<"movies" | "series" | "games" | "books" | "vinyls", string>>}
+ */
+const SECTION_LABELS = Object.freeze({
+  movies: "películas",
+  series: "series",
+  games: "videojuegos",
+  books: "libros",
+  vinyls: "vinilos",
+});
 
 /**
  * True si alguna sección de categoría está visible. El estado vacío
@@ -165,7 +239,7 @@ function renderAllowed(user) {
  * @returns {boolean}
  */
 function isAnySectionVisible() {
-  return moviesMounted || seriesMounted;
+  return moviesMounted || seriesMounted || gamesMounted || booksMounted || vinylsMounted;
 }
 
 /**
@@ -174,22 +248,25 @@ function isAnySectionVisible() {
  * Un fallo de montaje no debe romper el shell: se avisa por consola
  * y la sección sigue oculta (con `#app-empty` a la vista).
  *
- * @param {"movies" | "series"} kind Sección a montar.
+ * @param {"movies" | "series" | "games" | "books" | "vinyls"} kind Sección a montar.
  * @returns {boolean} True si la vista ha quedado montada.
  */
 function mountSection(kind) {
   try {
     if (kind === "movies") {
       mountMovies();
-    } else {
+    } else if (kind === "series") {
       mountSeries();
+    } else if (kind === "games") {
+      mountGames();
+    } else if (kind === "books") {
+      mountBooks();
+    } else {
+      mountVinyls();
     }
     return true;
   } catch (error) {
-    console.warn(
-      `No se pudo montar la sección de ${kind === "movies" ? "películas" : "series"}.`,
-      error
-    );
+    console.warn(`No se pudo montar la sección de ${SECTION_LABELS[kind]}.`, error);
     return false;
   }
 }
@@ -198,21 +275,24 @@ function mountSection(kind) {
  * Desmonta la vista de una sección de categoría para cancelar sus
  * suscripciones a Firestore y sus temporizadores.
  *
- * @param {"movies" | "series"} kind Sección a desmontar.
+ * @param {"movies" | "series" | "games" | "books" | "vinyls"} kind Sección a desmontar.
  * @returns {void}
  */
 function unmountSection(kind) {
   try {
     if (kind === "movies") {
       unmountMovies();
-    } else {
+    } else if (kind === "series") {
       unmountSeries();
+    } else if (kind === "games") {
+      unmountGames();
+    } else if (kind === "books") {
+      unmountBooks();
+    } else {
+      unmountVinyls();
     }
   } catch (error) {
-    console.warn(
-      `No se pudo desmontar la sección de ${kind === "movies" ? "películas" : "series"}.`,
-      error
-    );
+    console.warn(`No se pudo desmontar la sección de ${SECTION_LABELS[kind]}.`, error);
   }
 }
 
@@ -222,16 +302,21 @@ function unmountSection(kind) {
  * `aria-expanded` de su entrada de navegación y se actualiza el
  * estado vacío `#app-empty` (REQ-D3 MOD).
  *
- * Al mostrarse se monta la vista (`mountMovies` / `mountSeries`) y
- * al ocultarse se desmonta (`unmountMovies` / `unmountSeries`).
+ * Al mostrarse se monta la vista (`mountMovies` / `mountSeries` /
+ * `mountGames` / `mountBooks` / `mountVinyls`) y al ocultarse se
+ * desmonta (`unmountMovies` / `unmountSeries` / `unmountGames` /
+ * `unmountBooks` / `unmountVinyls`).
  *
- * @param {"movies" | "series" | null} kind Sección a mostrar; `null`
- *   pliega todas.
+ * @param {"movies" | "series" | "games" | "books" | "vinyls" | null} kind Sección a
+ *   mostrar; `null` pliega todas.
  * @returns {void}
  */
 function setActiveSection(kind) {
   const moviesWanted = kind === "movies";
   const seriesWanted = kind === "series";
+  const gamesWanted = kind === "games";
+  const booksWanted = kind === "books";
+  const vinylsWanted = kind === "vinyls";
 
   // --- Montaje y desmontaje -------------------------------------
   if (moviesWanted) {
@@ -248,10 +333,34 @@ function setActiveSection(kind) {
     seriesMounted = false;
   }
 
+  if (gamesWanted) {
+    if (!gamesMounted) gamesMounted = mountSection("games");
+  } else if (gamesMounted) {
+    unmountSection("games");
+    gamesMounted = false;
+  }
+
+  if (booksWanted) {
+    if (!booksMounted) booksMounted = mountSection("books");
+  } else if (booksMounted) {
+    unmountSection("books");
+    booksMounted = false;
+  }
+
+  if (vinylsWanted) {
+    if (!vinylsMounted) vinylsMounted = mountSection("vinyls");
+  } else if (vinylsMounted) {
+    unmountSection("vinyls");
+    vinylsMounted = false;
+  }
+
   // --- Visibilidad y `aria-expanded` ----------------------------
   // La sección solo queda visible si su vista está montada.
   const moviesShown = moviesWanted && moviesMounted;
   const seriesShown = seriesWanted && seriesMounted;
+  const gamesShown = gamesWanted && gamesMounted;
+  const booksShown = booksWanted && booksMounted;
+  const vinylsShown = vinylsWanted && vinylsMounted;
 
   if (moviesSection) moviesSection.hidden = !moviesShown;
   if (navMovies) navMovies.setAttribute("aria-expanded", moviesShown ? "true" : "false");
@@ -259,10 +368,23 @@ function setActiveSection(kind) {
   if (seriesSection) seriesSection.hidden = !seriesShown;
   if (navSeries) navSeries.setAttribute("aria-expanded", seriesShown ? "true" : "false");
 
-  // REQ-D3 (MOD): `#app-empty` se oculta mientras `#movies-section`
-  // o `#series-section` estén visibles y vuelve al plegarlas. Su
-  // texto no cambia.
-  if (appEmpty) appEmpty.hidden = moviesShown || seriesShown;
+  if (gamesSection) gamesSection.hidden = !gamesShown;
+  if (navGames) navGames.setAttribute("aria-expanded", gamesShown ? "true" : "false");
+
+  if (booksSection) booksSection.hidden = !booksShown;
+  if (navBooks) navBooks.setAttribute("aria-expanded", booksShown ? "true" : "false");
+
+  if (vinylsSection) vinylsSection.hidden = !vinylsShown;
+  if (navVinyls) navVinyls.setAttribute("aria-expanded", vinylsShown ? "true" : "false");
+
+  // REQ-D3 (MOD): `#app-empty` se oculta mientras `#movies-section`,
+  // `#series-section`, `#games-section`, `#books-section` o
+  // `#vinyls-section` estén visibles y vuelve al plegarlas. Su texto
+  // no cambia.
+  if (appEmpty) {
+    appEmpty.hidden =
+      moviesShown || seriesShown || gamesShown || booksShown || vinylsShown;
+  }
 }
 
 /**
@@ -318,6 +440,31 @@ navMovies?.addEventListener("click", () => {
 navSeries?.addEventListener("click", () => {
   const isHidden = seriesSection ? seriesSection.hidden : !seriesMounted;
   setActiveSection(isHidden ? "series" : null);
+});
+
+// «Videojuegos»: alterna la visibilidad de `#games-section` de forma
+// excluyente con `#movies-section` y `#series-section` (UI-G01,
+// REQ-D2 MOD, REQ-D3 MOD, AC-G25).
+navGames?.addEventListener("click", () => {
+  const isHidden = gamesSection ? gamesSection.hidden : !gamesMounted;
+  setActiveSection(isHidden ? "games" : null);
+});
+
+// «Libros»: alterna la visibilidad de `#books-section` de forma
+// excluyente con `#movies-section`, `#series-section` y
+// `#games-section` (UI-B01, REQ-D2 MOD, REQ-D3 MOD, AC-B24).
+navBooks?.addEventListener("click", () => {
+  const isHidden = booksSection ? booksSection.hidden : !booksMounted;
+  setActiveSection(isHidden ? "books" : null);
+});
+
+// «Vinilos»: alterna la visibilidad de `#vinyls-section` de forma
+// excluyente con `#movies-section`, `#series-section`,
+// `#games-section` y `#books-section` (UI-V01, REQ-D2 MOD,
+// REQ-D3 MOD, AC-V24, AC-V25).
+navVinyls?.addEventListener("click", () => {
+  const isHidden = vinylsSection ? vinylsSection.hidden : !vinylsMounted;
+  setActiveSection(isHidden ? "vinyls" : null);
 });
 
 // -------------------------------------------------------------

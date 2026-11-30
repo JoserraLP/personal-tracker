@@ -156,11 +156,53 @@ service cloud.firestore {
         allow read, write: if isAllowedUser() && isOwner(userId);
       }
 
-      match /books/{itemId} {
+      // Books (issue #159, SEC-B01): el match /books/{itemId} previo se
+      // sustituye por wildcard recursivo — una sola regla owner-only cubre
+      // users/{uid}/books/{bookId} y su subcolección notes/{noteId}. Sin
+      // isValid*(): los campos opcionales, los null (pageNumber, userRating,
+      // format) y los documentos parciales nunca se bloquean (AC-B31,
+      // AC-B22); la validación de formato la hace el cliente (ALG-B04).
+      // Patrón idéntico a series (SEC-S01) y games (SEC-G01).
+      match /books/{document=**} {
         allow read, write: if isAllowedUser() && isOwner(userId);
       }
 
-      match /games/{itemId} {
+      // Colecciones de libros / estanterías (issue #159, SEC-B02): ruta
+      // física users/{uid}/book_collections — misma regla limpia, sin
+      // isValid*() (DB-B03).
+      match /book_collections/{collectionId} {
+        allow read, write: if isAllowedUser() && isOwner(userId);
+      }
+
+      // Games (issue #128, SEC-G01): el match /games/{itemId} previo se
+      // sustituye por wildcard recursivo — una sola regla owner-only cubre
+      // users/{uid}/games/{gameId} y su subcolección dlcs/{dlcId}. Sin
+      // isValid*(): los campos opcionales, los null y los documentos
+      // parciales nunca se bloquean (AC-G30); la validación de formato la
+      // hace el cliente (ALG-G09). Patrón idéntico a series (SEC-S01).
+      match /games/{document=**} {
+        allow read, write: if isAllowedUser() && isOwner(userId);
+      }
+
+      // Colecciones de juegos (issue #128, SEC-G02, DB-G04): ruta física
+      // users/{uid}/game_collections — misma regla limpia, sin isValid*().
+      match /game_collections/{id} {
+        allow read, write: if isAllowedUser() && isOwner(userId);
+      }
+
+      // Vinyls (issue #181, SEC-V01): recursive wildcard — a single owner-only
+      // rule covers users/{uid}/vinyls/{vinylId} and its subcollection
+      // notes/{noteId}. No isValid*(): optional fields, nulls (acquiredAt,
+      // purchasePrice, trackRef, rpm) and partial documents are never blocked
+      // (AC-V22, AC-V31); format validation is the client's job (ALG-V04).
+      // Same clean pattern as series (SEC-S01), games (SEC-G01), books (SEC-B01).
+      match /vinyls/{document=**} {
+        allow read, write: if isAllowedUser() && isOwner(userId);
+      }
+
+      // Vinyl shelves (issue #181, SEC-V02): physical path
+      // users/{uid}/vinyl_collections — same clean owner-only rule, no isValid*().
+      match /vinyl_collections/{collectionId} {
         allow read, write: if isAllowedUser() && isOwner(userId);
       }
 

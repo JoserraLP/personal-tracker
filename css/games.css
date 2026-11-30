@@ -1,0 +1,1211 @@
+/* =============================================================
+   Personal Tracker — estilos de la sección de videojuegos.
+
+   Alcance (T-G04, UI-G12 / NFR-G02):
+
+   - Sección `#games-section` y su cabecera.
+   - Barra de estadísticas (`#games-stats`).
+   - Pestañas (`role="tablist"`) y paneles.
+   - Buscadores, filtros y formularios (catálogo, biblioteca,
+     colecciones, sincronización con Steam y alta manual).
+   - Rejillas responsivas y tarjeta de juego
+     (`<article class="game-card">`).
+   - Filas de DLC (`<article class="dlc-row">`) con el
+     interruptor «Lo tengo» / «No lo tengo».
+   - Estados vacíos, de error y de aviso.
+   - Diálogo de ficha (`<dialog id="game-detail">`) con foco
+     inicial visible en el título.
+
+   Depende de los tokens de `css/app.css` (`--bg`, `--panel`,
+   `--text`, `--muted`, `--accent`, `--error`, `--border`,
+   `--radius`); aquí no se redefine ninguno, de modo que el shell
+   queda intacto. Los tokens propios de la sección se declaran en
+   `.games-section` y `.game-detail` y heredan a sus hijos.
+
+   Nada de este fichero redefine reglas de `css/app.css`,
+   `css/movies.css` ni `css/series.css`: los selectores están
+   prefijados con `games-`, `game-` o `dlc-`, de modo que el
+   shell y las otras secciones no se rompen.
+
+   Contrato opcional con la vista (T-G07/T-G10): el texto del
+   badge de estado lo pone la vista en español (UI-G11); para
+   teñirlo se acepta el atributo `data-status` con el valor
+   interno (`backlog`, `playing`, `completed`, `dropped`,
+   `wishlist`). Si no se informa, el badge usa el aspecto neutro
+   por defecto.
+
+   Accesibilidad (UI-G12, NFR-G02): anillo de foco visible en
+   todos los controles, foco inicial del diálogo resaltado,
+   contraste AA (≥4,5:1 en texto normal, ≥3:1 en texto grande,
+   iconos de control y anillo de foco) y `focus-visible`
+   consistente. Los colores de esta hoja están medidos sobre las
+   superficies de la sección: `--text` 15,9:1, `--muted` 7,2:1,
+   `--accent` 8,7:1, `--error` 8,0:1, `--games-warning` 13:1 y
+   `--games-success` 11,4:1 sobre `--games-surface`; el borde
+   fuerte de control queda en 3,8:1 (UI no textual ≥3:1).
+   ============================================================= */
+
+/* -------------------------------------------------------------
+   Tokens locales de la sección
+   ------------------------------------------------------------- */
+
+.games-section,
+.game-detail {
+  /* Superficies (más oscuras que `--panel` para distinguirse).
+     `--games-surface` reutiliza el token `--bg` del shell. */
+  --games-surface: var(--bg, #171512);
+  --games-surface-raised: #2a2620;
+  --games-surface-sunken: #131110;
+
+  /* Bordes: `--games-border` decorativo, `--games-border-strong`
+     para los contornos de controles (cumple 3:1 de UI no textual). */
+  --games-border: #3a352e;
+  --games-border-strong: #7a7266;
+
+  /* Semánticos (contraste AA sobre las superficies anteriores). */
+  --games-warning: #ffd479;
+  --games-success: #7ee0a8;
+
+  color-scheme: dark;
+}
+
+/* -------------------------------------------------------------
+   Base de la sección
+   ------------------------------------------------------------- */
+
+/* Se usa el id estable `#games-section` de index.html: así el
+   selector de clase `.games-section` no se repite (el bloque de
+   tokens ya lo usa) y la cascada queda equivalente. */
+#games-section {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.games-section__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.games-section__title {
+  margin: 0;
+  font-size: 1.3rem;
+  line-height: 1.2;
+}
+
+/* Anillo de foco visible para todo control de la sección
+   (UI-G12, NFR-G02). Los controles con fondo propio lo refinan
+   abajo. */
+.games-section :focus-visible,
+.game-detail :focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* Los paneles (`role="tabpanel"`) son alcanzables con el teclado:
+   se separan un poco más el anillo para que no pegue al borde. */
+.games-section [role="tabpanel"]:focus-visible {
+  outline-offset: 4px;
+}
+
+/* -------------------------------------------------------------
+   Botones dentro de la sección
+   ------------------------------------------------------------- */
+
+.games-section .btn,
+.game-detail .btn {
+  width: auto;
+  max-width: 100%;
+}
+
+.games-section .btn--secondary,
+.game-detail .btn--secondary {
+  background: var(--games-surface-raised);
+  color: var(--text);
+  border-color: var(--games-border-strong);
+}
+
+.games-section .btn--secondary:hover,
+.game-detail .btn--secondary:hover {
+  background: #35302a;
+  border-color: var(--accent);
+}
+
+.games-section .btn--danger,
+.game-detail .btn--danger {
+  background: transparent;
+  color: var(--error);
+  border-color: var(--error);
+}
+
+.games-section .btn--danger:hover,
+.game-detail .btn--danger:hover {
+  background: rgb(255 138 128 / 0.14);
+}
+
+/* Botón deshabilitado (p. ej. «En biblioteca»): no es una espera. */
+.games-section .btn:disabled,
+.game-detail .btn:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+/* -------------------------------------------------------------
+   Avisos: error (`role="alert"`), aviso (`role="status"`) y
+   estado de sincronización (`role="status"`).
+   ------------------------------------------------------------- */
+
+.games-message {
+  margin: 0;
+  padding: 10px 14px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+
+.games-message--error {
+  color: var(--error);
+  background: rgb(255 138 128 / 0.12);
+  border-color: rgb(255 138 128 / 0.45);
+}
+
+.games-message--warning {
+  color: var(--games-warning);
+  background: rgb(255 212 121 / 0.12);
+  border-color: rgb(255 212 121 / 0.45);
+}
+
+.games-message--status {
+  color: var(--games-success);
+  background: rgb(126 224 168 / 0.12);
+  border-color: rgb(126 224 168 / 0.45);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Estado vacío */
+.games-empty {
+  margin: 0;
+  padding: 24px 16px;
+  text-align: center;
+  color: var(--muted);
+  background: var(--games-surface);
+  border: 1px dashed var(--games-border-strong);
+  border-radius: var(--radius);
+}
+
+/* -------------------------------------------------------------
+   Barra de estadísticas (UI-G02)
+   ------------------------------------------------------------- */
+
+.games-stats {
+  padding: 14px 16px;
+  background: var(--games-surface);
+  border: 1px solid var(--games-border);
+  border-radius: var(--radius);
+}
+
+.games-stats__list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 12px;
+  margin: 0;
+}
+
+.games-stats__item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.games-stats__label {
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  overflow-wrap: anywhere;
+}
+
+.games-stats__value {
+  margin: 0;
+  font-size: 1.25rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+/* -------------------------------------------------------------
+   Pestañas (UI-G01)
+   ------------------------------------------------------------- */
+
+.games-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  border-bottom: 1px solid var(--games-border);
+}
+
+.games-tab {
+  appearance: none;
+  font: inherit;
+  font-weight: 600;
+  color: var(--muted);
+  background: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 8px 8px 0 0;
+  padding: 10px 14px;
+  cursor: pointer;
+}
+
+.games-tab:hover {
+  color: var(--text);
+  background: var(--games-surface-raised);
+}
+
+.games-tab[aria-selected="true"] {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+}
+
+/* -------------------------------------------------------------
+   Paneles
+   ------------------------------------------------------------- */
+
+.games-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.games-panel__subtitle {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.games-panel__results,
+.games-panel__sections {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.games-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+/* -------------------------------------------------------------
+   Buscadores, filtros y formularios
+   ------------------------------------------------------------- */
+
+.games-search {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 460px;
+  width: 100%;
+}
+
+.games-label {
+  color: var(--muted);
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.games-input {
+  font: inherit;
+  color: var(--text);
+  background: var(--games-surface-sunken);
+  border: 1px solid var(--games-border-strong);
+  border-radius: 10px;
+  padding: 10px 12px;
+  width: 100%;
+  min-width: 0;
+}
+
+.games-input::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+
+.games-input:hover {
+  border-color: #8a8175;
+}
+
+.games-input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-color: var(--accent);
+}
+
+.games-input:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* Nota personal dentro de la fila de DLC: campo corto. */
+.games-input--rating {
+  width: 88px;
+  flex: 0 0 auto;
+}
+
+/* Etiqueta + control en la misma línea (checkbox de spoilers). */
+.games-checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: 0.9rem;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.games-checkbox input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent);
+}
+
+.games-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.games-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 12px;
+  padding: 14px 16px;
+  background: var(--games-surface);
+  border: 1px solid var(--games-border);
+  border-radius: var(--radius);
+}
+
+.games-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.games-field--actions {
+  align-self: end;
+}
+
+/* Campo en línea (estado y nota dentro de la fila de DLC). */
+.games-field--inline {
+  flex: 0 0 auto;
+  gap: 0;
+}
+
+.games-count {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.games-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  background: var(--games-surface);
+  border: 1px solid var(--games-border);
+  border-radius: var(--radius);
+}
+
+.games-form--manual {
+  border-color: var(--games-border-strong);
+}
+
+/* Bloque de sincronización con Steam (UI-G05). */
+.games-steam-sync {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+  background: var(--games-surface);
+  border: 1px solid var(--games-border);
+  border-radius: var(--radius);
+}
+
+/* -------------------------------------------------------------
+   Rejillas de tarjetas
+   ------------------------------------------------------------- */
+
+.games-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 16px;
+  align-items: start;
+}
+
+/* -------------------------------------------------------------
+   Tarjeta de juego (UI-G04)
+   ------------------------------------------------------------- */
+
+.game-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--games-surface);
+  border: 1px solid var(--games-border);
+  border-radius: var(--radius);
+  overflow: hidden;
+  transition: border-color 120ms ease, transform 120ms ease;
+}
+
+.game-card:hover {
+  border-color: var(--games-border-strong);
+  transform: translateY(-2px);
+}
+
+/* Botón principal: portada + título + año + nota. */
+.game-card__open {
+  display: block;
+  width: 100%;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+.game-card__cover {
+  display: block;
+  width: 100%;
+  aspect-ratio: 3 / 4;
+  object-fit: cover;
+  background: var(--games-surface-raised);
+  border-bottom: 1px solid var(--games-border);
+}
+
+.game-card__title {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  padding: 10px 12px 0;
+  font-size: 0.95rem;
+  font-weight: 600;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.game-card__year {
+  padding: 2px 12px 0;
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.game-card__rating {
+  padding: 2px 12px 10px;
+  color: var(--accent);
+  font-size: 0.85rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.game-card__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 0 12px 8px;
+}
+
+/* Badge de estado (texto en español, ver UI-G11). */
+.game-card__status {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  color: var(--text);
+  background: var(--games-surface-raised);
+  border: 1px solid var(--games-border-strong);
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.game-card__status[data-status="backlog"] {
+  color: var(--muted);
+  border-color: var(--games-border-strong);
+}
+
+.game-card__status[data-status="playing"] {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.game-card__status[data-status="completed"] {
+  color: var(--games-success);
+  border-color: var(--games-success);
+}
+
+.game-card__status[data-status="dropped"] {
+  color: var(--muted);
+  border-color: var(--muted);
+}
+
+.game-card__status[data-status="wishlist"] {
+  color: var(--games-warning);
+  border-color: var(--games-warning);
+}
+
+/* Badge «En propiedad» (UI-G04). */
+.game-card__owned {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  color: var(--games-success);
+  background: rgb(126 224 168 / 0.12);
+  border: 1px solid var(--games-success);
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* Horas jugadas (UI-G04). */
+.game-card__hours {
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.game-card__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: auto;
+  padding: 10px 12px 12px;
+  border-top: 1px solid var(--games-border);
+}
+
+.game-card__actions .btn {
+  flex: 1 1 auto;
+  padding: 8px 10px;
+  font-size: 0.85rem;
+}
+
+/* Favorito (UI-G04): `aria-pressed` refleja el estado real. */
+.game-card__actions .btn[aria-pressed="true"],
+.game-detail .btn[aria-pressed="true"] {
+  color: var(--accent);
+  background: rgb(138 180 248 / 0.16);
+  border-color: var(--accent);
+}
+
+/* -------------------------------------------------------------
+   Colecciones (UI-G09)
+   ------------------------------------------------------------- */
+
+.games-collections {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.games-collection {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  background: var(--games-surface);
+  border: 1px solid var(--games-border);
+  border-radius: var(--radius);
+}
+
+.games-collection__data {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.games-collection__name {
+  margin: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.games-collection__count {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.games-collection__description {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
+.games-collection__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.games-collection__actions .btn {
+  padding: 8px 12px;
+  font-size: 0.85rem;
+}
+
+/* -------------------------------------------------------------
+   Diálogo de ficha (UI-G06, UI-G07)
+   ------------------------------------------------------------- */
+
+/* Igual que la sección, se usa el id estable `#game-detail` de
+   index.html para no repetir el selector de clase del bloque de
+   tokens. */
+#game-detail {
+  width: min(920px, calc(100vw - 32px));
+  max-height: min(88vh, 900px);
+  padding: 0;
+  color: var(--text);
+  background: var(--games-surface);
+  border: 1px solid var(--games-border-strong);
+  border-radius: var(--radius);
+  box-shadow: 0 20px 60px rgb(0 0 0 / 0.5);
+  overflow: hidden;
+}
+
+.game-detail[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.game-detail::backdrop {
+  background: rgb(0 0 0 / 0.65);
+}
+
+.game-detail__header {
+  position: relative;
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 16px;
+  background: var(--games-surface-raised);
+  border-bottom: 1px solid var(--games-border);
+  overflow: hidden;
+}
+
+.game-detail__background {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0.25;
+  z-index: 0;
+}
+
+.game-detail__header > *:not(.game-detail__background) {
+  position: relative;
+  z-index: 1;
+}
+
+.game-detail__headline {
+  display: flex;
+  flex: 1 1 320px;
+  gap: 16px;
+  min-width: 0;
+}
+
+.game-detail__cover {
+  flex: 0 0 auto;
+  width: 132px;
+  aspect-ratio: 3 / 4;
+  object-fit: cover;
+  background: var(--games-surface-sunken);
+  border: 1px solid var(--games-border);
+  border-radius: 10px;
+}
+
+.game-detail__headline-text {
+  min-width: 0;
+}
+
+/* Foco inicial del diálogo (UI-G12, AC-G35): anillo visible al
+   recibir el foco mediante `focus()` (no solo con
+   `:focus-visible`). */
+.game-detail__title {
+  margin: 0;
+  font-size: 1.4rem;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+.game-detail__title:focus,
+.game-detail__title:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+  border-radius: 4px;
+}
+
+.game-detail__facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.game-detail__release,
+.game-detail__playtime-avg,
+.game-detail__rawg-rating {
+  color: var(--muted);
+}
+
+/* Notas externas (Metacritic / RAWG): ≥3:1 como texto grande y
+   ≥4,5:1 como texto normal. */
+.game-detail__metacritic {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.game-detail__body {
+  display: grid;
+  flex: 1 1 auto;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 16px;
+  min-height: 0;
+  padding: 16px;
+  overflow-y: auto;
+}
+
+.game-detail__block {
+  display: flex;
+  flex-direction: column;
+  align-content: start;
+  gap: 12px;
+  min-width: 0;
+  padding: 14px;
+  background: var(--games-surface-raised);
+  border: 1px solid var(--games-border);
+  border-radius: var(--radius);
+}
+
+/* El bloque de DLCs ocupa el ancho completo de la ficha. */
+.game-detail__block--dlcs {
+  grid-column: 1 / -1;
+}
+
+.game-detail__subtitle {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.game-detail__overview {
+  margin: 0;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.game-detail__facts-list {
+  display: grid;
+  gap: 4px 12px;
+  margin: 0;
+}
+
+.game-detail__facts-list .games-label {
+  margin: 0;
+}
+
+.game-detail__platforms,
+.game-detail__developers,
+.game-detail__publishers,
+.game-detail__genres,
+.game-detail__rawg-tags {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.game-detail__genres,
+.game-detail__rawg-tags {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.game-detail__links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+}
+
+.game-detail__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 16px;
+}
+
+.game-detail__row > .games-field {
+  flex: 1 1 150px;
+}
+
+.game-detail__row--actions {
+  align-items: center;
+}
+
+.game-detail__completion-count {
+  font-size: 1.3rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.game-detail__last-played {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.game-detail__warning {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 8px 12px;
+  color: var(--games-warning);
+  background: rgb(255 212 121 / 0.12);
+  border: 1px solid rgb(255 212 121 / 0.45);
+  border-radius: 10px;
+  font-size: 0.85rem;
+}
+
+.game-detail__warning-text {
+  margin: 0;
+  font-weight: 600;
+}
+
+.game-detail__collections {
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--games-border);
+  border-radius: 10px;
+}
+
+.game-detail__collections > legend {
+  padding: 0 6px;
+}
+
+.game-detail__collections-list {
+  display: grid;
+  gap: 8px;
+  max-height: 170px;
+  overflow-y: auto;
+}
+
+.game-detail__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+/* -------------------------------------------------------------
+   Sincronización de horas jugadas con Steam en la ficha
+   (UI-SP01, AC-SP7): botón junto al campo «Horas jugadas» y
+   aviso de resultado en una región viva (`role="status"`).
+
+   `.games-notice` reutiliza el lenguaje visual de
+   `.games-message--status`; el estado concreto se marca con
+   `data-state` («success» / «error») para que la vista lo
+   aplique sin tocar el texto en español.
+   ------------------------------------------------------------- */
+
+.games-notice {
+  margin: 0;
+  padding: 8px 12px;
+  color: var(--text);
+  background: var(--games-surface-sunken);
+  border: 1px solid var(--games-border-strong);
+  border-radius: 10px;
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
+.games-notice[data-state="success"] {
+  color: var(--games-success);
+  background: rgb(126 224 168 / 0.12);
+  border-color: rgb(126 224 168 / 0.45);
+}
+
+.games-notice[data-state="error"] {
+  color: var(--error);
+  background: rgb(255 138 128 / 0.12);
+  border-color: rgb(255 138 128 / 0.45);
+}
+
+/* Botón y aviso conviven en la misma celda del campo «Horas jugadas». */
+.game-detail__playtime-sync {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+#game-detail-steam-sync {
+  flex: 0 0 auto;
+}
+
+#game-detail-steam-sync-status {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+/* -------------------------------------------------------------
+   Bloque de DLCs y Expansiones (UI-G07)
+   ------------------------------------------------------------- */
+
+.game-detail__dlcs-count {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.game-detail__dlcs-list {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+/* -------------------------------------------------------------
+   Fila de DLC (UI-G08)
+   ------------------------------------------------------------- */
+
+.dlc-row {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+  padding: 12px;
+  background: var(--games-surface);
+  border: 1px solid var(--games-border);
+  border-radius: var(--radius);
+}
+
+.dlc-row__cover {
+  display: block;
+  width: 40px;
+  height: 40px;
+  object-fit: cover;
+  background: var(--games-surface-sunken);
+  border: 1px solid var(--games-border);
+  border-radius: 8px;
+}
+
+.dlc-row__main {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.dlc-row__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0;
+}
+
+.dlc-row__title {
+  flex: 1 1 160px;
+  min-width: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.dlc-row__year {
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.dlc-row__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: auto;
+}
+
+.dlc-row__actions .btn {
+  padding: 6px 10px;
+  font-size: 0.8rem;
+}
+
+.dlc-row__actions .games-checkbox {
+  margin-top: 0;
+}
+
+.dlc-row__review {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* Interruptor «Lo tengo» / «No lo tengo» de un clic (AC-G21):
+   el estado real viaja en `aria-pressed`. */
+.dlc-row__owned {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 12px 6px 40px;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+
+/* Carril del interruptor. */
+.dlc-row__owned::before {
+  content: "";
+  position: absolute;
+  left: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 26px;
+  height: 14px;
+  background: var(--games-surface-sunken);
+  border: 1px solid var(--games-border-strong);
+  border-radius: 999px;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+/* Botón del interruptor. */
+.dlc-row__owned::after {
+  content: "";
+  position: absolute;
+  left: 11px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 10px;
+  height: 10px;
+  background: var(--muted);
+  border-radius: 50%;
+  transition: left 120ms ease, background-color 120ms ease;
+}
+
+.dlc-row__owned[aria-pressed="true"] {
+  color: var(--games-success);
+  background: rgb(126 224 168 / 0.12);
+  border-color: var(--games-success);
+}
+
+.dlc-row__owned[aria-pressed="true"]::before {
+  background: rgb(126 224 168 / 0.24);
+  border-color: var(--games-success);
+}
+
+.dlc-row__owned[aria-pressed="true"]::after {
+  left: 21px;
+  background: var(--games-success);
+}
+
+/* -------------------------------------------------------------
+   Responsive
+   ------------------------------------------------------------- */
+
+@media (max-width: 720px) {
+  .game-detail__body {
+    grid-template-columns: 1fr;
+  }
+
+  .game-detail__cover {
+    width: 104px;
+  }
+}
+
+@media (max-width: 560px) {
+  .games-grid {
+    grid-template-columns: repeat(auto-fill, minmax(124px, 1fr));
+    gap: 12px;
+  }
+
+  .games-stats__list {
+    grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+  }
+
+  .games-filters {
+    grid-template-columns: 1fr;
+  }
+
+  #game-detail {
+    width: calc(100vw - 16px);
+    max-height: 92vh;
+  }
+
+  .game-detail__headline {
+    flex-direction: column;
+  }
+
+  .game-detail__cover {
+    width: 92px;
+  }
+
+  .game-detail__actions .btn,
+  .games-collection__actions .btn {
+    width: 100%;
+  }
+
+  .dlc-row {
+    grid-template-columns: 1fr;
+  }
+
+  .dlc-row__cover {
+    max-width: 120px;
+  }
+}
+
+/* Respeta la preferencia de movimiento reducido. */
+@media (prefers-reduced-motion: reduce) {
+  .game-card,
+  .dlc-row__owned::before,
+  .dlc-row__owned::after {
+    transition: none;
+  }
+
+  .game-card:hover {
+    transform: none;
+  }
+
+  .dlc-row__owned::after {
+    transition: none;
+  }
+}

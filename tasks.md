@@ -80,6 +80,57 @@ T-S15 se lista antes de T-S14 porque la auditoría valida su benchmark (NFR-S01)
 | T-S15 | tech-lead | `js/series/seriesState.js` (benchmark, sin cambios de API) | NFR-S01, ALG-S01, ALG-S02 | T-S03, T-S09 | Benchmark con 500 documentos sintéticos sobre `computeSeriesStats`, `filterSeries` y `sortSeries`: p95 ≤100 ms (`performance.now()`, 20 repeticiones) y render inicial de `#series-section` ≤1 s tras pulsar «Series»; ambos valores anotados en el PR; sin regresiones en AC-S24, AC-S25 ni AC-S26 | done |
 | T-S14 | code-reviewer | (solo lectura) `openspec/changes/series/*.md` + `git diff` | todos los `*-S*` | T-S11, T-S13, T-S15 | Auditoría sin hallazgos abiertos de ambigüedad/testabilidad/cobertura AC (AC-S01..AC-S36 con tarea propietaria); cero inconsistencias de IDs entre specs-delta y tasks | done |
 
+## Cambio «games» (Videojuegos) — delta aprobado
+
+Fuente de verdad: `openspec/changes/games/specs-delta.md` (namespace `*-G*`).
+Micro-tareas de 1–2 ficheros, un solo escritor por fichero, dependencias
+explícitas. Reflejo de `openspec/changes/games/tasks.md` (T-G01..T-G19,
+todas done). Specs citadas por ID (`rg "API-G01" openspec/changes/games/`).
+T-G07..T-G11 comparten `js/games/gamesView.js`: en cadena, no en paralelo.
+T-G15 se lista antes que las suites y la auditoría porque la validan
+(NFR-G01).
+
+| Task | Owner | Files | Spec refs | Depends | Done when (resumen BDD) | Status |
+|---|---|---|---|---|---|---|
+| T-G01 | dev-backend | `js/games/gamesApiClient.js` | API-G01..G08, ALG-G05, ALG-G07, NFR-G04, REQ-G01 | — | Cliente ESM unificado RAWG+Steam: exporta las 13 funciones de specs-delta; `key=RAWG_API_KEY` y `dates` de 365 días en RAWG; `rawgUrl`/`storeUrl` (AC-G04); adaptador Steam defensivo (`appid\|appId`, `playtime_forever\|playtimeMinutes`, `rtime_last_played\|lastPlayedAt`); sin clave ⇒ `NO_API_KEY` sin red; 404 de additions ⇒ `[]`; `GamesApiError` con `code`; timeout 10 s; caché ≤50; AC-G01, AC-G02, AC-G05, AC-G06, AC-G12, AC-G13 | done |
+| T-G02 | tech-lead | `js/config.js` | D-G01, REQ-G01 | — | Verificación sin cambios de lógica: `RAWG_API_KEY` ya existe en `js/config.js:36`; solo comentario de origen (rawg.io/apidocs) y de restricción por referrer junto a la degradación; resto de claves, `firebaseConfig` y `APP_VERSION` intactos; UTF-8 sin BOM; AC-G01 | done |
+| T-G03 | dev-frontend | `index.html` | UI-G01..G10, REQ-C2 | — | `#nav-games` y esqueleto completo de `#games-section` (stats, 3 pestañas con paneles, catálogo, filtros + SteamID64, grids, colecciones, alta manual, `<dialog id="game-detail">` con bloque DLCs) con IDs estables + `css/games.css`; `#movies-section`, `#series-section` y `#app-empty` intactos; AC-G32 | done |
+| T-G04 | dev-frontend | `css/games.css` | UI-G12, NFR-G02 | T-G03 | Estilos de sección, pestañas, stats, tarjetas, grids, filas `dlc-row` con interruptor, estados vacío/error y diálogo; contraste AA ≥4,5:1 texto normal / ≥3:1 texto grande; sin romper el shell; AC-G35 | done |
+| T-G05 | tech-lead | `js/games/gamesState.js` | ALG-G01, ALG-G02, ALG-G03, ALG-G09, ALG-G10, ALG-G11, UI-G11, D-G08, D-G14, D-G15, REQ-G17 | — | Funciones puras `computeGamesStats`, `filterGames`, `sortGames`, `setStatus`, `incrementCompletion`, `decrementCompletion`, `parsePlaytimeHours`, `parseUserRating`, `findDuplicateGame`, `normalizeGameDoc` y mapas `STATUS_LABELS`, `DLC_STATUS_LABELS`, `OWNED_LABELS`, `GENRE_LABELS_ES`, `PLATFORM_OPTIONS`, `SORT_OPTIONS`; nulls al final, collación `es-ES`; AC-G09, AC-G11, AC-G15, AC-G16, AC-G17, AC-G24, AC-G26, AC-G27, AC-G28, AC-G37 | done |
+| T-G06 | dev-backend | `js/games/gamesRepository.js` | DB-G01..G04, SEC-G03, ALG-G04, ALG-G06, ALG-G08, ALG-G11, NFR-G06, REQ-G04, REQ-G07, REQ-G09, REQ-G17, D-G15 | T-G01, T-G05 | CRUD de `users/{uid}/games`, `dlcs` y `game_collections` vía `auth.currentUser`; `addFromRawg` upsert (AC-G07); `addManual` sin red (AC-G08); `syncSteamLibrary` con `findDuplicateGame` y lotes ≤400 (AC-G10, AC-G11); contadores DLC recalculados en el mismo batch y `dlcsSyncedAt` solo si termina bien (AC-G20, AC-G21); `ensureDetailCached` 30 días (AC-G31); backfill docs heredados (AC-G37); cascada de borrado (AC-G19, AC-G34); `SESSION_EXPIRED`; UTF-8 sin BOM | done |
+| T-G07 | dev-frontend | `js/games/gamesView.js` | UI-G01, UI-G02, UI-G03, UI-G04, ALG-G01, ALG-G05, REQ-G12, REQ-G14 | T-G03, T-G05 | `mountGames()`: 3 pestañas con `aria-selected`, stats en español (AC-G28), catálogo con búsqueda instantánea (debounce 300 ms, ≥2 chars) y avisos ALG-G05 (AC-G01, AC-G06), tarjetas (AC-G05), estados error/vacío (AC-G03) | done |
+| T-G08 | dev-frontend | `js/games/gamesView.js` | UI-G05, ALG-G02, ALG-G04, REQ-G13, D-G06, D-G07 | T-G07 | Mi biblioteca: filtros combinables, 7 órdenes, contador, Steam sync con validación SteamID64 (AC-G12) y resumen (AC-G10, AC-G36), aviso sin red (AC-G13), favorito (AC-G14), filtros visibles (AC-G26, AC-G27) | done |
+| T-G09 | dev-frontend | `js/games/gamesView.js` | UI-G06, ALG-G03, ALG-G06, ALG-G09, D-G13, REQ-G03, REQ-G05, REQ-G06, REQ-G07, REQ-G08 | T-G08 | Ficha `<dialog>`: metadatos (AC-G04), notas separadas, enlaces tienda/RAWG ocultos si null, guardado inmediato, horas con coma (AC-G16), partidas ±1 (AC-G15), fechas, nota 0–10 medios puntos (AC-G17), reseña spoiler (AC-G18), colecciones (AC-G19), caché 30 días (AC-G31), alta manual (AC-G08), aviso sin guardar (AC-G33) | done |
+| T-G10 | dev-frontend | `js/games/gamesView.js` | UI-G07, UI-G08, ALG-G08, REQ-G09, REQ-G10, D-G04, D-G11 | T-G09 | Bloque DLCs: carga perezosa con `dlcsSyncedAt` y reintento si falla (AC-G20), contador «N de M» (AC-G21), filtros (AC-G22), fila completa, alta manual con notas → `userReview` (AC-G23), estados es | done |
+| T-G11 | dev-frontend | `js/games/gamesView.js` | UI-G09, UI-G10, DB-G03, REQ-G02, REQ-G11 | T-G10 | Colecciones: crear/renombrar/describir/eliminar, recuento, filtrado; alta manual con validación es (AC-G08); AC-G19 | done |
+| T-G12 | dev-frontend | `js/app.js` | UI-G01, REQ-D2 (MOD), REQ-D3 (MOD) | T-G11 | `#nav-games` alterna `#games-section` excluyente con películas y series, `aria-expanded`, `#app-empty` conservado; AC-G25 | done |
+| T-G13 | devops | `firestore.rules` | SEC-G01, SEC-G02, SEC-G03, REQ-F2 (MOD) | — | `match /games/{document=**}` y `/game_collections` owner-only sin `isValid*`; resto intacto; dry-run sin errores; AC-G29, AC-G30 | done |
+| T-G14 | devops | `firestore.indexes.json` | DB-G05, REQ-G15, REQ-F2 (MOD) | T-G13 | 6 índices compuestos de DB-G05 (`collectionGroup:"games"`), sin redundantes; dry-run sin errores | done (dry-run pendiente de proyecto activo; JSON validado) |
+| T-G15 | tech-lead | `js/games/gamesState.js` (benchmark, sin cambios de API) | NFR-G01, ALG-G01, ALG-G02 | T-G05, T-G09 | Benchmark 500 docs: p95 ≤100 ms y render ≤1 s anotados en el PR; sin regresiones AC-G26, AC-G27, AC-G28 | done |
+| T-G16 | dev-backend | `tests/games/gamesApiClient.test.mjs`, `tests/games/helpers.mjs` | REQ-G16, NFR-G07, AC-G01, AC-G02, AC-G05, AC-G06, AC-G12, AC-G13 | T-G01, T-G02 | Suite con `mock.module` y fetch falso: `NO_API_KEY` sin red, URLs con `key`/`dates`, mapeo de errores, additions 404 ⇒ `[]`, helpers Steam, `validateSteamId`; 14/14 en verde con `--experimental-test-module-mocks`; 2 rondas de fixes (guard `installFetchCounter` sin red, cero escrituras tras NETWORK en AC-G13) | done |
+| T-G17 | tech-lead | `tests/games/gamesState.test.mjs` | REQ-G16, NFR-G07, AC-G09, AC-G11, AC-G15, AC-G16, AC-G17, AC-G24, AC-G26, AC-G27, AC-G28, AC-G37 | T-G05 | Suite sin red: etiquetas, `findDuplicateGame`, transiciones (idempotencia AC-G15), parsers con mensajes literales, filtros, 7 órdenes con nulls al final, stats exactas AC-G28, `normalizeGameDoc` (AC-G37) + límites «0»/«10»; 18/18 en verde | done |
+| T-G18 | dev-backend | `tests/games/gamesRepository.test.mjs`, `tests/games/repository-helpers.mjs` | REQ-G16, NFR-G06, AC-G07, AC-G10, AC-G11, AC-G19, AC-G20, AC-G21, AC-G23, AC-G34 | T-G06 | Doble Firestore en memoria + `mock.module`: upsert, sync Steam, dedup, colecciones, import DLC en un lote, toggle, alta manual DLC, cascada, `SESSION_EXPIRED` en todos los puntos de entrada + cero lotes si NETWORK (AC-G13); 13/13 en verde; 2 rondas de fixes | done |
+| T-G19 | code-reviewer | (solo lectura) `openspec/changes/games/*.md` + `git diff` | todos `*-G*` | T-G12, T-G14, T-G15, T-G16, T-G17, T-G18 | Auditoría sin hallazgos abiertos; cobertura AC-G01..AC-G37; cero inconsistencias de IDs; UTF-8 sin BOM | done |
+
+## Cambio «steam-playtime» (horas Steam) — delta aprobado
+
+Fuente de verdad: `openspec/changes/steam-playtime/specs-delta.md` (namespace
+`SP`; MOD de API-G07 → API-SP01 y ALG-G04 → ALG-SP01). Micro-tareas de 1–2
+ficheros, un solo escritor por fichero, dependencias explícitas. Reflejo de
+`openspec/changes/steam-playtime/tasks.md` (SP-T01..SP-T06, pendientes). Specs
+citadas por ID (`rg "API-SP01" openspec/changes/steam-playtime/`).
+`syncSteamLibrary` no se modifica (su merge ya cumple ALG-SP01); el único
+cambio de repositorio es el export nuevo `syncSteamPlaytime`.
+
+| Task | Owner | Files | Spec refs | Depends | Done when (resumen BDD) | Status |
+|---|---|---|---|---|---|---|
+| SP-T01 | dev-backend | `js/games/gamesApiClient.js` | API-SP01, AC-SP1, AC-SP2, AC-SP3 | — | Adaptador lee `playtimeHours` y calcula `playtimeMinutes = Math.round(horas * 60)` (12,5 ⇒ 750; 0,1 ⇒ 6) con respaldo `playtime_forever` → `playtimeMinutes` sin reconvertir (90 ⇒ 90); sin fuente válida ⇒ 0, nunca `NaN`; mapeos `steamAppId`/`name`/`lastPlayedAt` ISO intactos | done |
+| SP-T02 | dev-backend | `js/games/gamesRepository.js` | ALG-SP01, AC-SP4, AC-SP5, AC-SP6 | SP-T01 | Nuevo export `syncSteamPlaytime(gameId, steamId)`: sesión y ids validados, `fetchOwnedSteamGames`, coincidencia por `steamAppId` o `titleNormalized`, parche con `buildSteamMergePatch` (horas y última partida con máximo, `owned:true`, `steamAppId`) preservando `status`/`userRating`/`userReview`/`isFavorite`/`collectionIds`; devuelve `{ updated, playtimeMinutes }`; `syncSteamLibrary` intacto | done |
+| SP-T03 | dev-frontend | `index.html`, `css/games.css` | UI-SP01 (AC-SP7) | — | Botón `game-detail-steam-sync` («Sincronizar horas con Steam») y área `game-detail-steam-sync-status` junto a `#game-detail-playtime-input` en `#game-detail`; estilos AA con foco visible | done |
+| SP-T04 | dev-frontend | `js/games/gamesView.js` | UI-SP01 (AC-SP8..AC-SP10), D-G06 | SP-T02, SP-T03 | Cableado: SteamID64 de `localStorage` sin pedirlo; sin id ⇒ mensaje es-ES y cero peticiones; con id ⇒ `syncSteamPlaytime`, refresco del diálogo y biblioteca, horas con coma; guarda de ocupado y errores es-ES junto al campo | done |
+| SP-T05 | qa-engineer | `tests/games/gamesApiClient.test.mjs`, `tests/games/gamesRepository.test.mjs`, `tests/games/gamesView.test.mjs` | AC-SP1..AC-SP6 | SP-T01..SP-T04 | Tests nuevos/actualizados de conversión, respaldo, mapeos, merge máximo, resumen y botón de la ficha; `node --test tests/games/*.test.mjs` en verde sin regresiones | done |
+| SP-T06 | code-reviewer | (solo lectura) `openspec/changes/steam-playtime/*.md` + `git diff` | API-SP01, ALG-SP01, UI-SP01, NFR-SP01, AC-SP1..AC-SP10 | SP-T05 | Auditoría sin hallazgos abiertos, `AC-SP1..AC-SP10` con tarea propietaria, cero inconsistencias entre las dos tablas de tareas, UTF-8 sin BOM (APPROVED, 2 rondas: fixes LOW punto final/cap + patch en transacción; nota AC-SP7 cubierta en el test AC-SP10) | done |
+
 ## Estado
 
 - BASE, P-1, P-2, P-3, P-3b y P-4 completados. Árbol podado y verificado.
@@ -142,3 +193,844 @@ T-S15 se lista antes de T-S14 porque la auditoría valida su benchmark (NFR-S01)
   usuario; su limpieza se hará en la próxima fase de especificación.
 - Árbol listo para prueba local en `http://localhost:5500` antes del reset de
   Git por el usuario.
+- Delta `openspec/changes/games/` aprobado: T-G01..T-G19 añadidas a este
+  fichero (estado `todo`) y en GitHub Issues con etiqueta `ready` para las
+  tareas sin dependencias (T-G01, T-G02, T-G03, T-G05, T-G13) y `blocked`
+  para las dependientes. Mapa de issues (cambio `games`): T-G01=#116,
+  T-G02=#117, T-G03=#118, T-G04=#119, T-G05=#120, T-G06=#121, T-G07=#122,
+  T-G08=#123, T-G09=#124, T-G10=#125, T-G11=#126, T-G12=#127, T-G13=#128,
+  T-G14=#129, T-G15=#130, T-G16=#131, T-G17=#132, T-G18=#133, T-G19=#134.
+  Las issues bloqueadas se liberan cerrando su dependencia.
+- T-G04 (#119) completada: `css/games.css` creado (estilos de sección,
+  pestañas, stats, tarjetas, grids responsivos, filas `dlc-row` con interruptor
+  del toggle «owned», estados vacío/error y `#game-detail` con foco visible);
+  prefijos `games-/game-/dlc-` aíslan el shell; contraste AA verificado con axe
+  en Chrome headless (AC-G35 PASS-with-notes: 13,10:1 título del diálogo,
+  5,77:1 peor caso sobre arte; `label-content-name-mismatch` del botón favorito
+  diferido al cableado de T-G07). code-reviewer sin hallazgos en el fichero.
+  Cerrada; sin dependientes pendientes de este nodo.
+- T-G05 (#120) completada: `js/games/gamesState.js` con las 10 funciones puras
+  y los 6 mapas de UI-G11; nulls al final, collación `es-ES`, media externa
+  metacritic/10 o rawgRating*2, `normalizeGameDoc` sin undefined/NaN y sin
+  escritura a Firestore. 1 ronda de fixes (1 MEDIUM + 4 LOW: cap de
+  `completionCount` como no-op, rama idempotente `completed` solo estado,
+  decremento a 0 con fallback `startedAt?"playing":"backlog"`, biblioteca vacía
+  por longitud post-filtro, clamp de playtime ≤5.256.000). Re-review APPROVED;
+  smoke de AC-G09/G11/G15/G16/G17/G24/G26/G27/G28/G37 PASS (suite completa en
+  T-G17). Cerrada; liberadas #121 (T-G06), #122 (T-G07) y #132 (T-G17).
+- T-G06 (#121) completada: `js/games/gamesRepository.js` con CRUD de juegos,
+  DLCs y colecciones vía `auth.currentUser` (sin parámetros `uid`);
+  `addFromRawg` upsert por `String(rawgId)` sin pisar campos personales,
+  `addManual` sin red, `syncSteamLibrary` con `findDuplicateGame`, merge máximo
+  de tiempo jugado/última partida y lotes ≤400 (`validateSteamId` antes de la
+  red, batch DLC de 399 + op padre final), contadores DLC y `dlcsSyncedAt` en el
+  mismo `writeBatch`, `ensureDetailCached` 30 días, backfill de docs heredados y
+  cascada de borrado. 1 ronda de fixes (2 HIGH de code-reviewer:
+  `DLC_BATCH_SIZE` 400→399 y `validateSteamId` en `syncSteamLibrary`).
+  Re-review APPROVED; `node --check` OK; UTF-8 sin BOM. Cerrada; liberada #133
+  (T-G18).
+- T-G14 (#129) completada: 6 índices compuestos de DB-G05 con
+  `collectionGroup:"games"` añadidos en `firestore.indexes.json`, estructura
+  previa preservada y sin índices redundantes; JSON validado (23 índices, 0
+  duplicados) y UTF-8 sin BOM. Dry-run no ejecutable por ausencia de proyecto
+  activo en Firebase CLI (no hay `.firebaserc`); pendiente de proyecto activo.
+  code-reviewer APPROVED sin hallazgos. Cerrada; sin dependientes liberados
+  (T-G19 sigue bloqueada por T-G12, T-G15, T-G16, T-G17, T-G18).
+- T-G07 (#122) completada: `js/games/gamesView.js` con `mountGames()`/
+  `unmountGames()`: 3 pestañas con `aria-selected` y navegación por flechas,
+  barra de stats en español (AC-G28, horas «1.234,5 h», medias con coma),
+  catálogo con 3 listas (populares/mejor valoradas/recientes) + búsqueda
+  instantánea (debounce 300 ms, ≥2 chars, token-guarded) con avisos ALG-G05
+  verbatim (AC-G01, AC-G06), tarjetas vía `#game-card-template` con
+  «Añadir»/«En biblioteca» (AC-G05), favorito en biblioteca (AC-G14),
+  biblioteca con filtros/orden/contador (AC-G26, AC-G27), colecciones listadas
+  (crear/renombrar/eliminar y «Ver juegos» deshabilitados, TODO T-G11),
+  sincronización Steam con validación SteamID64 y resumen en es (AC-G10,
+  AC-G12). Estados vacío/error en español (AC-G03). 2 rondas de fixes
+  (1 MAJOR + 8 MINOR: cadenas ALG-G05 verbatim, notice status vs alert, guard
+  de grid/colecciones, horas «123 h», stubs T-G09/T-G11). `node --check` OK;
+  UTF-8 sin BOM. Cerrada; liberada #123 (T-G08).
+- T-G07 (#122) ya estaba completada y auditada en `tasks.md`, pero el commit y
+  el cierre en GitHub no se habían sincronizado: `js/games/gamesView.js` era
+  untracked. Cerrada la issue y liberada #123 (T-G08) con etiqueta `ready`.
+- T-G16 (#131), T-G17 (#132) y T-G18 (#133) completadas: suites de tests de
+  `js/games/` en `tests/games/` (helpers + repository-helpers con doble
+  Firestore en memoria y `mock.module`, patrón de `tests/series/`). Resultado:
+  14/14 (apiClient), 18/18 (state) y 13/13 (repository), todas en verde. Dos
+  rondas de fixes de code-reviewer (SESSION_EXPIRED en todos los puntos de
+  entrada del repositorio, cero lotes/escrituras tras NETWORK AC-G13, mensajes
+  literales AC-G16/AC-G17 con límites 0/10, guard de red
+  `installFetchCounter`, aserción de cero llamadas AC-G20). Cerradas;
+  T-G19 (#134) sigue `blocked` por T-G12 (#127) y T-G15 (#130).
+- T-G13 (#128) completada: `match /games/{document=**}` (cubre juegos y DLCs
+  anidados con una sola regla) y `match /game_collections/{id}` owner-only sin
+  `isValid*`; matches y funciones previos intactos. Dry-run
+  `firebase deploy --only firestore:rules --dry-run` compilado sin errores ni
+  warnings; AC-G29 y AC-G30 PASS con emulador Firestore +
+  `@firebase/rules-unit-testing` (13/13 checks). Cerrada; liberada #129 (T-G14).
+- T-G08 (#123) completada: mi biblioteca de juegos en `js/games/gamesView.js`
+  con filtros combinables (estado all/favorites, plataforma, owned, género,
+  colección), «Limpiar filtros», 7 órdenes vía `sortGames`, contador
+  «1 juego»/«N juegos» (AC-G26, AC-G27); Steam sync con SteamID64 en
+  `localStorage` (`personal-tracker.steamId`, D-G06), validación local de 17
+  dígitos antes de red con error en `#games-steam-id-error` sin petición
+  (AC-G12), resumen por segmentos singular/plural en `#games-sync-status`
+  (AC-G10, AC-G36), avisos es-ES en `#games-steam-warning` (AC-G13), favorito
+  de tarjeta (AC-G14). 1 ronda de fixes (3 LOW de code-reviewer: fallback
+  es-ES para errores no-GamesApiError, listener `change` redundante,
+  `hydrateSteamId` valida con `extractSteamId`). Re-review APPROVED; qa:
+  6/6 AC PASS; suites `tests/games/` 45/45 en verde. Cerrada; liberada #124
+  (T-G09).
+- T-G09 (#124) completada: ficha `<dialog id="game-detail">` en
+  `js/games/gamesView.js`: metadatos RAWG, «Metacritic 87» y «RAWG 4,5»
+  separados de la nota personal, enlaces tienda/RAWG ocultos si null (AC-G04),
+  guardado inmediato de estado/favorito/owned/plataforma/tienda/horas/
+  colecciones (D-G13), ±1 partida con planificadores ALG-G03 (AC-G15), horas
+  con coma decimal (AC-G16), nota 0–10 con medios puntos (AC-G17), reseña con
+  spoiler y «Mostrar reseña» (AC-G18), selector de colecciones (AC-G19),
+  «Actualizar datos» con caché 30 días (AC-G31), alta manual con avisos es-ES
+  (AC-G08) y «Cambios sin guardar» (AC-G33); fechas startedAt/completedAt/
+  lastPlayedAt de solo lectura (el repositorio no expone escritor de fechas,
+  sin cambios de API). 1 ronda de fixes (2 LOW: `tabindex="-1"` del título,
+  `renderSpoilerState()` tras guardar; 1 MEDIUM descartado: `setPlaytime` ya
+   parsea comas en el repositorio). Review APPROVED; qa: 9/9 AC PASS con nueva
+   suite `tests/games/gamesView.test.mjs` (54/54 en verde). Cerrada; liberada
+   #125 (T-G10).
+- T-G10 (#125) completada: bloque DLCs en `js/games/gamesView.js` (el trabajo
+  existía sin commitear en el árbol; auditado, corregido y verificado):
+  carga perezosa con `dlcsSyncedAt` (0 peticiones al reabrir, AC-G20) con
+  reintento «Buscar expansiones» y lista preservada en fallo, contador
+  «N de M DLCs en propiedad» (AC-G21), filtros todos/en propiedad/pendientes
+  de compra (AC-G22), filas con interruptor «owned», estado vía
+  `DLC_STATUS_LABELS` (AC-G24), favorito, nota, comentario plegable y alta
+  manual con notas → `userReview` (AC-G23); errores de toggle en el área del
+  bloque (D-G04) y estados busy con etiquetas es + `aria-busy`. 1 ronda de
+  fixes (1 MEDIUM + 2 LOW de code-reviewer: catch sin limpiar lista, error
+  D-G04, busy distinguible). Re-review APPROVED; `node --check` OK; UTF-8 sin
+  BOM; suites `tests/games/` 54/54 en verde. Cerrada; liberada #126 (T-G11).
+- T-G11 (#126) completada: pestaña «Mis colecciones» en
+  `js/games/gamesView.js` (5 stubs `TODO(T-G11)` eliminados): crear con
+  validación «El nombre no puede estar vacío.», modo edición de nombre y
+  descripción vía `updateCollection` («Guardar cambios» + «Cancelar» y Esc,
+  patrón de `seriesView.js`), eliminar con confirmación «¿Eliminar la
+  colección "X"? Los juegos no se borran.» y `deleteCollection`, recuento
+  «N juego(s)» (AC-G19), clic «Ver juegos» → filtro de biblioteca +
+  pestaña «Mi biblioteca» (UI-G09); `  games-manual-open` comparte handler con
+  `games-manual-toggle` (AC-G08, UI-G10). 1 ronda de fixes (2 LOW de
+  code-reviewer: `renderLibrary()` redundante y filtro fuera del guard del
+  select). Review APPROVED; `node --check` OK; UTF-8 sin BOM; suites
+  `tests/games/` 54/54 en verde. Cerrada; liberada #127 (T-G12).
+- T-G12 (#127) completada: `#nav-games` cableado en `js/app.js` (patrón
+  exclusivo de `#nav-movies`/`#nav-series`: `setActiveSection("games")`,
+  `aria-expanded` sincronizado, `#app-empty` oculto/restaurado con su texto
+  intacto, `mountGames`/`unmountGames` ligados a la visibilidad); el test
+  `tests/series/ac-s23-nav-series.test.mjs` añade el doble de
+  `js/games/gamesView.js` para la cadena transitiva. code-reviewer sin
+  hallazgos de bloqueo (2 LOW: test AC-G25 dedicado —creado— y verificación de
+  parseo, cubierta por la suite). qa: `tests/games/ac-g25-nav-games.test.mjs`
+  nuevo 7/7 (AC-G25 completo, 0 errores de consola), AC-S23 7/7 y suite
+  `tests/games/` 61/61 en verde. Cerrada; liberada #130 (T-G15).
+- T-G15 (#130) completada: benchmark NFR-G01 en `js/games/gamesState.js`
+  (sección interna no exportada, patrón T-S15: 500 docs sintéticos con LCG
+  semillado, warmup + 20 reps, p95 nearest-rank, entrada `GAMES_BENCH=1`,
+  salida en español). Valores: p95 `computeGamesStats` 1,38-1,73 ms,
+  `filterGames` 5,09-5,16 ms, `sortGames` 10,50-10,70 ms (presupuesto
+  ≤100 ms, 2 ejecuciones estables) y render inicial de `#games-section` con
+  500 tarjetas = 34,5-40,7 ms en Chrome headless con repository/API
+  stubbeados (presupuesto ≤1 s; harness ad-hoc en temp, no commiteado).
+  API exportada intacta (35 exports, solo privados nuevos); suite
+  `tests/games/gamesState.test.mjs` 18/18 en verde (sin regresiones
+  AC-G26/G27/G28); UTF-8 sin BOM. Sin rondas de fix. Cerrada; liberada
+  #134 (T-G19).
+- T-G19 (#134) completada: auditoría final del delta `games` en 1 ronda de
+  fixes (1 MEDIUM de sincronización de estados del delta + 2 LOW: waiver
+  dry-run T-G14 anotado en #129 y en el Estado del delta; ficheros no
+  seguidos `firestore-debug.log` y `run-next-issues.ps1` fuera del alcance).
+  Re-auditoría: cobertura AC-G01..AC-G37 37/37 con tarea propietaria, cero
+  IDs huérfanos, cero inconsistencias specs-delta/tasks, cero BOM ni tildes
+  rotas. Cerrada.
+- Delta `steam-playtime` creado (SP-T01..SP-T06, pendientes): namespace `SP`, MOD de API-G07/ALG-G04 y nuevo UI-SP01 (botón `game-detail-steam-sync`); sin cambios en `firestore.rules` ni índices.
+- Delta `steam-playtime` completado (SP-T00..SP-T06 `done` en las dos
+  tablas): SP-T00 dejó el andamiaje del delta; SP-T01 adaptó
+  `playtimeHours` → `playtimeMinutes` (12,5 h ⇒ 750) con respaldo legacy
+  `playtime_forever` y normalización ISO de `lastPlayedAt` (el proxy envía
+  ISO y el adaptador antes lo descartaba a `null`), más cap 5.256.000 min;
+  AC-SP1..AC-SP3 PASS.
+- SP-T02 completada: `syncSteamPlaytime` construye el parche dentro de
+  `transactGame` (merge-max de horas y última partida, `owned:true`,
+  `steamAppId`) sin tocar `status`/`userRating`/`userReview`/`isFavorite`/
+  `collectionIds`; `syncSteamLibrary` intacto; AC-SP4..AC-SP6 PASS.
+- SP-T03 completada: botón «Sincronizar horas con Steam»
+  (`#game-detail-steam-sync`) y área `#game-detail-steam-sync-status`
+  junto a las horas de la ficha, con estilos AA y foco visible; AC-SP7
+  PASS.
+- SP-T04 completada: cableado en `js/games/gamesView.js` con el SteamID64
+  de `localStorage` (cero peticiones si falta), refresco del diálogo y de
+  la biblioteca con horas en coma, mensajes es-ES verbatim y guarda de
+  ocupado (`disabled` + `aria-busy`); AC-SP8..AC-SP10 PASS.
+- SP-T05 completada: suites `tests/games/` 76/76 en verde (apiClient 17,
+  repository 19, state 18, ac-g25 7, gamesView 15), con la nota AC-SP7
+  cubierta por el test AC-SP10.
+- SP-T06 completada: auditoría final APPROVED tras 2 rondas (fixes LOW:
+  punto final y cap, más parche dentro de la transacción). Commit local
+  sin `git push` a petición del usuario; issues #135-#140 cerradas.
+- Delta `openspec/changes/books/` aprobado: T-B01..T-B20 añadidas a este
+  fichero (estado `todo`) y en GitHub Issues con etiqueta `ready` para las
+  tareas sin dependencias (T-B01, T-B02, T-B03, T-B05, T-B14) y `blocked`
+  para las dependientes. Mapa de issues (cambio `books`): T-B02=#146,
+  T-B03=#147, T-B04=#148, T-B01=#149, T-B05=#150, T-B06=#151, T-B07=#152,
+  T-B08=#153, T-B09=#154, T-B10=#155, T-B11=#156, T-B12=#157, T-B13=#158,
+  T-B14=#159, T-B16=#160, T-B15=#161, T-B17=#162, T-B18=#163, T-B19=#164,
+  T-B20=#165. Las issues bloqueadas se liberan cerrando su dependencia.
+- Seguimiento «books-retry» creado a petición del usuario (29/11/2026) tras
+  `ERR_CONNECTION_RESET` intermitente de Open Library: F-B01=#166 (`ready`)
+  y F-B02=#167 (`blocked` por F-B01); filas añadidas bajo la sección books.
+- F-B01 (#166) completada: reintento con backoff (≤2 extra, ~400/800 ms) solo
+  para `NETWORK` por reset (código `ECONNRESET`/`ERR_CONNECTION_RESET` o
+  mensaje «connection reset», incluido el reset al leer el body), timeout
+  10 s por intento con `AbortController` fresco; sin reintento en 4xx/
+  `PARSE`/`NO_API_KEY`/`ISBN_NOT_FOUND`/timeout y `retries:0` en el
+  enriquecimiento de Google; códigos/mensajes y caché intactos. 2 rondas de
+  fixes (3 MEDIUM + 4 LOW de code-reviewer; re-review APPROVED). Suites
+  `tests/books/` 57/57 en verde. Cerrada; liberada #167 (F-B02) con `ready`.
+- F-B02 (#167) completada: botón «Reintentar» en `books-catalog-error`
+  (`data-book-role="catalog-retry"`, sin id nuevo) que repite la última
+  acción del catálogo (búsqueda o chip) con busy `aria-busy` y
+  «Reintentando…», ocultado al cargar/éxito y borrado en unmount; mensaje es
+  verbatim intacto. 1 ronda de fixes (3 LOW: guard del botón tras
+  unmount+remount, `searchToken` monotónico y 3 casos de test nuevos,
+  `tests/books/f-b02-catalog-retry.test.mjs`, 9 casos en total; re-review
+  APPROVED). Suites `tests/books/` 66/66 en verde. Cerrada; delta
+  «books-retry» completado.
+- T-B02 (#146) completada: verificación de `GOOGLE_BOOKS_API_KEY` en
+  `js/config.js` (valor intacto); comentario revisado con origen (Google Cloud
+  Console → Credentials), restricción por referrer y degradación con clave
+  vacía; 1 ronda de fixes (1 MINOR: línea obsoleta «It works the same without
+  a key…» eliminada). code-reviewer APPROVED; UTF-8 sin BOM. Cerrada;
+  liberada #160 (T-B16, junto con T-B01).
+- T-B01 (#149) completada: `js/books/booksApiClient.js` con el contrato exacto
+  de specs-delta (10 exports + `BooksApiError`), enriquecimiento Google dentro
+  de `searchBooks`/`lookupIsbn`, `catalogUrl` interno (API-B08), `fields` de
+  API-B01/B02, portadas `?default=false`, 404 de edición ⇒ `null`, clave vacía
+  ⇒ `NO_API_KEY` sin red a googleapis.com, timeout 10 s y caché ≤50.
+  1 ronda de fixes (2 MINOR: campo `coverId` del summary API-B01 y escape de
+  comillas en `subject:"…"` API-B02). Re-review APPROVED; `node --check` OK;
+  UTF-8 sin BOM. Cerrada; liberada #160 (T-B16, junto con T-B02).
+- T-B03 (#147) completada: `#nav-books` en `#app-nav` y esqueleto de
+  `#books-section` con todos los IDs estables de UI-B01..UI-B10 (stats, 3
+  pestañas, 15 chips de temáticas, filtros, alta manual, `<dialog
+  id="book-detail">` con bloque «Notas y Citas» y 3 plantillas) + link a
+  `css/books.css`; secciones previas y `#app-empty` intactos; 0 IDs
+  duplicados; texto es-ES. `css/books.css` queda pendiente de T-B04 y el
+   cableado de `#nav-books` de T-B13 (waivers de la revisión). Cerrada;
+   liberada #148 (T-B04).
+- T-B04 (#148) completada: `css/books.css` creado con estilos namespaced
+  `books-/book-/note-` (pestañas, stats, chips de temáticas, `.book-card` con
+  placeholder SVG «Sin portada» que nunca dibuja icono roto, grids responsivos,
+  `.note-row`, estados vacío/error, `#book-detail` con anillo de foco).
+  Contraste AA calculado (`--text` 15,9:1, peor caso 3,8:1 en borde fuerte);
+  shell intacto (app/movies/series/games.css sin tocar); UTF-8 sin BOM.
+  code-reviewer APPROVED; el render headless completo de la sección se verifica
+  con la vista (T-B07/T-B09, waiver anotado). Cerrada; sin dependientes en
+  este nodo.
+- T-B05 (#153) completada: `js/books/booksState.js` puro (sin Firebase/DOM/red)
+  con el contrato exacto: 11 funciones y 6 mapas (8 `SORT_OPTIONS`, 15
+  `CATALOG_SUBJECTS {id,labelEs,query}`). Smoke en verde de AC-B13
+  (idempotente), AC-B14, AC-B16, AC-B19 (tope 999), AC-B26, AC-B27, AC-B28
+  (8 órdenes, nulls al final, collación es-ES), AC-B29 (520/9,0/9,0), AC-B41,
+  AC-B36 y AC-B10 (precedencia de dedup); `node --check` OK. 1 ronda de fixes
+  (1 MINOR: documentación explícita del default `Date.now()` en `resolveNow`,
+  patrón gamesState). Cerrada; liberadas #151 (T-B06), #152 (T-B07) y
+  #163 (T-B17).
+- T-B14 (#159) completada: `match /books/{document=**}` owner-only sustituye a
+  `books/{itemId}` (cubre `books` y `notes` anidados con una sola regla limpia
+  sin `isValid*`), nuevo `match /book_collections/{id}` con la misma regla;
+  matches y funciones previos intactos. Dry-run con waiver sin proyecto activo
+   (patrón T-G14); sintaxis equilibrada y UTF-8 sin BOM. Cerrada; liberada
+   #161 (T-B15).
+- T-B15 (#161) completada: 6 índices compuestos de DB-B05 añadidos con
+  `collectionGroup:"books"` (status/isFavorite x genreIds/collectionIds,
+  combinación única y par), 23 índices previos y 3 `fieldOverrides`
+  intactos, sin duplicados (29 índices en total). Dry-run sin proyecto
+  activo (waiver patrón T-G14); JSON validado con `JSON.parse`, UTF-8 sin
+  BOM. Cerrada; sin dependientes inmediatos (T-B20 la consume).
+- T-B16 (#160) completada: `tests/books/helpers.mjs` con `mock.module`
+  sobre `js/config.js` (clave vacía/presente) y fetch falso registrador,
+  más `tests/books/booksApiClient.test.mjs` citando AC-B01/B02/B03/B06/
+  B07/B42 (cero peticiones con clave vacía, `fields`+`limit=20`,
+  `subject:`, mapeo 401/429/404/red/PARSE a `BooksApiError`, ISBN sin
+  guiones, enriquecimiento Google con fallos tragados). 27/27 en verde
+  con `--experimental-test-module-mocks`; 1 ronda de fixes (helper sin
+  uso y aserción redundante eliminados); UTF-8 sin BOM. Cerrada.
+- T-B06 (#151) completada: `js/books/booksRepository.js` con CRUD de
+  `users/{uid}/books`, subcolección `notes` y `book_collections` vía
+  `auth.currentUser` (sin parámetro `uid`, `SESSION_EXPIRED`); `addFromCatalog`
+  con `findDuplicateBook` y merge sin campos personales (ids `ol-…`/`gb-…`),
+  `addManual` sin red con `source:"manual"`; escrituras inmediatas vs bloque
+  «Guardar» (ALG-B12), notas con validación ALG-B04, favorito/borrado
+  inmediatos y carga perezosa; estanterías con dedup y limpieza en lotes ≤400;
+  caché `metadataCachedAt` con refresco forzado (`ol-` y `gb-`); backfill de
+  docs heredados y cascada de borrado. 1 ronda de fixes (1 MAJOR + 2 MINOR +
+  1 LOW de code-reviewer). Re-review APPROVED; `node --check` OK; UTF-8 sin
+  BOM. Cerrada; liberada #162 (T-B18).
+- T-B07 (#150) completada: `js/books/booksView.js` con
+  `mountBooks()`/`unmountBooks()`: 3 pestañas con `aria-selected` + roving
+  tabindex y flechas, barra de stats con «—» en biblioteca vacía (AC-B29,
+  AC-B41), catálogo con chips de temáticas (`data-subject` ⇒
+  `browseBooksBySubject`, AC-B03) y búsqueda instantánea (debounce 300 ms,
+  ≥2 chars, ISBN-10/13 a longitud completa, token guard), aviso
+  `#books-gb-warning` con `role="status"` solo sin clave Google (AC-B01,
+  AC-B42, 0 llamadas a googleapis), tarjetas vía `#book-card-template` con
+  portada/★ externa (AC-B05), «Añadir» inmediato con `status:"to_read"` o
+  «En biblioteca» desactivado (`findDuplicateBook` + `ensureLibrarySnapshot`
+  para dedup completo, AC-B38), estados error/vacío en español con el
+  formulario de alta manual operativo (AC-B06, AC-B07). Stubs inertes
+  TODO(T-B08..T-B12). 1 ronda de fixes (1 MAJOR + 1 MINOR + 1 LOW). Re-review
+  APPROVED; `node --check` OK; UTF-8 sin BOM. Cerrada; liberada #152 (T-B08).
+- T-B18 (#162) completada: `tests/books/repository-helpers.mjs` (doble
+  Firestore en memoria + `mock.module` de `js/firebase.js` y
+  `js/books/booksApiClient.js`, patrón de `tests/games/`) y
+  `tests/books/booksRepository.test.mjs` (13 tests: AC-B08/B09/B10+B38/B20/
+  B23/B32 incl. caché caducada y manual 0 llamadas/B36/B39/NFR-B06 cascada
+  5 notas en 1 lote/`SESSION_EXPIRED`). 40/40 en verde con
+  `node --test --experimental-test-module-mocks "tests/books/*.test.mjs"`.
+  1 ronda de fixes (2 MINOR + 2 LOW; hallazgo de caché de `loadNotes`
+  descartado por spec). Cerrada.
+- T-B17 (#163) completada: `tests/books/booksState.test.mjs` sin red con
+  17 tests citando AC-B11..B14, B16, B19, B26..B29, B36, B40 y B41
+  (etiquetas es, read idempotente, progreso null, tope 999, mensajes
+  literales de parsers, filtros+limpiar, saga/ISBN, 8 órdenes con nulls
+  al final y collación es-ES, stats exactas 520/9,0, guiones en vacío,
+  progreso de tarjeta y backfill sin NaN). 17/17 en verde; revision
+  APPROVED sin hallazgos; UTF-8 sin BOM. Cerrada.
+- T-B08 (#152) completada: «Mi Biblioteca» en `js/books/booksView.js`
+  (buscador con ISBN sin guiones, filtros combinables estado/favoritos/
+  formato/propiedad/género/estantería con `filterBooks`, «Limpiar
+  filtros», 8 órdenes con defecto «Fecha de añadido» vía `sortBooks`,
+  contador «1 libro»/«N libros», favorito `aria-pressed` con
+  `setFavorite`, badge «En propiedad», página rápida con `applyPage` y
+  barra de progreso AC-B40; estados vacío/error es). 1 ronda de fixes
+  (scopes de listeners por tarjeta, doc de tarjeta actualizado tras
+  escribir, Enter sin botón, aviso es con input vacío). qa: AC-B26/
+  B27/B28/B40 PASS; `node --check` OK; suites booksState 17/17 y
+ booksApiClient 10/10 en verde; UTF-8 sin BOM. Cerrada; liberada #154
+   (T-B09).
+- T-B09 (#156) completada: ficha `<dialog id="book-detail">` en
+  `js/books/booksView.js` (trabajo ya auditado en el árbol; commit y cierre
+  sincronizados ahora): metadatos tolerantes a 404 de obra/edición (AC-B04),
+  saga y «Ver en Open Library» ocultos si nulos, guardado inmediato de
+  estado/propiedad/formato/página/relecturas/estanterías (AC-B15), progreso
+  con clamp y error página>total (AC-B12, AC-B14), transición a `read`
+  idempotente (AC-B13), «+1 relectura» tope 999 (AC-B19), nota 0–10 con
+  medios puntos y coma (AC-B16), reseña con spoiler (AC-B17), favorito
+  (AC-B18), «Actualizar datos» con `metadataCachedAt` (AC-B32), «Cambios sin
+  guardar» (AC-B35), «Eliminar» con confirmación y foco inicial/ESC (AC-B34).
+  1 ronda de fixes + ronda cosmética (fechas de solo lectura, input vacío ⇒
+  `null` según ALG-B04, refresco honesto, foco antes de eliminar, aviso es
+  para «Actualizar datos» en libros manuales). Cerrada; liberada #155
+  (T-B10).
+- T-B10 (#155) completada: bloque «Notas y Citas» en `js/books/booksView.js`
+  (imports de `addNote`/`loadNotes`/`toggleNoteFavorite`/`deleteNote`,
+  caché de sesión `notesCache` con una consulta por libro, carga perezosa
+  solo al abrir la ficha con 0 consultas al renderizar la biblioteca
+  AC-B39, error de carga + «Reintentar», contador «N notas», filtro local
+  «Todas»/«Citas favoritas», validación ALG-B08/AC-B20 con
+  `pageNumber:null` si vacía AC-B22, filas `.note-row` «p. 42»/«Sin página»,
+  favorito `aria-pressed` y borrado inmediato fuera de «Guardar» ALG-B12,
+  estados vacío/error es). 2 rondas de fixes de code-reviewer (guards de
+  `bookId` capturado tras cada await con `notesCache.delete(bookId)` en
+  caminos exitosos, reset de busy solo si `notesState` no cambió, campo
+  `loaded` sin uso eliminado). Re-review APPROVED; `node --check` OK; UTF-8
+   sin BOM. Cerrada; liberada #154 (T-B11).
+- T-B11 (#154) completada: pestaña «Mis Estanterías» en `js/books/booksView.js`
+  (el trabajo existía sin commitear en el árbol; auditado, corregido y
+  verificado): crear con validación de nombre duplicado en español, renombrar
+  y describir vía `renameCollection`, eliminar con confirmación en panel
+  («Sí, eliminar»/«Cancelar») y limpieza de `collectionIds` en lote,
+  recuento «N libros», «Ver libros» filtra la biblioteca vía
+  `libraryFilters.collection`, multi-asignación desde la ficha con selección
+  pendiente que nunca se reinicia al recargar (AC-B23); Esc a nivel de panel
+  cancela borrado/edición; límites nombre ≤60/descripción ≤300 con mensajes
+  es-ES. 2 rondas de fixes de code-reviewer (1 MAJOR + 2 MINOR + 2 LOW).
+  qa: AC-B23 PASS (4/4 con Firestore en memoria); suites
+  `tests/books/` 40/40 en verde; `node --check` OK; UTF-8 sin BOM.
+  Cerrada; liberada #157 (T-B12). Adicionalmente liberada #164 (T-B19):
+  sus dependencias T-B05 y T-B09 ya estaban cerradas.
+- T-B12 (#157) completada: alta manual en `js/books/booksView.js` (stub
+  TODO(T-B12) sustituido): título obligatorio con «El título es obligatorio.»
+  en `books-manual-error` y cero escrituras (AC-B37); lookup por ISBN contra
+  Open Library solo cuando se escribe ISBN (sin ISBN ⇒ cero peticiones,
+  AC-B08); metadatos del lookup rellenan solo campos vacíos (los valores
+  tecleados ganan); fallo de lookup ⇒ aviso es-ES en `books-isbn-error`
+  (ALG-B05) y alta limpia operativa; defectos `to_read`/`null`; payload
+  guarda ISBN normalizado sin guiones. 1 ronda de fixes (2 LOW).
+   qa: AC-B08/AC-B37/ALG-B05 PASS; suites `tests/books/` 40/40 en verde;
+   `node --check` OK; UTF-8 sin BOM. Cerrada; liberada #158 (T-B13).
+- T-B13 (#158) completada: `#nav-books` cableado en `js/app.js` (patrón
+  exclusivo de `#nav-movies`/`#nav-series`/`#nav-games`: `setActiveSection`
+  con rama `books`, `aria-expanded` sincronizado, `#app-empty` oculto y
+  restaurado con su texto intacto, `mountBooks`/`unmountBooks` ligados a la
+  visibilidad, import estático de `booksView` sin errores de consola).
+  qa: dobles de `booksView` añadidos a `tests/games/ac-g25-nav-games.test.mjs`
+  y `tests/series/ac-s23-nav-series.test.mjs` (patrón T-G12), test nuevo
+  `tests/books/ac-b24-nav-books.test.mjs` 7/7 (AC-B24 completo); combinado
+  games 87/87, series 107/107, books 47/47 (241/241 en verde). Cerrada;
+  liberada #164 (T-B19) junto con T-B15..T-B18 ya cerradas.
+- T-B19 (#164) completada: benchmark NFR-B01 en `js/books/booksState.js`
+  (sección interna no exportada, patrón T-S15/T-G15: 500 docs sintéticos con
+  LCG semillado, warmup + 20 reps, p95 nearest-rank, entrada `BOOKS_BENCH=1`,
+  salida en español). Valores registrados: p95 `computeBooksStats` 2,07 ms,
+  `filterBooks` 7,48 ms, `sortBooks` 16,59 ms (presupuesto ≤100 ms). Render
+  inicial de `#books-section` ≤1 s verificado por QA en el hito AC-B24.
+  API exportada intacta; suites `tests/books/` 47/47 en verde (sin
+  regresiones AC-B26, AC-B27, AC-B28); `node --check` OK; UTF-8 sin BOM.
+  Cerrada; liberada #165 (T-B20, última del delta).
+- T-B20 (#165) completada: auditoría final del delta `books` en 1 ronda de
+  fixes (1 MAJOR de sincronización de estados del delta + 2 MINOR de cita de
+  AC-B22; root corregida en 67330dd y delta en c9cc243). Re-auditoría
+  APPROVED: cobertura AC-B01..AC-B42 42/42 con tarea propietaria en las dos
+  tablas, cero IDs huérfanos, cero inconsistencias specs-delta/tasks,
+  `firestore.rules` con matches `books`/`book_collections` owner-only y sin
+  funciones `isValid*`, 6 índices compuestos de DB-B05 verificados (29 en
+  total, sin duplicados), API exportada de `booksApiClient`/`booksState`
+  intacta (benchmark interno de T-B19 no exporta nada) y cero BOM/tildes
+  rotas. Cerrada; delta `books` completo.
+- Delta `openspec/changes/vinyls/` aprobado: T-V01..T-V21 añadidas a este
+  fichero (estado `todo`) y en GitHub Issues con etiqueta `ready` para las
+  tareas sin dependencias (T-V01, T-V02, T-V03, T-V05, T-V14) y `blocked`
+  para las dependientes. Mapa de issues (cambio `vinyls`): T-V01=#168,
+  T-V02=#169, T-V03=#170, T-V04=#171, T-V05=#172, T-V06=#173, T-V07=#174,
+  T-V08=#175, T-V09=#176, T-V10=#177, T-V11=#178, T-V12=#179, T-V13=#180,
+  T-V14=#181, T-V15=#182, T-V16=#183, T-V17=#184, T-V18=#185, T-V19=#186,
+  T-V20=#187, T-V21=#188. Las issues bloqueadas se liberan cerrando su
+  dependencia.
+- T-V09 (#176) completada: ficha `<dialog id="vinyl-detail">` en
+  `js/vinyls/vinylsView.js` (stub TODO(T-V09) sustituido, +1461/−94):
+  `openDetail` con esqueleto y estado de error «No se pudieron cargar los
+  datos del vinilo.» tolerante a 404 (AC-V04), fila sello/catno oculta si
+  ambos null, enlaces Discogs/MusicBrainz solo con `catalogUrl`; escrituras
+  inmediatas de estado/favorito/Goldmine/estanterías (AC-V15, AC-V18) con
+  `acquiredAt`=hoy idempotente al pasar a `owned` (AC-V11); «Guardar» vía
+  `parsePrice`/`parseUserRating` + `updatePersonal` (AC-V12, AC-V16, AC-V17);
+  nota 0–10 con medios puntos y coma decimal; «Actualizar datos» con
+  `ensureDetailCached({force:true})` y `metadataCachedAt` (AC-V32); «Editar»
+  reutiliza `editingVinylId`/`handleManualSubmit` sobre `#vinyl-edit` +
+  `updateVinyl`; «Eliminar» con `window.confirm` (fallback false) +
+  `deleteVinyl`; aviso «Cambios sin guardar» (AC-V35); foco inicial en
+  `vinyl-detail-status` con fallback al título y restauración de foco en
+  ESC/cierre (AC-V34); `setupDetail()` en `mountVinyls` con limpieza en
+  `unmountVinyls`. 1 ronda de fixes (1 MAJOR de imports muertos + 3 MINOR:
+  fallback de borrado, foco inicial, DRY del estado de error). QA:
+  `tests/vinyls/vinylsDetail.test.mjs` 15 tests cubriendo los 11 ACs
+  (patrón extract/fake-DOM); suite `tests/vinyls/*.test.mjs` 55/55.
+  `node --check` OK; UTF-8 sin BOM. Cerrada; liberada #177 (T-V10).
+- T-V02 (#169) completada: `DISCOGS_TOKEN = ""` bajo `GOOGLE_BOOKS_API_KEY`
+  con comentarios de origen y degradación; resto de claves intactas; sin
+  rondas de fix. Waiver documentado: el valor de `GOOGLE_BOOKS_API_KEY`
+  llegó ya rotado en el working tree (cambio local preexistente a la tarea,
+  presente antes de editar el fichero) y se preserva sin revertir; pendiente
+  de confirmación del usuario. Cerrada; liberada #183 (T-V16, junto con
+  T-V01).
+- T-V01 (#168) completada: `js/vinyls/vinylsApiClient.js` con el contrato
+  exacto de specs-delta (Discogs opcional por token, MusicBrainz con cola
+  serializada ≥1000 ms y `User-Agent: PersonalTracker/${APP_VERSION}`,
+  enrutado barcode/catno/q, fallback silencioso, `VinylsApiError`,
+  `attachCoverDataUrl` 500×500 JPEG con guardia ≤900 KB, timeout 10 s,
+  caché ≤50). 1 ronda de fixes (1 MINOR de User-Agent); el MAJOR de la
+  1ª revisión se descartó como falso positivo (la clave de Google Books ya
+  difería de HEAD antes de la tarea). Re-review APPROVED. Cerrada.
+- T-V03 (#170) completada: `#nav-vinyls` y esqueleto completo de
+  `#vinyls-section` (stats, 3 pestañas, buscadores, filtros, grids,
+  `#vinyl-detail` con «Notas del Vinilo» y «Tracklist», `#vinyl-edit` con
+  previsualización de portada y editor) con 131/131 IDs de UI-V01..V11 y
+  link a `css/vinyls.css`; secciones previas y `#app-empty` intactos
+  byte a byte; charset primero; UTF-8 sin BOM. 1 ronda de fixes (2 MINOR
+   de maxlengths; 2 LOW con waiver). Cerrada; liberada #171 (T-V04).
+- T-V04 (#171), T-V05 (#172) y T-V14 (#181) completadas: el trabajo existía
+  en el árbol sin commitear (css/vinyls.css y js/vinyls/vinylsState.js
+  untracked, firestore.rules modificado); auditado y verificado por QA
+  (node --check OK, exports y mapas completos, BOM/mojibake cero, reglas
+  owner-only sin isValid* con llaves 81/81, selectores de css/vinyls.css
+  completos). Issues cerradas y liberados los dependientes #173 (T-V06),
+   #174 (T-V07) y #182 (T-V15) con etiqueta ready. Commit local sin
+   git push a petición del usuario.
+- T-V06 (#173) completada: `js/vinyls/vinylsRepository.js` con CRUD de
+  `users/{uid}/vinyls`, `…/vinyls/{vinylId}/notes` y `vinyl_collections` vía
+  `auth.currentUser` (SESSION_EXPIRED), `addFromCatalog` con
+  `findDuplicateVinyl` y merge sin campos personales (docs `dg-…`/`mb-…`),
+  `addManual` sin red, `setOwnershipStatus` idempotente con `acquiredAt`,
+  escrituras inmediatas vs bloque «Guardar», notas con defecto
+  `listening`/`serverTimestamp`, pines/favoritos/borrados inmediatos,
+  `loadNotes` perezoso, estanterías con dedup y limpieza en lotes ≤400,
+  caché `metadataCachedAt`, backfill, cascada en 1 lote y `decadeId`
+  recalculado. 1 ronda de fixes (2 LOW: ensureDetailCached tolerante,
+  createCollection en transacción). Re-review APPROVED; `node --check` OK;
+  UTF-8 sin BOM. Cerrada; liberada #185 (T-V18).
+- T-V07 (#174) completada: `js/vinyls/vinylsView.js` con `mountVinyls()`/
+  `unmountVinyls()`: 3 pestañas con `aria-selected` + roving tabindex, stats
+  es-ES vía `computeVinylsStats` (AC-V29/V33/V41, «—» en vacío), catálogo con
+  búsqueda instantánea (debounce 300 ms, ≥2 chars, código 8-14 dígitos a
+  longitud completa con debounce, token guard), aviso `vinyls-mb-warning`
+  `role="status"` sin token (AC-V01), tarjetas vía plantilla con
+  portada/placeholder/onerror (AC-V02/V05), alta inmediata con defaults
+  AC-V09 o «En colección» desactivado (AC-V38), estados es y alta manual
+  operativa (AC-V06/V08); stubs inertes TODO(T-V08..T-V12). 1 ronda de fixes
+  (1 LOW: debounce del código de barras). Re-review APPROVED; `node --check`
+  OK; UTF-8 sin BOM. Cerrada; liberada #175 (T-V08).
+- T-V15 (#182) completada: 4 índices compuestos de DB-V05 con
+  `collectionGroup:"vinyls"` añadidos en `firestore.indexes.json` (33 en
+  total, 29 previos y 3 fieldOverrides intactos, sin duplicados). Dry-run con
+  waiver sin proyecto activo (patrón T-B15); JSON validado; UTF-8 sin BOM.
+  code-reviewer APPROVED. Cerrada; T-V21 (#188) sigue bloqueada.
+- T-V13 (#180) cerrada: el cableado de `#nav-vinyls` ya estaba en el árbol y
+  auditado; re-verificado hoy (suites vinyls 72/72, navegación ac-g25/ac-s23/
+  ac-b24 21/21, `node --check` OK vía QA, UTF-8 sin BOM). Liberadas #184
+  (T-V17), #186 (T-V19) y #187 (T-V20) con etiqueta ready.
+- T-V19 (#186) completada: `tests/vinyls/ac-v24-nav-vinyls.test.mjs` (patrón
+  `ac-b24`): 7/7 en verde con `#nav-vinyls` mostrando `#vinyls-section` y
+  ocultando las 4 secciones previas (AC-V24), `#app-empty` restaurado con su
+  texto intacto (AC-V25), `aria-expanded` sincronizado, contadores
+  mount/unmount y 0 errores de consola. code-reviewer APPROVED sin hallazgos;
+  suite `tests/vinyls/` 92/92; UTF-8 sin BOM. Cerrada; T-V20 (#187) queda
+  ready (dependencias T-V05/T-V09/T-V13 cerradas); T-V21 sigue bloqueada.
+- T-V17 (#184) completada: `tests/vinyls/vinylsState.test.mjs` con 13 tests
+  sin red citando AC-V10/V12/V13/V16/V26/V27/V28/V29/V33/V36/V41 (etiquetas
+  es, `parsePrice` con coma y negativos, medios puntos, dedup en orden
+  estricto, filtros+limpiar, búsqueda sello/catno/barcode/tracklist, 7
+  órdenes con nulls al final y collación es-ES, stats exactas AC-V29,
+  moneda `12.345,50 €` (AC-V33, ejemplo 1.234,50 requiere ICU de 5+ dígitos),
+  «—» en colección vacía, `normalizeVinylDoc` sin NaN). 1 ronda de fixes
+  (1 LOW: bucle redundante de Goldmine eliminado). code-reviewer APPROVED;
+  suite `tests/vinyls/` 85/85 en verde; UTF-8 sin BOM. Cerrada; sin
+  dependientes liberados (T-V21 sigue bloqueada por T-V19 y T-V20).
+- T-V08 (#175) completada: pestaña «Mi Colección» en `js/vinyls/vinylsView.js`
+  (stub TODO(T-V08) sustituido): buscador (artista/título/sello/catno/barcode
+  sin guiones/canción del tracklist) con debounce 300 ms y token guard,
+  filtros combinables (estado all/favoritos, formato, década, estantería),
+  «Limpiar filtros», 7 órdenes vía `sortVinyls` con defecto «Fecha de
+  añadido», contador «1 vinilo»/«N vinilos», favorito `aria-pressed` vía
+  `setFavorite` con aviso es en fallo, badges de estado/precio/formato
+  (AC-V14); estanterías vía `subscribeCollections`/`listCollections`;
+  `clearCards` dividido (`clearCatalogCards`) para no vaciar el catálogo.
+  1 ronda de fixes (2 MEDIUM + 2 LOW: texto exacto de `vinyls-collection-empty`,
+  «Todos» en formato vs «Todas» en década/estantería, `FORMAT_FILTER_OPTIONS`
+  derivado de `VINYL_FORMAT_LABELS`, comentario BARCODE_MAX_DIGITS). Re-review
+  APPROVED; `node --check` OK; UTF-8 sin BOM. Cerrada; liberada #176 (T-V09).
+- T-V16 (#183) completada: `tests/vinyls/helpers.mjs` (mock.module sobre
+  `js/config.js` con token vacío/presente, fetch falso registrador con
+  save/restore de `globalThis.fetch`) y `tests/vinyls/vinylsApiClient.test.mjs`
+  (22 tests): token vacío ⇒ 0 peticiones a api.discogs.com (AC-V01), URLs con
+  `type=release`/`per_page=20`/`fmt=json` (AC-V02), enrutado barcode/catno/q
+  (AC-V03), mapeo 401/429/404/red/PARSE a `VinylsApiError`, fallback silencioso
+  Discogs→MusicBrainz incluido PARSE (AC-V06), cola ≥1000 ms con tolerancia de
+  temporizador (AC-V07), guardia ≤900 KB (AC-V42) y 404 ⇒ null. 2 rondas de
+  fixes (restore de fetch NFR-V07 + 4 MINOR). Suite combinada 40/40 en verde.
+  Cerrada; sin dependientes inmediatos (T-V21 la consume).
+- T-V18 (#185) completada: `tests/vinyls/repository-helpers.mjs` (doble
+   Firestore en memoria + mock.module de `js/firebase.js` y
+   `js/vinyls/vinylsApiClient.js`, patrón `tests/books/`) y
+   `tests/vinyls/vinylsRepository.test.mjs` (16 tests): alta manual sin red
+   (AC-V08), defaults `dg-…`/`mb-…` (AC-V09), dedup con merge (AC-V10),
+   transición `acquiredAt` idempotente (AC-V11), inmediatas vs «Guardar»
+   (AC-V15), nota con `serverTimestamp()` (AC-V20), estanterías con limpieza en
+   lote (AC-V23), caché `metadataCachedAt` sin 2ª llamada en 10 reaperturas
+   (AC-V32), backfill (AC-V36), notas perezosas 0 consultas (AC-V39), cascada
+   de notas en 1 lote (NFR-V06) y `SESSION_EXPIRED`. 1 ronda de fixes (happy
+   path rename/update AC-V23 + bucle AC-V32; LOW export `DAY_MS` eliminado).
+   Suite combinada 40/40 en verde. Cerrada; sin dependientes inmediatos
+   (T-V21 la consume).
+- T-V20 (#187) completada: benchmark NFR-V01 en `js/vinyls/vinylsState.js`
+   (sección interna no exportada, patrón T-S15/T-G15/T-B19: 500 docs
+   sintéticos con LCG semillado, warmup + 20 reps, p95 nearest-rank, entrada
+   `VINYLS_BENCH=1`, salida en español). Valores registrados: p95
+   `computeVinylsStats` 2,97 ms, `filterVinyls` 18,87 ms, `sortVinyls`
+   21,57 ms (presupuesto ≤100 ms) y render inicial de `#vinyls-section` con
+   500 tarjetas = 775-775,5 ms en Chrome headless con repository/API
+   stubbeados (presupuesto ≤1 s; harness ad-hoc en temp, no commiteado).
+   API exportada intacta; suite `tests/vinyls/vinylsState.test.mjs` 13/13 en
+   verde (sin regresiones AC-V26, AC-V27 ni AC-V28); `node --check` OK; UTF-8
+   sin BOM. 1 ronda de fixes (1 LOW de code-reviewer: `complete` compara con
+   el parámetro `repetitions` y no con la constante). Re-review APPROVED.
+   Cerrada; liberada #188 (T-V21, última del delta). Sincronizados además los
+   estados obsoletos de T-V06..T-V10 y T-V15..T-V19 en
+   `openspec/changes/vinyls/tasks.md`.
+- T-V21 (#188) completada: auditoría final del delta `vinyls` APPROVED sin
+   rondas de fix. Cobertura AC-V01..AC-V42 42/42 con tarea propietaria en las
+   dos tablas; cero inconsistencias de IDs entre specs-delta y las dos tablas;
+   reglas owner-only de `vinyls`/`vinyl_collections` sin `isValid*`
+   verificadas; cero BOM/mojibake; el diff pendiente del delta
+   (sincronización de estados T-V01/T-V09) consistente con la raíz. Waivers
+   vigentes: AC-V30/AC-V31 (reglas desplegadas), AC-V34 + «render ≤1 s»
+   (documentados en el PR) y dry-run de T-V14/T-V15 (patrón T-G14). Cerrada;
+   delta `vinyls` completo. Sin más issues listas en GitHub.
+- Delta `openspec/changes/proxy-unificado/` aprobado (30/11/2026, tras 1 ronda
+  de fixes de spec-review: 2 HIGH + 6 MED + 2 LOW): T-PX01..T-PX09 añadidas a
+  este fichero (estado `todo`) y en GitHub Issues con etiqueta `ready` para
+  T-PX01 y `blocked` para las dependientes (cadena única de
+  `cloudflare/proxy/src/index.js`). Mapa de issues (cambio `proxy-unificado`):
+  T-PX01=#189, T-PX02=#190, T-PX03=#191, T-PX04=#192, T-PX05=#193,
+  T-PX06=#194, T-PX07=#195, T-PX08=#196, T-PX09=#197. Las issues bloqueadas
+  se liberan cerrando su dependencia. Bloqueante de negocio
+  (SEC-PX07/AC-PX26): revocar/rotar el token de Discogs comprometido en
+  e57a2f9 antes de desplegar el cambio de cliente.
+- T-PX01 (#189) completada: scaffolding `cloudflare/proxy/` con
+  `wrangler.toml` (name `personal-tracker-proxy`, main `src/index.js`,
+  compatibility_date 2026-11-01, `[vars] ALLOWED_ORIGIN` placeholder
+  documentado, secretos solo por nombre) y `src/index.js` ESM en JS plano sin
+  dependencias: `export default { fetch }` con dispatch por path, health
+  `GET /` (API-PX01) y stubs 404 `Ruta no encontrada.` para `/login`,
+  `/callback`, `/owned`, `/igdb/*` y `/discogs/*` con `TODO(T-PX02..T-PX05)`;
+  CORS fail-closed con parseo de `ALLOWED_ORIGIN` (SEC-PX03) y log sin objeto
+  de error (SEC-PX04, 1 hallazgo LOW de code-reviewer). `node --check` OK;
+  UTF-8 sin BOM. Waiver: `npx wrangler deploy --dry-run` no ejecutado en el
+  agente (solo devops); verificar antes de desplegar. Cerrada; liberada #190
+  (T-PX02).
+- T-PX02 (#190) completada: rutas Steam en `cloudflare/proxy/src/index.js`
+  (305 líneas). `/login` 302 a Steam OpenID con `openid.return_to` =
+  callback del primer origen de `ALLOWED_ORIGIN` y `openid.realm` igual
+  (API-PX02, AC-PX03); `/callback` reenvía los `openid.*` con
+  `openid.mode=check_authentication`, acepta solo `is_valid:true`, extrae el
+  SteamID64 con `/(\d{17})$/` de `openid.claimed_id` y redirige a
+  `{primer origen}/#steamid={id}` (401/400/502 con los textos es de
+  API-PX03); `/owned` con `trim()`+`^\d{17}$` ⇒ 400 antes de tocar la red
+  (ALG-PX01), 500 `Falta STEAM_API_KEY en el Worker.` (AC-PX07), 502
+  `No se pudo contactar con Steam.`/`Respuesta no válida de Steam.` y 200
+  `{total, games[{appid,name,playtimeHours,lastPlayedAt}]}` con la
+  normalización idéntica al original (AC-PX06, AC-PX24: paridad verificada
+  función a función). 1 ronda de fixes (1 MAJOR: `return_to` del usuario sin
+  validar eliminado —vector de open-redirect del original— con
+  `openid.return_to` fijo al callback propio según API-PX02; `realm` sobre
+  `primaryOrigin`; helper muerto `steamidFromIdentity` eliminado). Las
+  divergencias respecto al original en `/callback` y `/owned` están
+  respaldadas por IDs (API-PX03, API-PX04, API-PX08, ALG-PX02, NFR-PX05).
+  `node --check` OK; UTF-8 sin BOM; sin `git push`. Cerrada; liberada #191
+  (T-PX03) con etiqueta `ready`.
+- T-PX03 (#191) completada: ruta IGDB en `cloudflare/proxy/src/index.js` —
+  passthrough siempre POST a `api.igdb.com/v4/{path}` con `Client-ID` +
+  `Authorization: Bearer` de los secrets `IGDB_CLIENT_ID`/`IGDB_CLIENT_SECRET`,
+  body y query reenviados verbatim sin re-serializar (NFR-PX04/AC-PX25),
+  caché del token Twitch en memoria con single-flight, expiración
+  `expires_in - 60` y TTL por defecto de 300 s si falta (1 fix LOW),
+  `/igdb/` sin path ⇒ 400 `Ruta IGDB no válida.` antes de la config, 500
+  `Falta la configuración de IGDB en el Worker.`, 502 `No se pudo autenticar
+  con IGDB.`/`No se pudo contactar con IGDB.` (API-PX05, AC-PX08..AC-PX10),
+  errores text/plain utf-8 es-ES (API-PX09) y cero secretos en
+  respuestas/logs (ALG-PX04). El trabajo existía sin commitear en el árbol;
+  code-reviewer APPROVED (1 ronda: 1 LOW) y qa PASS (AC-PX08/PX09/PX10/PX25
+  con fetch simulado en harness ad-hoc). AC-PX23 con waiver: el bloque
+  `IGDB_PROXY_URL` de `js/config.js` es preexistente, congelado por el
+  usuario en P-4, y su retirada es propiedad de T-PX06 (AC-PX16); T-PX03 no
+  añade ninguna referencia nueva en `js/`. `node --check` OK; UTF-8 sin BOM.
+  Cerrada; liberada #192 (T-PX04) con etiqueta `ready`.
+- T-PX04 (#192) completada: ruta `/discogs/*` en `cloudflare/proxy/src/index.js`
+  con `handleDiscogs`: lista blanca ALG-PX03 (`/discogs/database/search`,
+  `/discogs/release/{n}`, `/discogs/releases/{n}`; cualquier otro subpath o
+  `/discogs/` ⇒ 400 `Ruta Discogs no válida.` sin tocar `env` ni upstream),
+  métodos GET/POST/PUT/DELETE (405 el resto), 500 `Falta DISCOGS_TOKEN en el
+  Worker.` tras validar path/método, passthrough a `api.discogs.com` con
+  `Authorization: Discogs token=` del secret y User-Agent propio, query
+  reenviada, cuerpo propagado byte a byte con Content-Type del upstream
+  (NFR-PX04), 401/404/429 con el mismo status (AC-PX12) y 502 es-ES sin
+  loguear el objeto de error (SEC-PX04); el token jamás aparece en respuestas
+  ni logs. 1 ronda de fixes (MAJOR de URL: el prefijo `/discogs` llegaba al
+  upstream; corregido con el patrón de `handleIgdb`). code-reviewer APPROVED;
+  qa 8/8 en harness ad-hoc con fetch simulado (AC-PX11/PX12, CORS
+   fail-closed y smoke de rutas previas incluidos). `node --check` OK; UTF-8
+   sin BOM. Cerrada; liberada #193 (T-PX05) con etiqueta `ready`.
+- T-PX05 (#193) completada: CORS fail-closed con lista blanca exact-match
+   (`ALLOWED_ORIGIN`), OPTIONS 204, `fetchWithTimeout` 10 s en los 5 fetch
+   salientes y cero filtración de secretos; code-reviewer APPROVED; qa 73/73
+   con fetch simulado (AC-PX13 26, AC-PX14 35, AC-PX15 12). Cerrada; liberadas
+   #194 (T-PX06) y #197 (T-PX09) con etiqueta `ready`.
+- T-PX06 (#194) completada: `PROXY_URL` canónico en `js/config.js` con
+   `STEAM_PROXY_URL = PROXY_URL` como alias deprecado (D-PX08; AC-PX16);
+   `IGDB_PROXY_URL` y `DISCOGS_TOKEN` retirados (0 apariciones en `js/`, 0
+   llamadas del navegador a `api.discogs.com`); cliente de vinilos enruta
+   Discogs vía `{PROXY_URL}/discogs/...` sin `Authorization` (API-PX11,
+   AC-PX17) y MusicBrainz/CAA directos; `PROXY_URL` vacío ⇒ `NO_TOKEN` antes
+   de construir URL y 0 fetch. Touch-up declarado de comentario en
+   `js/vinyls/vinylsView.js` (LOW del review). code-reviewer APPROVED sin
+   hallazgos (waiver: `tests/vinyls/helpers.mjs` aún con `DISCOGS_TOKEN`,
+   migración de T-PX08). Smoke AC-PX16/AC-PX17 PASS; `node --check` OK;
+   UTF-8 sin BOM; commit local sin `git push`. Cerrada; liberada #195
+    (T-PX07) con etiqueta `ready`.
+- T-PX07 (#195) completada: `DISCOGS_TOKEN`/`IGDB_PROXY_URL` ausentes de
+   `js/` (0 apariciones, retirada de T-PX06) y nota de rotación
+   SEC-PX07/AC-PX26/REQ-PX11 añadida en `js/config.js` junto a `PROXY_URL`
+   (+8 líneas, solo comentario): token de `e57a2f9` comprometido,
+   revocar/rotar en Discogs ANTES de desplegar, valor nuevo solo vía
+   `wrangler secret put DISCOGS_TOKEN`, BFG/filter-repo opcional con la
+   rotación como mitigación aceptada, sin imprimir el valor. Exports y
+   valores byte-idénticos (REM-PX01); AC-PX18 verificado en
+   `js/vinyls/vinylsApiClient.js` sin tocar el fichero (NO_TOKEN antes de
+   construir URL, 0 fetch); AC-PX21 UTF-8 sin BOM sin mojibake;
+   code-reviewer APPROVED sin hallazgos. Waivers: rotación real pendiente
+   de confirmación del usuario antes del despliegue; migración de
+   `tests/vinyls/*` (AC-PX18 en tests) es de T-PX08. Commit local sin
+   `git push`. Cerrada; liberada #196 (T-PX08) con etiqueta `ready`
+    (dependencias T-PX06 y T-PX07 cerradas).
+- T-PX08 (#196) completada: `tests/vinyls/` migrados fuera de `DISCOGS_TOKEN`
+   (doble de config a `PROXY_URL` con espejo `STEAM_PROXY_URL`, URLs de Discogs
+   a `{PROXY_URL}/discogs/...` sin `Authorization`, AC-V01 con 0 peticiones a
+   Discogs y a PROXY_URL) y suite nueva `tests/proxy/proxyWorker.test.mjs`
+   (25 tests offline con fetch simulado cubriendo AC-PX02..AC-PX15, reloj falso
+   en AC-PX09 con 1 sola llamada de token). code-reviewer APPROVED tras 1 ronda
+   de fixes (4 LOW: `isDiscogsUrl` con origen, `isProxyUrl` contra la config
+   cargada, conteo exacto AC-PX15, aserción tautológica AC-PX13). Suites:
+   `tests/vinyls/` 93/93 y `tests/proxy/` 25/25 en verde; cero `DISCOGS_TOKEN`
+   en `tests/vinyls/`; UTF-8 sin BOM; sin `git push`. Cerrada; T-PX09 (#197)
+   sigue `ready` (su dependencia T-PX05 ya cerrada); delta pendiente solo de
+   T-PX09 y de la rotación del token (SEC-PX07/AC-PX26) antes del despliegue.
+ - T-PX09 (#197) completada: `cloudflare/proxy/README.md` (179 líneas, es-ES,
+   UTF-8 sin BOM) con despliegue `npx wrangler deploy` (+`--var
+   ALLOWED_ORIGIN:...`, URL resultante → `PROXY_URL` en `js/config.js`), los 4
+   secretos por nombre vía `wrangler secret put` (STEAM_API_KEY,
+   IGDB_CLIENT_ID, IGDB_CLIENT_SECRET, DISCOGS_TOKEN; nunca valores),
+   configuración de `ALLOWED_ORIGIN` (formato coma+trim, fail-closed) y
+   rotación/higiene del token de Discogs comprometido en `e57a2f9`
+   (revocar/rotar ANTES de desplegar, BFG/filter-repo opcional, auditoría
+   `wrangler secret list`). Verificaciones ejecutadas: primeros bytes
+   `23 20 50` (sin BOM), los 3 snippets de verificación del propio README
+   exit 1 / 0 coincidencias, `git grep -F <valor e57a2f9>` exit 1 / 0
+   coincidencias (valor nunca impreso; extracción con guard anti-vacío),
+   fixtures de `tests/proxy/helpers.mjs` confirmados dummy. 2 rondas de fixes
+   (2 LOW: unset+anti set-x y nota de omisión deliberada de IGDB_CLIENT_ID;
+   patrón grep-1 `[A-Za-z0-9]{8,}` y snippet de extracción reescrito).
+   code-reviewer APPROVED; qa AC-PX22/AC-PX27 PASS (sintaxis validada contra
+   `wrangler deploy --help`). Waivers: claves de cliente RAWG/Google Books en
+   `js/config.js` fuera del alcance de los 4 secretos; `.dev.vars` fuera de
+   `.gitignore` (el README lo advierte; recomendado añadir en otra tarea).
+   Cerrada. Delta `proxy-unificado` completo en tareas; pendiente solo de
+   negocio: revocar/rotar el token real (SEC-PX07/AC-PX26) antes del
+   despliegue.
+
+## Cambio «dlc-rawg-resolve» (DLCs por título) — delta en curso
+
+Fuente de verdad: `openspec/changes/dlc-rawg-resolve/specs-delta.md` (namespace
+`DR`; MOD de API-G01 ⇒ API-DR01, ALG-G08 ⇒ ALG-DR01, DB-G04 ⇒ DB-DR01 y
+UI-G07 ⇒ UI-DR01; campo aditivo `rawgUrl` en `RawgGameSummary`). Micro-tareas
+de 1—2 ficheros, un solo escritor por fichero, dependencias explícitas.
+Reflejo de `openspec/changes/dlc-rawg-resolve/tasks.md` (DR-T01..DR-T05 en `done`). Specs citadas por ID
+(`rg "API-DR01" openspec/changes/dlc-rawg-resolve/`).
+Convenciones: código en inglés, UI en `es-ES`, UTF-8 sin BOM.
+
+| Task | Owner | Files | Spec refs | Depends | Done when (BDD) | Status |
+|---|---|---|---|---|---|---|
+| DR-T01 | dev-backend | `js/games/gamesApiClient.js` | API-DR01, API-DR02, AC-DR4 (parcial) | — | Nuevo export `searchRawgGames(query, page = 1)` con el contrato de `searchGames` (misma URL `GET /games?search=&page=&page_size=20`, `key=RAWG_API_KEY`; sin clave ⇒ `NO_API_KEY` sin red; <2 caracteres ⇒ página vacía tras el check de clave); `searchGames` delega sin cambiar firma; cada summary expone `rawgUrl` derivado de `slug` (`https://rawg.io/games/{slug}`) o `null` | done |
+| DR-T02 | dev-backend | `js/games/gamesRepository.js` | ALG-DR01, DB-DR01, AC-DR1, AC-DR2, AC-DR3, AC-DR6 | DR-T01 | `importGameAdditions` resuelve por título (`searchRawgGames`, `normalizeGameTitle`) el `rawgId` ausente antes de `fetchRawgAdditions`; sin candidato cero escrituras con `imported:false` y sin `dlcsSyncedAt`; con candidato importa con lotes, contadores, `owned:false` y sin duplicados; persiste `rawgId`/`rawgUrl` con `updatedAt` y backfill ALG-G11 sin campos personales; `force:true` resuelve igual | done |
+| DR-T03 | dev-frontend | `js/games/gamesView.js` | UI-DR01, AC-DR4, AC-DR5 | DR-T02 | Bloque DLCs: aviso informativo es-ES si `RAWG_API_KEY` está vacía (cero peticiones) y aviso informativo es-ES si RAWG no registra expansiones, ambos recordando el alta manual; busy/`aria-busy` y textos existentes intactos | done |
+| DR-T04 | qa-engineer | `tests/games/` | AC-DR1, AC-DR2, AC-DR3, AC-DR4, AC-DR5, AC-DR6 | DR-T01, DR-T02, DR-T03 | Nuevo test `tests/games/` de juego Steam sin `rawgId` que resuelve por título y carga DLCs; `node --test tests/games/*.test.mjs` en verde sin regresiones; sin `git push` | done |
+| DR-T05 | devops | (issues GitHub + commit local) `openspec/changes/dlc-rawg-resolve/*.md`, `tasks.md` | todos los `*-DR*` | DR-T04 | Issues creadas/actualizadas y cerradas al completar; commit local **sin** `git push`; tablas raíz y delta sincronizadas | done |
+
+## Cambio «books» (Libros) — delta aprobado
+
+Fuente de verdad: `openspec/changes/books/specs-delta.md` (namespace `*-B*`).
+Micro-tareas de 1–2 ficheros, un solo escritor por fichero, dependencias
+explícitas. Reflejo de `openspec/changes/books/tasks.md` (T-B01..T-B20,
+pendientes). Specs citadas por ID (`rg "API-B01" openspec/changes/books/`).
+T-B07..T-B12 comparten `js/books/booksView.js`: en cadena, no en paralelo.
+T-B05 y T-B19 comparten `js/books/booksState.js` (segunda cadena secuencial).
+T-B04 va tras T-B03 y T-B13 tras T-B12; las 3 suites (T-B16..T-B18) tras su
+módulo; T-B19 tras cerrarse vista y estado; T-B20 cierra el delta. Ejecución
+de suites: `node --test --experimental-test-module-mocks
+"tests/books/*.test.mjs"` (glob, incompatibilidad Windows/Node 24 de la forma
+de directorio).
+
+| Task | Owner | Files | Spec refs | Depends | Done when (resumen BDD) | Status |
+|---|---|---|---|---|---|---|
+| T-B01 | dev-backend | `js/books/booksApiClient.js` | API-B01..B09, ALG-B05, ALG-B07, NFR-B04, REQ-B01..B03 | — | Cliente ESM Open Library (sin clave) + Google Books opcional con el contrato exacto de specs-delta (`isOpenLibraryConfigured`, `isGoogleBooksConfigured`, `openLibraryCoverUrl`, `searchBooks`, `browseBooksBySubject`, `lookupIsbn`, `fetchOpenLibraryWorkDetail`, `fetchOpenLibraryEdition` 404⇒null, `fetchGoogleBooksVolume`, `clearBooksCache`); enriquecimiento Google dentro de `searchBooks`/`lookupIsbn` y `catalogUrl` derivado internamente (API-B08, sin export propio); `fields` de API-B01/B02, portadas con `?default=false` (API-B07); errores `NETWORK`/`HTTP_429`/`HTTP_404`/`PARSE`/`NO_API_KEY` como `BooksApiError` con `code`; 404 de edición ⇒ payload tolerante (AC-B04); clave vacía ⇒ `NO_API_KEY` sin red a `googleapis.com` (AC-B01, AC-B42); errores de Google ignorados (ALG-B05); timeout 10 s con `AbortController`; caché de sesión ≤50 (ALG-B07); AC-B02, AC-B03, AC-B05..AC-B07 | done |
+| T-B02 | tech-lead | `js/config.js` | D-B01, REQ-B01 | — | Verificación sin cambios de lógica: `GOOGLE_BOOKS_API_KEY` ya existe (valor intacto); comentario revisado con origen (Google Cloud Console → Credentials), restricción por referrer y degradación con clave vacía (línea obsoleta «It works the same without a key…» eliminada); resto de constantes intactas; UTF-8 sin BOM; AC-B01 (constante) | done |
+| T-B03 | dev-frontend | `index.html` | UI-B01..B10, REQ-D2 (MOD), REQ-D3 (MOD) | — | `#nav-books` en `#app-nav` y esqueleto completo de `#books-section` (barra de stats, 3 pestañas con paneles, buscador de catálogo con 15 chips de temáticas, filtros, grids, formulario de alta manual, `<dialog id="book-detail">` con bloque «Notas y Citas» y plantillas) con IDs estables + `<link rel="stylesheet" href="./css/books.css">`; `#movies-section`, `#series-section`, `#games-section` y `#app-empty` intactos; `<meta charset>` primera etiqueta; sin IDs duplicados; UTF-8 sin BOM; AC-B24, AC-B25 | done |
+| T-B04 | dev-frontend | `css/books.css` | UI-B12, NFR-B02, NFR-B03 | T-B03 | Estilos de sección, pestañas, stats, tarjetas con placeholder de portada, grids responsivos, filas `note-row`, estados vacío/error y diálogo con foco visible; contraste AA ≥4,5:1 texto normal / ≥3:1 texto grande; reglas previas de `css/*.css` sin romper el shell; UTF-8 sin BOM; AC-B33, AC-B34 | done |
+| T-B05 | tech-lead | `js/books/booksState.js` | ALG-B01..B04, ALG-B10, ALG-B11, UI-B11, REQ-B17 | — | Funciones puras `computeBooksStats`, `filterBooks`, `sortBooks`, `computeProgressPercent`, `setCurrentPage`, `setStatus`, `incrementReread`, `parseUserRating`, `parsePageNumber`, `findDuplicateBook`, `normalizeBookDoc` y mapas `STATUS_LABELS`, `FORMAT_LABELS`, `OWNED_LABELS`, `BOOK_GENRE_LABELS_ES`, `SORT_OPTIONS`, `CATALOG_SUBJECTS`; transición a `read` idempotente (AC-B13); `totalPages` desconocido ⇒ `progressPercent:null` (AC-B14); nulls al final y collación `es-ES` en 8 órdenes (AC-B28); stats con media externa ×2 (AC-B29) y «—» en biblioteca vacía (AC-B41); `normalizeBookDoc` sin escribir en Firestore (AC-B36); AC-B11, AC-B12, AC-B16, AC-B19, AC-B26, AC-B27, AC-B40 | done |
+| T-B06 | dev-backend | `js/books/booksRepository.js` | DB-B01..B04, SEC-B03, ALG-B06, ALG-B08, ALG-B09, ALG-B12, NFR-B06, REQ-B04, REQ-B17 | T-B01, T-B05 | CRUD de `users/{uid}/books`, `…/notes` y `book_collections` vía `auth.currentUser`; `addFromCatalog` con `findDuplicateBook` ⇒ merge sin tocar lo personal y doc `ol-…`/`gb-…` (AC-B38); `addManual` sin red con `source:"manual"` (AC-B08); escrituras inmediatas de estado/favorito/propiedad/formato/página/relecturas/estanterías vs «Guardar» (ALG-B12); `addNote` con ALG-B04 (AC-B20); `toggleNoteFavorite`/`deleteNote` fuera de «Guardar» (AC-B21); `loadNotes` perezoso (AC-B39); estanterías con dedup y limpieza en `writeBatch` ≤400 (AC-B23); caché `metadataCachedAt` y «Actualizar datos» forzado (AC-B32); backfill de docs heredados (DB-B04, AC-B36); cascada de borrado (NFR-B06); `SESSION_EXPIRED` sin sesión; UTF-8 sin BOM | done (1 ronda de fixes: refresco de docs `gb-` vía `fetchGoogleBooksVolume`, clamp página>total con `totalPages`, borrado de colección en el último lote, alias eliminados) |
+| T-B07 | dev-frontend | `js/books/booksView.js` | UI-B03, UI-B04, ALG-B05, ALG-B07, ALG-B12, REQ-B01..B03 | T-B03, T-B05 | `mountBooks()`: conmutación de 3 pestañas con `aria-selected`, stats con labels es (AC-B29, AC-B41), catálogo con rejilla de temáticas (chips ⇒ `browseBooksBySubject`, AC-B03) + búsqueda instantánea (debounce 300 ms, ≥2 chars, ISBN 10/13 al llegar a la longitud) y aviso `books-gb-warning` con `role="status"` (AC-B01, AC-B42), tarjetas con portada/`★` externa (AC-B05), alta inmediata con `status:"to_read"` o «En biblioteca» desactivado (AC-B38), estados error/vacío es con alta manual (AC-B06, AC-B07) | done (1 ronda de fixes: `ensureLibrarySnapshot` antes de `addFromCatalog` para dedup completo, `splitAuthors` con comas, carga por temática específica) |
+| T-B08 | dev-frontend | `js/books/booksView.js` | UI-B05, ALG-B01, ALG-B02, REQ-B13, REQ-B14 | T-B07 | Mi Biblioteca: buscador (título/subtítulo/autores/saga/ISBN sin guiones), filtros combinables (estado `all`/`favorites`, formato, propiedad, género, estantería), «Limpiar filtros», 8 órdenes con defecto «Fecha de añadido», contador «1 libro»/«N libros», tarjeta con favorito `aria-pressed`, badge «En propiedad» y página rápida con barra de progreso (AC-B40); AC-B26, AC-B27, AC-B28 | done (1 ronda de fixes: scopes de listeners por tarjeta (`cardScopes`/`clearCards`), `patchLibraryCard` contra doc obsoleto, Enter sin botón y aviso es con input vacío) |
+| T-B09 | dev-frontend | `js/books/booksView.js` | UI-B06, ALG-B03, ALG-B04, ALG-B06, ALG-B12, REQ-B03, REQ-B05..B09 | T-B08 | Ficha `<dialog>`: metadatos con obra+edición tolerante a 404 (AC-B04), saga y «Ver en Open Library» ocultos si nulos, estado/propiedad/formato/página/relecturas/estanterías al instante (AC-B15), progreso con clamp y error de página > total (AC-B12, AC-B14), transición a `read` idempotente (AC-B13), «+1 relectura» tope 999 (AC-B19), nota 0–10 con medios puntos y coma (AC-B16), reseña spoiler (AC-B17), favorito (AC-B18), «Actualizar datos» con `metadataCachedAt` (AC-B32), «Cambios sin guardar» (AC-B35), «Eliminar» con confirmación; foco inicial en título y ESC que restaura foco (AC-B34) | done (1 ronda de fixes: fechas `startedAt`/`finished` de solo lectura, input vacío ⇒ `null` sin error según ALG-B04 en ficha y tarjeta, refresco honesto con re-render de seguimiento, foco restaurado antes de eliminar, repintado local tras cambiar de estado; + ronda cosmética: aviso es para «Actualizar datos» en libros manuales) |
+| T-B10 | dev-frontend | `js/books/booksView.js` | UI-B07, UI-B08, ALG-B08, DB-B02, REQ-B10, REQ-B11 | T-B09 | Bloque «Notas y Citas»: carga perezosa solo al abrir la ficha, 0 consultas al renderizar la biblioteca (AC-B39), contador «N notas», filtro «Todas»/«Citas favoritas» (AC-B21), formulario con página/capítulo/cita/comentario y validación (AC-B20), filas `note-row` con «p. 42»/«Sin página», favorito `aria-pressed` y borrado inmediato, nota sin página nunca bloqueada por reglas (AC-B22, con T-B14), estados vacío/error es | done (2 rondas de fixes: guards de `bookId` tras cada await con invalidación de caché, propiedad del flag busy, campo `loaded` sin uso eliminado) |
+| T-B11 | dev-frontend | `js/books/booksView.js` | UI-B09, DB-B03, ALG-B09, REQ-B02, REQ-B12 | T-B10 | Mis Estanterías: crear/renombrar/describir/eliminar, recuento «N libros», clic para filtrar la biblioteca por estantería; validación de nombre duplicado en español; AC-B23 verificable en pantalla | done (trabajo preexistente sin commitear, auditado: 2 rondas de fixes —selección pendiente de estanterías preservada al recargar la ficha, confirmación en panel en lugar de `window.confirm`, Esc a nivel de panel cancela borrado/edición, límites nombre ≤60/descripción ≤300 en español, sin doble lectura al borrar la última estantería—) |
+| T-B12 | dev-frontend | `js/books/booksView.js` | UI-B10, ALG-B05, REQ-B01, REQ-B09 | T-B11 | Alta manual: `books-manual-form` con título obligatorio y errores en español (`books-manual-error`), lookup por ISBN contra Open Library con fallback a alta limpia y `books-isbn-error` (ALG-B05), defecto `to_read`/`null`; alta operativa sin red (AC-B08) y validación con título vacío (AC-B37) | done (1 ronda de fixes: aviso es si `lookupIsbn` resuelve no-objeto, ISBN normalizado sin guiones en el payload) |
+| T-B13 | dev-frontend | `js/app.js` | UI-B01, REQ-D2 (MOD), REQ-D3 (MOD) | T-B12 | `#nav-books` alterna `#books-section` de forma excluyente con las otras secciones, `aria-expanded`, `#app-empty` oculto/restaurado con su texto, import de `booksView` sin errores de consola; AC-B24 | done (qa: doble `booksView` en suites `ac-g25`/`ac-s23` + test nuevo `tests/books/ac-b24-nav-books.test.mjs` 7/7; combinado 241/241 en verde) |
+| T-B14 | devops | `firestore.rules` | SEC-B01..B03, REQ-F2 (MOD) | — | `match /books/{document=**}` owner-only (`isAllowedUser() && isOwner(userId)`) sin funciones `isValid*`, comodín recursivo que cubre `books` y `notes`; `match /book_collections/{id}` con la misma regla limpia; campos opcionales, `null` y docs parciales nunca bloqueados (AC-B31, AC-B22); resto de matches intactos; dry-run sin errores (waiver sin proyecto activo, patrón T-G14); AC-B30 con reglas desplegadas | done |
+| T-B15 | devops | `firestore.indexes.json` | DB-B05, REQ-B15, REQ-F2 (MOD) | T-B14 | 6 índices compuestos de DB-B05 con `collectionGroup:"books"`, estructura existente preservada, sin redundantes; `firebase deploy --only firestore:indexes --dry-run` sin errores (sin proyecto activo: JSON validado + waiver, patrón T-G14) | done (dry-run pendiente de proyecto activo; JSON validado, 29 índices sin duplicados) |
+| T-B16 | dev-backend | `tests/books/booksApiClient.test.mjs`, `tests/books/helpers.mjs` | REQ-B16, NFR-B07, AC-B01..B03, AC-B06, AC-B07, AC-B42 | T-B01, T-B02 | `helpers.mjs` con `mock.module` sobre `js/config.js` y `fetch` falso: clave vacía ⇒ 0 peticiones a `googleapis.com` y `NO_API_KEY` sin red (AC-B01), URLs con `fields` y `limit=20` (AC-B02), temáticas con `subject:` (AC-B03), mapeo 401/429/404/red a `BooksApiError`, ISBN con guiones normalizado (AC-B07), enriquecimiento Google (AC-B42) y sus errores ignorados (AC-B06); suite en verde | done (27/27 en verde; 1 ronda de fixes: helper `installFetchCounter` sin uso eliminado, aserción redundante de `fields` eliminada) |
+| T-B17 | tech-lead | `tests/books/booksState.test.mjs` | REQ-B16, NFR-B07, AC-B11..B14, AC-B16, AC-B19, AC-B26..B29, AC-B36, AC-B40, AC-B41 | T-B05 | Suite `node:test` sin red: etiquetas es, transición a `read` idempotente (AC-B13), progreso `null` (AC-B14), «+1 relectura» con tope (AC-B19), parsers con mensajes literales (AC-B16), filtros combinados (AC-B26), búsqueda por saga e ISBN (AC-B27), 8 órdenes con nulls al final y collación `es-ES` (AC-B28), stats exactas (AC-B29, AC-B41), progreso en tarjeta (AC-B40), `normalizeBookDoc` sobre doc heredado (AC-B36) | done (17/17 en verde; revisión APPROVED sin hallazgos en la suite) |
+| T-B18 | dev-backend | `tests/books/booksRepository.test.mjs`, `tests/books/repository-helpers.mjs` | REQ-B16, NFR-B06, AC-B08..B10, AC-B20, AC-B23, AC-B32, AC-B36, AC-B38, AC-B39 | T-B06 | Doble Firestore en memoria + `mock.module` de `js/firebase.js` y `booksApiClient.js` (patrón `tests/games/`): alta manual sin red (AC-B08), defectos `ol-…`/`gb-…` (AC-B09), dedup por `isbn13`→`openLibraryKey`→`googleBooksId`→título+autor con merge (AC-B10, AC-B38), nota con `createdAt=serverTimestamp()` (AC-B20), estanterías multi-asignación y limpieza en lote (AC-B23), caché `metadataCachedAt` (AC-B32), backfill (AC-B36), notas perezosas (AC-B39), cascada de `notes` en 1 lote (NFR-B06), `SESSION_EXPIRED`; suite en verde | done (40/40 en verde en `tests/books/`; 1 ronda de fixes: cascada de 5 notas en 1 lote, caché caducada + manual 0 llamadas, comentario ALG-B10, helpers usados; hallazgo AC-B39 descartado — el spec exige 0 consultas al renderizar, no caché entre llamadas) |
+| T-B19 | tech-lead | `js/books/booksState.js` (benchmark, sin cambios de API) | NFR-B01, ALG-B01, ALG-B02 | T-B05, T-B09 | Benchmark con 500 documentos sintéticos sobre `computeBooksStats`, `filterBooks` y `sortBooks`: p95 ≤100 ms (`performance.now()`, 20 reps) y render inicial de `#books-section` ≤1 s; valores anotados en el PR; sin regresiones AC-B26, AC-B27, AC-B28 | done (p95 BOOKS_BENCH=1: stats 2,07 ms, filter 7,48 ms, sort 16,59 ms, presupuesto ≤100 ms; API exportada intacta; suites books 40/40) |
+| T-B20 | code-reviewer | (solo lectura) `openspec/changes/books/*.md` + `git diff` | todos los `*-B*` | T-B13, T-B15, T-B16, T-B17, T-B18, T-B19 | Auditoría sin hallazgos abiertos de ambigüedad/testabilidad/cobertura AC (AC-B01..AC-B42 con tarea propietaria); cero inconsistencias de IDs entre specs-delta y tasks; cero tildes rotas o BOM | done (APPROVED tras 1 ronda de fixes: estados obsoletos del delta y AC-B22 mal citada por T-B06, corregidos en root y delta; reglas sin `isValid*` verificadas; 42/42 AC con propietario; BOM/mojibake cero) |
+
+### Seguimiento «books-retry» — petición del usuario
+
+Open Library resetea conexiones de forma intermitente (`ERR_CONNECTION_RESET` /
+`ECONNRESET`); la URL y la codificación de T-B07 son correctas (verificado
+contra `openlibrary.org/search.json`). Seguimiento aprobado por el usuario
+(29/11/2026), fuera del delta aprobado:
+
+| Task | Owner | Files | Spec refs | Depends | Done when (resumen BDD) | Status |
+|---|---|---|---|---|---|---|
+| F-B01 | dev-backend | `js/books/booksApiClient.js` | NFR-B04, ALG-B05 | — | Reintentos automáticos (≤2 extra, backoff ~400/800 ms) en `NETWORK` (reset de conexión) para GETs del catálogo, manteniendo timeout 10 s por intento; sin reintento en HTTP 4xx/`PARSE`/`NO_API_KEY`/`ISBN_NOT_FOUND`; códigos y mensajes intactos; caché intacta; suites en verde + test de reintento y de no-reintento en 404 | done (2 rondas de fixes: MEDIUM reset en lectura de body → NETWORK, aserciones de 1 llamada en fetch-failed/PARSE, backoff ~400/800 ms medido, variantes ECONNRESET/ERR_CONNECTION_RESET por código y mensaje, signal fresco por intento, timeout 1 llamada; LOW `retries:0` para el enriquecimiento de Google; re-review APPROVED; suite 57/57) |
+| F-B02 | dev-frontend | `js/books/booksView.js` | UI-B03, ALG-B05 | F-B01 | `books-catalog-error` conserva el mensaje es y añade botón «Reintentar» que repite la última acción del catálogo (búsqueda o chip); estado busy; estados previos intactos | done (botón sin id propio con `data-book-role="catalog-retry"`, último `CatalogAction` registrado, busy disabled+aria-busy, ocultado al cargar/éxito, acción limpiada bajo longitud mínima y borrado en unmount; 1 ronda de fixes: guard del botón en finally tras unmount+remount, `searchToken` monotónico con `invalidateCatalogRequests` y casos 7-9 de test; re-review APPROVED; suites 66/66) |
+
+## Cambio «vinyls» (Vinilos) — delta aprobado
+
+Fuente de verdad: `openspec/changes/vinyls/specs-delta.md` (namespace `*-V*`).
+Micro-tareas de 1–2 ficheros, un solo escritor por fichero, dependencias
+explícitas. Reflejo de `openspec/changes/vinyls/tasks.md` (T-V01..T-V21,
+pendientes). Specs citadas por ID (`rg "API-V01" openspec/changes/vinyls/`).
+T-V07..T-V12 comparten `js/vinyls/vinylsView.js`: en cadena, no en paralelo.
+T-V05 y T-V20 comparten `js/vinyls/vinylsState.js` (segunda cadena secuencial;
+T-V20 es el benchmark sobre el módulo ya cerrado). T-V04 va tras T-V03 y
+T-V13 tras T-V12; las 4 suites (T-V16..T-V19) tras su módulo; T-V20 tras
+cerrarse vista y estado; T-V21 cierra el delta. Ejecución de suites:
+`node --test --experimental-test-module-mocks "tests/vinyls/*.test.mjs"`
+(glob, incompatibilidad Windows/Node 24 de la forma de directorio).
+
+| Task | Owner | Files | Spec refs | Depends | Done when (resumen BDD) | Status |
+|---|---|---|---|---|---|---|
+| T-V01 | dev-backend | `js/vinyls/vinylsApiClient.js` | API-V01..V07, ALG-V03, ALG-V05, ALG-V07, ALG-V13, NFR-V04, REQ-V01..V03 | — | Cliente ESM Discogs (opcional) + MusicBrainz (siempre) + Cover Art Archive: exporta el contrato exacto de specs-delta (`isDiscogsConfigured`, `isMusicBrainzConfigured`, `coverArtArchiveUrl`, `searchVinyls`, `fetchDiscogsRelease`, `fetchMusicBrainzRelease` 404⇒null, `attachCoverDataUrl`, `clearVinylsCache`); token `Authorization: Discogs token=…` solo si `DISCOGS_TOKEN.trim() !== ""`; cola serializada MusicBrainz ≥1000 ms con `User-Agent` propio (AC-V07); enrutado barcode/catno/q (ALG-V03) y fallback silencioso Discogs→MusicBrainz (AC-V06); errores `NO_TOKEN`/`NETWORK`/`HTTP_401`/`HTTP_404`/`HTTP_429`/`PARSE` como `VinylsApiError`; `attachCoverDataUrl` 500×500 JPEG con guardia ≤900 KB (AC-V42); timeout 10 s con `AbortController`; caché de sesión ≤50 (ALG-V07); AC-V01..V03, V05, V07 | done (1 ronda de fixes: 1 MINOR — User-Agent `PersonalTracker/${APP_VERSION}` importado de `config.js` en Discogs y MusicBrainz, API-V03/D-V16; 1 MAJOR de la 1ª revisión descartado por falso positivo; re-review APPROVED) |
+| T-V02 | tech-lead | `js/config.js` | D-V01, REQ-V01 | — | Constante nueva `export const DISCOGS_TOKEN = ""` bajo `GOOGLE_BOOKS_API_KEY`, con comentario de origen (Discogs → Settings → Developer → Personal access tokens) y de degradación si queda vacía (0 peticiones a `api.discogs.com`, catálogo vía MusicBrainz); única localización de la clave; resto de claves, `firebaseConfig` y `APP_VERSION` intactos; cero cambios de comportamiento; UTF-8 sin BOM; AC-V01 | done (sin rondas de fix; waiver documentado: `GOOGLE_BOOKS_API_KEY` llegó ya rotada en el working tree, cambio local preexistente a esta tarea —presente antes de tocar `config.js`— y se preserva sin revertir) |
+| T-V03 | dev-frontend | `index.html` | UI-V01..V11, REQ-D2 (MOD), REQ-D3 (MOD) | — | `#nav-vinyls` en `#app-nav` y esqueleto completo de `#vinyls-section` (barra de stats, 3 pestañas con paneles, buscadores de catálogo y colección, filtros, grids, `<dialog id="vinyl-detail">` con bloques «Notas del Vinilo» y «Tracklist», `<dialog id="vinyl-edit">` con previsualización de portada y editor de canciones) con IDs estables de UI-V01..V11 + `css/vinyls.css`; secciones previas y `#app-empty` intactos; `<meta charset>` primera etiqueta; UTF-8 sin BOM; AC-V24, AC-V25 | done (1 ronda de fixes: 2 MINOR — maxlengths a límites de DB-V01/DB-V02: nota 2000, sello 120, catno 60, país 60; 2 LOW con waiver: `max="2100"` estático del año —validación dinámica 1900..año+1 en T-V05/T-V09/T-V12— y 404 de `css/vinyls.css` hasta T-V04; IDs `note-row-delete`/`vinyl-track-row` repetidos solo dentro de `<template>`, exigidos por UI-V08/UI-V09) |
+| T-V04 | dev-frontend | `css/vinyls.css` | UI-V13, NFR-V02, NFR-V03 | T-V03 | Estilos de sección, pestañas, stats, tarjetas con placeholder de portada (nunca icono roto), grids responsivos, filas `note-row` y `track-row`, estados vacío/error, diálogos con foco visible y previsualización de portada; contraste AA ≥4,5:1 texto normal / ≥3:1 texto grande; reglas previas de `css/*.css` sin romper el shell; UTF-8 sin BOM; AC-V34 (contraste, foco y etiquetas) | done (156 reglas namespaced `vinyls-/vinyl-/note-/track-`; `.note-row` de vinyls acotada a `#vinyls-section` para no pisar books.css; placeholder SVG «Sin portada» + `data-missing` nunca icono roto, grids responsivos, diálogos con foco visible y previsualización cuadrada; contraste AA 15,9:1 texto normal, 3,9:1 peor borde; shell sin tocar; 1 ronda de fixes LOW de comentario; verificación axe/teclado completa diferida a T-V07 con waiver) |
+| T-V05 | tech-lead | `js/vinyls/vinylsState.js` | ALG-V01, ALG-V02, ALG-V04, ALG-V10, ALG-V11, UI-V12, REQ-V04, REQ-V14, REQ-V19 | — | Funciones puras `computeVinylsStats`, `filterVinyls`, `sortVinyls`, `parseUserRating`, `parsePrice`, `computeDecadeId`, `addTracksFromText`, `findDuplicateVinyl`, `normalizeVinylDoc` (ALG-V11) y mapas `OWNERSHIP_LABELS`, `VINYL_FORMAT_LABELS`, `CONDITION_LABELS`, `NOTE_CATEGORY_LABELS`, `DECADE_OPTIONS`, `SORT_OPTIONS` (7 claves); `parsePrice` con coma decimal y errores es (AC-V12), dedup `barcode` → `discogsReleaseId` → `mbid` → artista+título (AC-V10), nulls al final y collación `es-ES` (AC-V28), stats con inversión/media/disco más caro/canciones (AC-V29, AC-V41) y moneda EUR sin conversión (D-V09); `normalizeVinylDoc` sin escribir en Firestore (AC-V36); AC-V26, AC-V27, AC-V33 | done (11 funciones + 6 mapas, incluye `parseRpm`/`parseReleaseYear` de ALG-V04 con mensajes es exactos y rango dinámico 1900–año actual+1; módulo puro sin Firestore/DOM/red; `node --check` OK; QA smoke ad-hoc en temp 11/11 PASS: AC-V26/V27/V28/V29/V33/V41/V10/V12/V16; 2 rondas de fixes: MEDIUM ALG-V04 parsers + LOW comentario) |
+| T-V06 | dev-backend | `js/vinyls/vinylsRepository.js` | DB-V01..V04, SEC-V03, ALG-V06, ALG-V08, ALG-V09, ALG-V12, ALG-V13, NFR-V06, REQ-V04, REQ-V05, REQ-V19 | T-V01, T-V05 | CRUD de `users/{uid}/vinyls`, `…/vinyls/{vinylId}/notes` y `vinyl_collections` vía `auth.currentUser`; `addFromCatalog` con `findDuplicateVinyl` ⇒ merge sin tocar lo personal y doc `dg-…`/`mb-…` con defaults de AC-V09 (AC-V10); `addManual` sin red con `source:"manual"` (AC-V08); `setOwnershipStatus` con `acquiredAt` = hoy idempotente (AC-V11); escrituras inmediatas vs «Guardar» (ALG-V12, AC-V15); `addNote` con `category` por defecto `listening` y `createdAt=serverTimestamp()` (AC-V20); `toggleNotePin`/`deleteNote`/`toggleTrackFavorite` fuera de «Guardar» (AC-V19, AC-V21); `loadNotes` perezoso (AC-V39); estanterías con dedup y borrado en `writeBatch` ≤400 limpiando `collectionIds` (AC-V23); caché `metadataCachedAt` (AC-V32); backfill de docs heredados (DB-V04, AC-V36); cascada de `notes` y limpieza en 1 lote (NFR-V06); `decadeId` recalculado (D-V08); `SESSION_EXPIRED`; UTF-8 sin BOM | done (1 ronda de fixes: 2 LOW — `ensureDetailCached` captura el fallo de detalle y devuelve doc guardado + aviso es sin lanzar (ALG-V06); `createCollection` con dedup+creación en una sola transacción sin carrera getDocs/addDoc (ALG-V09)) |
+| T-V07 | dev-frontend | `js/vinyls/vinylsView.js` | UI-V02, UI-V03, UI-V04, ALG-V03, ALG-V05, ALG-V07, REQ-V01..V03 | T-V03, T-V05 | `mountVinyls()`: conmutación de 3 pestañas con `aria-selected`, barra de stats con formato `es-ES` (AC-V29, AC-V33, AC-V41), catálogo con búsqueda instantánea (debounce 300 ms, ≥2 chars, barcode 8–14 dígitos) y aviso `vinyls-mb-warning` con `role="status"` sin token (AC-V01), tarjetas con portada/placeholder y `onerror` (AC-V02, AC-V05), alta inmediata con defaults de AC-V09 o «En colección» desactivado (AC-V38), estados error/vacío en español con alta manual (AC-V06, AC-V08) | done (1 ronda de fixes: 1 LOW — búsqueda de código de barras 8-14 dígitos con debounce 300 ms para no disparar una petición por tecla contra la cola MusicBrainz ≥1000 ms (ALG-V07); Enter inmediato y token guard intactos) |
+| T-V08 | dev-frontend | `js/vinyls/vinylsView.js` | UI-V05, ALG-V01, ALG-V02, REQ-V14, REQ-V15 | T-V07 | Mi Colección: buscador (artista/título/sello/catno/barcode sin guiones/canción del tracklist), filtros combinables (estado con `all`/`favorites`, formato, década, estantería), «Limpiar filtros», selector de 7 órdenes con defecto «Fecha de añadido», contador «1 vinilo»/«N vinilos», tarjeta con favorito `aria-pressed`, badge de estado/precio/formato (AC-V14); AC-V26, AC-V27, AC-V28 visibles | done (1 ronda de fixes: 2 MEDIUM + 2 LOW — texto exacto de `vinyls-collection-empty`, «Todos» en formato frente a «Todas» en década/estantería, `FORMAT_FILTER_OPTIONS` derivado de `VINYL_FORMAT_LABELS`, comentario BARCODE_MAX_DIGITS; re-review APPROVED; `node --check` OK) |
+| T-V09 | dev-frontend | `js/vinyls/vinylsView.js` | UI-V06, ALG-V04, ALG-V06, ALG-V12, REQ-V06..V08, REQ-V10 | T-V08 | Ficha `<dialog>`: metadatos con detalle tolerante a 404 (AC-V04), «Sello: … · Cat. nº: …» oculto si ambos `null`, enlaces «Ver en Discogs/MusicBrainz» ocultos sin `catalogUrl`, estado/favorito/condiciones/estanterías inmediatos (AC-V15), `acquiredAt` = hoy idempotente (AC-V11), precio/moneda/valor con `parsePrice` y errores es (AC-V12), Goldmine M..P + «Sin especificar» (AC-V13), nota 0–10 con medios puntos y coma (AC-V16), reseña y etiquetas con «Guardar» (AC-V17), favorito inmediato (AC-V18), «Actualizar datos» con `metadataCachedAt` (AC-V32), «Editar» abre `#vinyl-edit`, «Eliminar» con confirmación, foco inicial y ESC (AC-V34), «Cambios sin guardar» (AC-V35) | done (1 ronda de fixes: import muertos eliminados, fallback de confirmación de borrado = false, foco inicial en `vinyl-detail-status`, reutilización del esqueleto en estado de error; 15 tests nuevos, suite 55/55) |
+| T-V10 | dev-frontend | `js/vinyls/vinylsView.js` | UI-V07, UI-V08, ALG-V08, DB-V02, REQ-V11 | T-V09 | Bloque «Notas del Vinilo»: carga perezosa solo al abrir la ficha, 0 consultas al renderizar la colección (AC-V39), contador «N notas», filtro por categoría/«Fijadas» (AC-V21), formulario con categoría (defecto «Escucha / General»)/`trackRef`/contenido y validación «Escribe la nota.» (AC-V20), filas `note-row` con chip de categoría, «Pista A2», pin `aria-pressed` y borrado inmediato, nota sin `trackRef` nunca bloqueada por reglas (AC-V22, con T-V14), estados vacío/error en español | done (trabajo preexistente sin commitear, auditado y completado: estados vacío/error escritos, «Reintentar» con `data-vinyl-role="notes-retry"`, append local tras `addNote` sin re-consulta, guards de invalidación `notesState.vinylId` tras cada await en submit/pin/borrado con skip de `setNoteRowEnabled` en stale, fallback de pin a valor local, `aria-busy`; sandbox `tests/vinyls/vinylsDetail.test.mjs` ampliado con 4 checks AC-V20/V21/V22/V39; 2 rondas de fixes —2 MINOR + 3 LOW—; re-review APPROVED; suite 59/59; `node --check` OK; UTF-8 sin BOM) |
+| T-V11 | dev-frontend | `js/vinyls/vinylsView.js` | UI-V09, ALG-V13, DB-V01, REQ-V09 | T-V10 | Tracklist en la ficha: contador «N pistas», filas con posición/título/duración, estrella `aria-pressed` que alterna `isFavoriteTrack` de inmediato (AC-V19), «Editar canciones» abre el editor, bloque oculto con mensaje es si `tracklist:[]` | done (render desde plantilla con roles posición/título/duración, contador «1 pista»/«N pistas», estrella optimista con `toggleTrackFavorite` inmediato y revert con error es, guards de `vinylId` stale, `aria-busy`, reset en cierre/unmount, «Editar canciones» hacia el stub T-V12, mensaje de catálogo sin editor, ids únicos en filas clonadas; sandbox ampliado con 7 tests T-V11; 1 ronda de fixes (5 MINOR); re-review APPROVED con 1 LOW corregido; suite 66/66; `node --check` OK; UTF-8 sin BOM) |
+| T-V12 | dev-frontend | `js/vinyls/vinylsView.js` | UI-V10, UI-V11, ALG-V09, ALG-V13, REQ-V12, REQ-V18 | T-V11 | Mis Estanterías: crear/renombrar/describir/eliminar, recuento «N vinilos», clic para filtrar la colección; validación de nombre duplicado en español; AC-V23 verificable. Editor `<dialog id="vinyl-edit">`: alta manual y edición con artista/título obligatorios y errores es (AC-V37), previsualización de portada en vivo + archivo → Data URL (AC-V40, AC-V42), pegado de listado por líneas con `addTracksFromText` (posición/título/duración), añadir/eliminar canciones, «Guardar vinilo»/«Cancelar» | done (Mis Estanterías: crear con validación de duplicado es y cero llamadas en error, renombrar/describir inline vía `renameCollection`/`updateCollection`, borrado en dos pasos en panel, recuento «N vinilo(s)», «Ver vinilos» → pestaña colección con filtro de estantería (AC-V23); editor `#vinyl-edit`: artista/título obligatorios con errores es y cero escrituras (AC-V37), previsualización en vivo + `attachCoverDataUrl` con guardia ≤900 KB y aviso de fichero inválido (AC-V40, AC-V42), pegado con `addTracksFromText`, añadir/eliminar filas, «Guardar vinilo» con `updateVinyl` y refresco de ficha/biblioteca; guards stale con `editorToken`; 2 rondas de fixes (1 MINOR + 3 LOW); sandbox ampliado con 6 tests T-V12; re-review APPROVED; suite 72/72; `node --check` OK; UTF-8 sin BOM) |
+| T-V13 | dev-frontend | `js/app.js` | UI-V01, REQ-D2 (MOD), REQ-D3 (MOD) | T-V12 | `#nav-vinyls` alterna `#vinyls-section` de forma excluyente con `#movies-section`, `#series-section`, `#games-section` y `#books-section`, mantiene `aria-expanded`, oculta/muestra `#app-empty` conservando su texto, importa `vinylsView` sin errores de consola; AC-V24, AC-V25 | done (rama `vinyls` en `setActiveSection` simétrica a `books`, `aria-expanded` sincronizado, `#app-empty` oculto/restaurado con su texto intacto, import estático de `mountVinyls`/`unmountVinyls` ligado a la visibilidad con limpieza en `unmountSection`; dobles de `vinylsView` añadidos a las 3 suites de navegación; code-reviewer APPROVED tras 1 ronda de fixes LOW; qa: 21/21 en las suites ac-g25/ac-s23/ac-b24 y harness ad-hoc AC-V24/V25 PASS con 0 errores de consola; suite dedicada `ac-v24` queda en T-V19; `node --check` OK; UTF-8 sin BOM) |
+| T-V14 | devops | `firestore.rules` | SEC-V01..V03, REQ-F2 (MOD) | — | Añade (no existe match previo de `vinyls`, verificado) `match /vinyls/{document=**}` y `match /vinyl_collections/{collectionId}` dentro del match de usuario, owner-only (`isAllowedUser() && isOwner(userId)`) sin funciones `isValid*`; campos opcionales, `null` (`acquiredAt:null`, `purchasePrice:null`, `trackRef:null`, `rpm:null`) y docs parciales nunca bloqueados (AC-V22, AC-V31); resto de matches y funciones previos intactos; dry-run sin errores (waiver sin proyecto activo, patrón T-G14/T-B14); AC-V30 con reglas desplegadas | done (matches `vinyls/{document=**}` y `vinyl_collections/{collectionId}` owner-only con `isAllowedUser() && isOwner(userId)`, sin `isValid*`; wildcard recursivo cubre `notes`; matches/funciones previos intactos (29 bloques); llaves equilibradas 81/81; dry-run con waiver sin proyecto activo, patrón T-G14; UTF-8 sin BOM) |
+| T-V15 | devops | `firestore.indexes.json` | DB-V05, REQ-V16, REQ-F2 (MOD) | T-V14 | Los 4 índices compuestos de DB-V05 añadidos con `collectionGroup:"vinyls"` (`ownershipStatus`+`collectionIds`, `isFavorite`+`collectionIds`, `ownershipStatus`+`decadeId`, `isFavorite`+`decadeId`), estructura existente preservada y sin redundantes; dry-run sin errores (sin proyecto activo: JSON validado y waiver anotado, patrón T-B15) | done (4 índices compuestos de DB-V05 con `collectionGroup:"vinyls"` añadidos (ownershipStatus/isFavorite × collectionIds/decadeId), 29 índices previos y 3 fieldOverrides intactos, 33 índices sin duplicados, diff de 32 inserciones puras; dry-run con waiver sin proyecto activo, patrón T-B15; UTF-8 sin BOM) |
+| T-V16 | dev-backend | `tests/vinyls/vinylsApiClient.test.mjs`, `tests/vinyls/helpers.mjs` | REQ-V17, NFR-V07, AC-V01, AC-V02, AC-V03, AC-V05, AC-V06, AC-V07, AC-V42 | T-V01, T-V02 | `helpers.mjs` con `mock.module` sobre `js/config.js` (token vacío/presente) y `fetch` falso registrador: token vacío ⇒ 0 peticiones a `api.discogs.com` y aviso sin red (AC-V01), URLs de Discogs con `type=release` y `per_page=20` y de MusicBrainz con `fmt=json` (AC-V02), enrutado barcode/catno/q (AC-V03), mapeo 401/429/404/red a `VinylsApiError`, fallback silencioso Discogs→MusicBrainz (AC-V06), cola ≥1000 ms (AC-V07), guardia ≤900 KB de `attachCoverDataUrl` (AC-V42) y `fetchDiscogsRelease`/`fetchMusicBrainzRelease` 404 ⇒ `null`; suite en verde | done (2 rondas de fixes: PARSE de Discogs en la matriz de fallback AC-V06, aserción 404 a nivel search AC-V03, mensaje NO_TOKEN + `isMusicBrainzConfigured` AC-V01, save/restore de `globalThis.fetch` NFR-V07, tolerancia de temporizador AC-V07; suite combinada 40/40 en verde) |
+| T-V17 | tech-lead | `tests/vinyls/vinylsState.test.mjs` | REQ-V17, NFR-V07, AC-V10, AC-V12, AC-V13, AC-V16, AC-V26, AC-V27, AC-V28, AC-V29, AC-V33, AC-V36, AC-V41 | T-V05 | Suite `node:test` sin red: etiquetas de estado/formato/Goldmine/categorías en español (AC-V13), `parsePrice` con coma decimal, negativos y vacío (AC-V12), `parseUserRating` con medios puntos (AC-V16), dedup `barcode` → `discogsReleaseId` → `mbid` → artista+título con orden estricto (AC-V10), filtros combinados + «Limpiar filtros» (AC-V26), búsqueda por sello/catno/barcode/canción (AC-V27), 7 órdenes con nulls al final y collación `es-ES` (AC-V28), `computeVinylsStats` con valores exactos de AC-V29, moneda `es-ES` (AC-V33), «—» en colección vacía (AC-V41) y `normalizeVinylDoc` (AC-V36) | done (13/13 en verde; suite vinyls 85/85; 1 ronda de fixes LOW: bucle redundante de CONDITION_LABELS eliminado; APPROVED) |
+| T-V18 | dev-backend | `tests/vinyls/vinylsRepository.test.mjs`, `tests/vinyls/repository-helpers.mjs` | REQ-V17, NFR-V06, AC-V08, AC-V09, AC-V10, AC-V11, AC-V15, AC-V20, AC-V23, AC-V32, AC-V36, AC-V39, AC-V42 | T-V06 | `repository-helpers.mjs` con doble Firestore en memoria y `mock.module` de `js/firebase.js` + `vinylsApiClient.js` (patrón `tests/books/`): alta manual sin red (AC-V08), defaults del doc `dg-…`/`mb-…` (AC-V09), dedup con merge sin tocar lo personal (AC-V10), transición `acquiredAt` idempotente y conservación al salir de `owned` (AC-V11), inmediatas vs «Guardar» (AC-V15), nota con `createdAt=serverTimestamp()` (AC-V20), estanterías multi-asignación y limpieza en lote (AC-V23), caché `metadataCachedAt` sin 2ª llamada (AC-V32), backfill (AC-V36), notas perezosas 0 consultas (AC-V39), cascada de `notes` en 1 lote (NFR-V06) y `SESSION_EXPIRED`; suite en verde | done (1 ronda de fixes: happy path `renameCollection`/`updateCollection` con rechazo de duplicado AC-V23, bucle de 10 reaperturas de caché AC-V32, export `DAY_MS` eliminado; suite combinada 40/40 en verde) |
+| T-V19 | dev-backend | `tests/vinyls/ac-v24-nav-vinyls.test.mjs` | REQ-V17, NFR-V07, AC-V24, AC-V25 | T-V13 | Suite de navegación (patrón `tests/books/ac-b24-nav-books.test.mjs`): `#nav-vinyls` muestra `#vinyls-section` y oculta las 4 secciones previas (AC-V24), `#app-empty` se oculta y reaparece con el toggle (AC-V25), sin errores de consola; suite en verde | done (7/7 en verde: muestra `#vinyls-section`, oculta las 4 secciones previas, `aria-expanded` sincronizado, contadores mount/unmount, `#app-empty` restaurado con texto intacto, 0 errores de consola; dobles de `vinylsView` consistentes con las suites previas; code-reviewer APPROVED sin hallazgos; suite `tests/vinyls/` 92/92; UTF-8 sin BOM) |
+| T-V20 | tech-lead | `js/vinyls/vinylsState.js` (benchmark, sin cambios de API) | NFR-V01, ALG-V01, ALG-V02 | T-V05, T-V09, T-V13 | Benchmark con 500 documentos sintéticos sobre `computeVinylsStats`, `filterVinyls` y `sortVinyls`: p95 ≤100 ms (`performance.now()`, 20 repeticiones) y render inicial de `#vinyls-section` ≤1 s tras pulsar «Vinilos»; valores anotados en el PR; sin regresiones AC-V26, AC-V27 ni AC-V28; API exportada de `vinylsState.js` intacta (cierre de la cadena T-V05..T-V20) | done (p95 VINYLS_BENCH=1: stats 2,97 ms, filter 18,87 ms, sort 21,57 ms, presupuesto ≤100 ms; render inicial de `#vinyls-section` = 775-775,5 ms con 500 tarjetas en Chrome headless con repository/API stubbeados, presupuesto ≤1 s, harness ad-hoc en temp no commiteado; sección interna no exportada con LCG semillado, warmup + 20 reps y p95 nearest-rank; 1 ronda de fixes LOW —`complete` compara con el parámetro `repetitions` y no con la constante—; API exportada intacta; suite `vinylsState` 13/13 en verde; `node --check` OK; UTF-8 sin BOM) |
+| T-V21 | code-reviewer | (solo lectura) `openspec/changes/vinyls/*.md` + `git diff` | todos los `*-V*` | T-V13, T-V14, T-V15, T-V16, T-V17, T-V18, T-V19, T-V20 | Auditoría sin hallazgos abiertos de ambigüedad/testabilidad/cobertura AC (AC-V01..AC-V42 con tarea propietaria); cero inconsistencias de IDs entre specs-delta y tasks; cero tildes rotas o BOM | done (APPROVED sin rondas de fix: cobertura AC-V01..AC-V42 42/42 con tarea propietaria en las dos tablas; cero inconsistencias de IDs entre specs-delta y las dos tablas; reglas owner-only de vinyls sin `isValid*` verificadas; cero BOM/mojibake; diff pendiente del delta (sincronización de estados T-V01/T-V09) consistente con la raíz; waivers vigentes anotados en el Estado del delta) |
+
+## Cambio «proxy-unificado» (Worker Cloudflare: Steam + IGDB + Discogs) — delta aprobado
+
+Fuente de verdad: `openspec/changes/proxy-unificado/specs-delta.md` (namespace
+`PX`). Reemplaza al proxy Steam actual por un Worker único con rutas `/steam/*`,
+`/igdb/*` y `/discogs/*`; los secretos (`STEAM_API_KEY`, `IGDB_CLIENT_ID`,
+`IGDB_CLIENT_SECRET`, `DISCOGS_TOKEN`) viven solo en Cloudflare
+(`wrangler secret put`), nunca en el repo. T-PX01..T-PX05 comparten
+`cloudflare/proxy/src/index.js`: en cadena, no en paralelo. T-PX06 y T-PX07
+comparten `js/config.js` (segunda cadena). MOD del delta `vinyls`
+(REQ-V01, API-V01/V02/V06, AC-V01/V02/V03/V06/V07): Discogs deja de usar el
+token del cliente y pasa por el proxy. Referencia del proxy Steam original:
+`cloudflare/steam-proxy-original.js` (código verbatim del usuario). Specs
+citadas por ID (`rg "API-PX01" openspec/changes/proxy-unificado/`).
+
+| Task | Owner | Files | Spec refs | Depends | Done when (resumen BDD) | Status |
+|---|---|---|---|---|---|---|
+| T-PX01 | devops | `cloudflare/proxy/wrangler.toml`, `cloudflare/proxy/src/index.js` | REQ-PX01, D-PX01, AC-PX01, AC-PX20 | — | Scaffolding del Worker (`personal-tracker-proxy`): fetch handler con dispatch por path, esqueleto de rutas `/steam/*`, `/igdb/*`, `/discogs/*`, var `ALLOWED_ORIGIN` documentada en `wrangler.toml` (sin valores de secretos en ficheros); `node --check` OK; UTF-8 sin BOM | done (health `GET /` `{ok:true, service:"unified-proxy", routes}` y stubs `TODO(T-PX02..T-PX05)` 404 `Ruta no encontrada.`; CORS fail-closed con parseo SEC-PX03; log sin objeto de error (SEC-PX04, 1 hallazgo LOW de review); compatibility_date 2026-11-01; sin package.json/node_modules; UTF-8 sin BOM) |
+| T-PX02 | dev-backend | `cloudflare/proxy/src/index.js` | API-PX01..PX04, API-PX08, ALG-PX01, ALG-PX02, NFR-PX05, REQ-PX02, REQ-PX09, AC-PX02..PX07, AC-PX24 | T-PX01 | Rutas Steam portadas con paridad del original (`cloudflare/steam-proxy-original.js`): health `GET /`, `GET /login` (302 OpenID con `openid.return_to`={primer origen de `ALLOWED_ORIGIN`}/callback y `realm` igual, sin eco de parámetros del usuario), `GET /callback` (POST `check_authentication`, solo `is_valid:true` ⇒ 302 `{primer origen}/#steamid={id}`; 401/400/502 con textos es de API-PX03), `GET /owned?steamid=` con trim+17 dígitos ⇒ 400 sin red, 500/502 de API-PX04 y normalización `{total, games[{appid,name,playtimeHours,lastPlayedAt}]}` idéntica al original (AC-PX24); verificación offline con fetch simulado en temp (la suite formal es T-PX08) | done (1 ronda de fixes: MAJOR — `return_to` sin validar eliminado como vector de open-redirect, `realm`/`return_to` sobre `primaryOrigin` según API-PX02/AC-PX03, helper muerto `steamidFromIdentity` eliminado; paridad de `/owned` verificada función a función contra el original; divergencias `/callback`/`/owned` con respaldo de spec API-PX03/API-PX04/ALG-PX02; `node --check` OK; UTF-8 sin BOM) |
+| T-PX03 | dev-backend | `cloudflare/proxy/src/index.js` | API-PX05, API-PX08..PX10, ALG-PX04, NFR-PX04, REQ-PX03, AC-PX08..PX10, AC-PX23, AC-PX25 | T-PX02 | Ruta `/igdb/*`: passthrough POST fijo a api.igdb.com con `Client-ID` + `Authorization: Bearer` del token Twitch OAuth (`IGDB_CLIENT_ID`/`IGDB_CLIENT_SECRET`), token cacheado en memoria hasta `expires_in`; 400 sin path; 401/429 mapeados; sin secretos en logs/respuestas | done (trabajo preexistente en el árbol, auditado y verificado: code-reviewer APPROVED en 1 ronda de fixes —1 LOW: TTL por defecto de 300 s si Twitch omite `expires_in`—; qa: AC-PX08/PX09/PX10/PX25 PASS con fetch simulado (harness ad-hoc, la suite formal es T-PX08) y AC-PX23 con waiver —el bloque `IGDB_PROXY_URL` de `js/config.js` es preexistente y congelado por el usuario en P-4; su retirada es de T-PX06 según AC-PX16—; errores 400/500/502 con textos es de API-PX05; `node --check` OK; UTF-8 sin BOM) |
+| T-PX04 | dev-backend | `cloudflare/proxy/src/index.js` | API-PX06, API-PX09, API-PX11, ALG-PX03, SEC-PX05, NFR-PX04, REQ-PX04, AC-PX11, AC-PX12 | T-PX03 | Ruta `/discogs/*`: passthrough a api.discogs.com añadiendo `Authorization: Discogs token=` desde el secret `DISCOGS_TOKEN`; soporta `/release/{id}` y `/releases/{id}`; mapeo 401/404/429; lista blanca de métodos; el valor del token nunca aparece en respuestas ni logs | done (lista blanca ALG-PX03 `/database/search`, `/release/{n}`, `/releases/{n}` ⇒ 400 sin upstream en otros paths; métodos GET/POST/PUT/DELETE, 405 el resto; 500 `Falta DISCOGS_TOKEN en el Worker.` tras path/método; upstream URL sin prefijo `/discogs` con query reenviada, `Authorization: Discogs token=` + User-Agent propio, passthrough byte a byte (NFR-PX04) y 401/404/429 propagados (AC-PX11/AC-PX12); 502 es sin loguear el error; code-reviewer APPROVED; qa 8/8 con fetch simulado; 1 ronda de fixes MAJOR de URL; `node --check` OK; UTF-8 sin BOM) |
+| T-PX05 | devops | `cloudflare/proxy/src/index.js`, `cloudflare/proxy/wrangler.toml` | SEC-PX01..PX03, API-PX07, REQ-PX06, NFR-PX01, AC-PX13..PX15 | T-PX04 | CORS fail-closed con lista blanca `ALLOWED_ORIGIN` (dominio propio + `http://localhost:5500`; divergencia declarada del original, que fallaba abierto); timeout 10 s upstream con AbortController; OPTIONS 204; 403 origen no permitido; cero filtración de secretos | done (CORS fail-closed exact-match sin `*`/reflexión, sin `ALLOWED_ORIGIN` ⇒ 403 (D-PX09a); OPTIONS ⇒ 204 con cabeceras API-PX07 y `Vary: Origin`; `fetchWithTimeout` 10 s en los 5 fetch salientes ⇒ 502 con mensaje de contrato (NFR-PX01; la mención 504 de esta fila era errata, la spec manda 502); sin secretos en logs/respuestas (SEC-PX04); `wrangler.toml` placeholder documentado; code-reviewer APPROVED; qa 73/73 con fetch simulado (AC-PX13 26, AC-PX14 35, AC-PX15 12); `node --check` OK; UTF-8 sin BOM) |
+| T-PX06 | dev-backend | `js/config.js`, `js/vinyls/vinylsApiClient.js` | REQ-PX05, REQ-PX07, D-PX08, API-PX11, AC-PX16, AC-PX17 | T-PX05 | `PROXY_URL` único en `js/config.js` (sustituye `STEAM_PROXY_URL`/`IGDB_PROXY_URL`); `js/games/gamesApiClient.js` usa el proxy nuevo; cliente de vinilos enruta Discogs vía `PROXY_URL` (MusicBrainz directo); sin referencias a `api.discogs.com` desde el navegador | done (D-PX08 manda: `PROXY_URL` canónico + `STEAM_PROXY_URL = PROXY_URL` alias deprecado —`gamesApiClient` sigue operando sin cambios de código, AC-PX16—; `IGDB_PROXY_URL` y `DISCOGS_TOKEN` retirados, 0 apariciones en `js/` y 0 llamadas del navegador a `api.discogs.com`; API-PX11 `discogsBaseUrl()`/`isDiscogsConfigured()` y ruta `{PROXY_URL}/discogs/...` sin cabecera `Authorization` (AC-PX17); MusicBrainz/CAA directos; `PROXY_URL` vacío ⇒ `NO_TOKEN` antes de construir URL y 0 fetch; smoke PASS, `node --check` OK; review: 2 LOW — comentario de `vinylsView.js:1965` corregido (touch-up declarado) y `tests/vinyls/helpers.mjs` aún con `DISCOGS_TOKEN`, migración de T-PX08) |
+| T-PX07 | tech-lead | `js/config.js` | SEC-PX04, SEC-PX07, REQ-PX08, REQ-PX11, NFR-PX02, AC-PX18, AC-PX21, AC-PX26 | T-PX06 | `DISCOGS_TOKEN` retirado del cliente; bloqueante de negocio resuelto: token comprometido en e57a2f9 revocado/rotado antes de desplegar (SEC-PX07); limpieza de historial anotada (BFG o rotación como mitigación); UTF-8 sin BOM | done (`DISCOGS_TOKEN`/`IGDB_PROXY_URL` ya ausentes de `js/` (0 apariciones, retirada de T-PX06); nota SEC-PX07/AC-PX26/REQ-PX11 junto a `PROXY_URL` (+8 líneas, solo comentario): token de `e57a2f9` comprometido, revocar/rotar ANTES de desplegar, valor nuevo solo vía `wrangler secret put DISCOGS_TOKEN`, BFG/filter-repo opcional con rotación como mitigación aceptada, sin imprimir el valor; exports y valores byte-idénticos (REM-PX01); AC-PX18 verificado en `vinylsApiClient.js` sin tocar el fichero; AC-PX21 UTF-8 sin BOM sin mojibake; code-reviewer APPROVED sin hallazgos; waiver: rotación real pendiente de confirmación del usuario antes del despliegue) |
+| T-PX08 | qa-engineer | `tests/vinyls/`, `tests/proxy/` | REQ-PX10, AC-PX19, AC-V01 | T-PX06, T-PX07 | Suites actualizadas y en verde sin red con fetch simulado (`mock.module`): tests que citaban `DISCOGS_TOKEN` migrados a `PROXY_URL` con cortocircuito `NO_TOKEN` antes de construir URL; pruebas de rutas Worker (health/login/owned/igdb/discogs) con dobles | done (doble de `js/config.js` en `tests/vinyls/helpers.mjs` migrado a `proxyUrl` con espejo `STEAM_PROXY_URL`, sin `DISCOGS_TOKEN`/`IGDB_PROXY_URL`; aserciones de Discogs sobre `{PROXY_URL}/discogs/...` sin cabecera `Authorization`; AC-V01 con 0 peticiones a Discogs y a PROXY_URL; suite nueva `tests/proxy/proxyWorker.test.mjs` 25 tests offline con fetch simulado (AC-PX02..AC-PX15) y reloj falso en AC-PX09; code-reviewer APPROVED tras 1 ronda de fixes (4 LOW); suites `tests/vinyls/` 93/93 y `tests/proxy/` 25/25 en verde; cero `DISCOGS_TOKEN` en tests/vinyls; UTF-8 sin BOM; waivers: paridad de T-PX02 (`rtime_last_played` date-only, `openid.identity`=`identifier_select` según AC-PX03) y errata 504 ⇒ 502 de NFR-PX01) |
+| T-PX09 | devops | `cloudflare/proxy/README.md` | NFR-PX06, NFR-PX07, SEC-PX01, AC-PX22, AC-PX27 | T-PX05 | README de despliegue: `wrangler deploy`, `wrangler secret put` de los 4 secretos (nombres, nunca valores), `ALLOWED_ORIGIN`, rotación e higiene de secretos; cero secretos en el árbol del repo (verificado con grep) | done |

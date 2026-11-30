@@ -12,6 +12,10 @@
   <link rel="stylesheet" href="./css/app.css">
   <link rel="stylesheet" href="./css/movies.css">
   <link rel="stylesheet" href="./css/series.css">
+  <link rel="stylesheet" href="./css/games.css">
+  <link rel="stylesheet" href="./css/books.css">
+  <!-- Estilos de la sección de vinilos (T-V04 los define en `css/vinyls.css`). -->
+  <link rel="stylesheet" href="./css/vinyls.css">
 </head>
 <body>
   <main class="shell">
@@ -55,6 +59,20 @@
              `#series-section` de forma excluyente con `#movies-section`
              y mantiene `aria-expanded` al día (T-S11). -->
         <button id="nav-series" class="app-nav__item" type="button" aria-expanded="false" aria-controls="series-section">Series</button>
+        <!-- Tercera categoría (REQ-D2 MOD, UI-G01). El botón alterna
+             `#games-section` de forma excluyente con `#movies-section` y
+             `#series-section` y mantiene `aria-expanded` al día (T-G12). -->
+        <button id="nav-games" class="app-nav__item" type="button" aria-expanded="false" aria-controls="games-section">Videojuegos</button>
+        <!-- Cuarta categoría (REQ-D2 MOD, UI-B01). El botón alterna
+             `#books-section` de forma excluyente con `#movies-section`,
+             `#series-section` y `#games-section` y mantiene `aria-expanded`
+             al día (T-B13). -->
+        <button id="nav-books" class="app-nav__item" type="button" aria-expanded="false" aria-controls="books-section">Libros</button>
+        <!-- Quinta categoría (REQ-D2 MOD, UI-V01). El botón alterna
+             `#vinyls-section` de forma excluyente con `#movies-section`,
+             `#series-section`, `#games-section` y `#books-section`, y
+             mantiene `aria-expanded` al día (T-V13). -->
+        <button id="nav-vinyls" class="app-nav__item" type="button" aria-expanded="false" aria-controls="vinyls-section">Vinilos</button>
       </nav>
 
       <div id="app-main" class="app-main">
@@ -975,6 +993,1764 @@
                 <!-- Renombrar también permite editar la descripción (UI-S10). -->
                 <button id="series-collection-rename" class="btn btn--secondary" type="button" data-series-role="collection-rename">Renombrar</button>
                 <button id="series-collection-delete" class="btn btn--danger" type="button" data-series-role="collection-delete">Eliminar</button>
+              </div>
+            </li>
+          </template>
+        </section>
+
+        <!-- =============================================================
+             Sección de videojuegos (UI-G01..UI-G10).
+             Esqueleto en HTML: los datos los inyecta `js/games/gamesView.js`.
+             Todos los ids de la tabla de UI-G01..UI-G10 son estables (REQ-C2)
+             y no deben renombrarse. La sección arranca oculta: la alterna
+             `#nav-games` (REQ-D2 MOD, T-G12).
+             ============================================================= -->
+        <section id="games-section" class="games-section" hidden aria-labelledby="games-heading">
+          <header class="games-section__header">
+            <h2 id="games-heading" class="games-section__title">Videojuegos</h2>
+            <!-- Alta manual (UI-G10, REQ-G02): operativa sin RAWG ni Steam. -->
+            <button id="games-manual-open" class="btn btn--secondary" type="button">Añadir manualmente</button>
+          </header>
+
+          <!-- Avisos generales de la sección (UI-G10, ALG-G05). -->
+          <p id="games-error" class="games-message games-message--error" role="alert" hidden></p>
+          <p id="games-rawg-warning" class="games-message games-message--warning" role="status" hidden></p>
+          <p id="games-steam-warning" class="games-message games-message--warning" role="status" hidden></p>
+
+          <!-- UI-G02: barra de estadísticas, siempre visible sobre las pestañas. -->
+          <section id="games-stats" class="games-stats" aria-labelledby="games-stats-heading">
+            <h3 id="games-stats-heading" class="sr-only">Estadísticas de videojuegos</h3>
+            <dl class="games-stats__list">
+              <div class="games-stats__item">
+                <dt class="games-stats__label">Completados</dt>
+                <dd id="games-stats-completed" class="games-stats__value">—</dd>
+              </div>
+              <div class="games-stats__item">
+                <dt class="games-stats__label">En curso</dt>
+                <dd id="games-stats-playing" class="games-stats__value">—</dd>
+              </div>
+              <div class="games-stats__item">
+                <dt class="games-stats__label">Juegos en propiedad</dt>
+                <dd id="games-stats-owned" class="games-stats__value">—</dd>
+              </div>
+              <div class="games-stats__item">
+                <dt class="games-stats__label">DLCs en propiedad</dt>
+                <dd id="games-stats-owned-dlcs" class="games-stats__value">—</dd>
+              </div>
+              <div class="games-stats__item">
+                <dt class="games-stats__label">Horas</dt>
+                <dd id="games-stats-hours" class="games-stats__value">—</dd>
+              </div>
+              <div class="games-stats__item">
+                <dt class="games-stats__label">Mi nota media</dt>
+                <dd id="games-stats-avg-user" class="games-stats__value">—</dd>
+              </div>
+              <!-- La nota externa es la de Metacritic o RAWG, no la personal. -->
+              <div class="games-stats__item">
+                <dt class="games-stats__label" title="Nota media Metacritic/RAWG">Nota media externa</dt>
+                <dd id="games-stats-avg-external" class="games-stats__value" title="Nota media Metacritic/RAWG">—</dd>
+              </div>
+            </dl>
+          </section>
+
+          <!-- UI-G01: pestañas de la sección. -->
+          <div class="games-tabs" role="tablist" aria-label="Secciones de videojuegos">
+            <button id="games-tab-catalog" class="games-tab" type="button" role="tab" aria-selected="true" aria-controls="games-panel-catalog">Explorar catálogo</button>
+            <button id="games-tab-library" class="games-tab" type="button" role="tab" aria-selected="false" aria-controls="games-panel-library" tabindex="-1">Mi biblioteca</button>
+            <button id="games-tab-collections" class="games-tab" type="button" role="tab" aria-selected="false" aria-controls="games-panel-collections" tabindex="-1">Mis colecciones</button>
+          </div>
+
+          <!-- UI-G03: explorar catálogo (búsqueda instantánea + 3 listas). -->
+          <section id="games-panel-catalog" class="games-panel" role="tabpanel" aria-labelledby="games-tab-catalog" tabindex="0">
+            <div class="games-search">
+              <label class="games-label" for="games-catalog-search">Buscar en el catálogo</label>
+              <input id="games-catalog-search" class="games-input" type="search" name="catalogQuery" placeholder="Busca por título (mínimo 2 caracteres)" autocomplete="off" minlength="2">
+            </div>
+
+            <p id="games-catalog-error" class="games-message games-message--error" role="alert" hidden></p>
+
+            <!-- Con búsqueda activa se muestran los resultados y se ocultan las listas. -->
+            <div id="games-catalog-results" class="games-panel__results" hidden>
+              <h3 class="games-panel__subtitle">Resultados de la búsqueda</h3>
+              <div id="games-catalog-grid" class="games-grid"></div>
+              <p id="games-catalog-empty" class="games-empty" hidden>Sin resultados para «X».</p>
+            </div>
+
+            <div id="games-catalog-sections" class="games-panel__sections">
+              <section class="games-list" aria-labelledby="games-catalog-popular-heading">
+                <h3 id="games-catalog-popular-heading" class="games-panel__subtitle">Populares</h3>
+                <div id="games-catalog-popular" class="games-grid"></div>
+              </section>
+              <section class="games-list" aria-labelledby="games-catalog-top-rated-heading">
+                <h3 id="games-catalog-top-rated-heading" class="games-panel__subtitle">Mejor valoradas (Metacritic)</h3>
+                <div id="games-catalog-top-rated" class="games-grid"></div>
+              </section>
+              <section class="games-list" aria-labelledby="games-catalog-recent-heading">
+                <h3 id="games-catalog-recent-heading" class="games-panel__subtitle">Lanzamientos recientes</h3>
+                <div id="games-catalog-recent" class="games-grid"></div>
+              </section>
+            </div>
+          </section>
+
+          <!-- UI-G05: mi biblioteca (buscador, filtros combinables, orden y Steam). -->
+          <section id="games-panel-library" class="games-panel" role="tabpanel" aria-labelledby="games-tab-library" tabindex="0" hidden>
+            <div class="games-filters" role="group" aria-label="Filtros de la biblioteca">
+              <div class="games-field">
+                <label class="games-label" for="games-library-search">Buscar en mi biblioteca</label>
+                <input id="games-library-search" class="games-input" type="search" name="libraryQuery" placeholder="Busca por título" autocomplete="off">
+              </div>
+              <div class="games-field">
+                <label class="games-label" for="games-library-status">Estado</label>
+                <!-- «Todos» = sin filtro de estado (pseudofiltro «all» de ALG-G02);
+                     «Favoritos» = pseudofiltro `isFavorite == true`. -->
+                <select id="games-library-status" class="games-input" name="status">
+                  <option value="" selected>Todos</option>
+                  <option value="playing">Jugando</option>
+                  <option value="backlog">Pendientes</option>
+                  <option value="completed">Completados</option>
+                  <option value="dropped">Abandonados</option>
+                  <option value="wishlist">Lista de deseos</option>
+                  <option value="favorites">Favoritos</option>
+                </select>
+              </div>
+              <div class="games-field">
+                <label class="games-label" for="games-library-platform">Plataforma</label>
+                <!-- «Todas» + las opciones de `PLATFORM_OPTIONS` (js/games/gamesState.js, UI-G11). -->
+                <select id="games-library-platform" class="games-input" name="platform">
+                  <option value="">Todas</option>
+                </select>
+              </div>
+              <div class="games-field">
+                <label class="games-label" for="games-library-owned">Propiedad</label>
+                <select id="games-library-owned" class="games-input" name="owned">
+                  <option value="" selected>Todos</option>
+                  <option value="owned">En propiedad</option>
+                  <option value="not-owned">Sin propiedad</option>
+                </select>
+              </div>
+              <div class="games-field">
+                <label class="games-label" for="games-library-genre">Género</label>
+                <!-- «Todos» + los géneros presentes, con las etiquetas de
+                     `GENRE_LABELS_ES` (js/games/gamesState.js, UI-G11). -->
+                <select id="games-library-genre" class="games-input" name="genre">
+                  <option value="">Todos</option>
+                </select>
+              </div>
+              <div class="games-field">
+                <label class="games-label" for="games-library-collection">Colección</label>
+                <!-- «Todas» + los nombres de las colecciones del usuario (DB-G03). -->
+                <select id="games-library-collection" class="games-input" name="collection">
+                  <option value="">Todas</option>
+                </select>
+              </div>
+              <div class="games-field">
+                <label class="games-label" for="games-library-sort">Ordenar por</label>
+                <!-- Las 7 claves de ALG-G02, con «Fecha de añadido» por defecto. -->
+                <select id="games-library-sort" class="games-input" name="sort">
+                  <option value="addedAt" selected>Fecha de añadido</option>
+                  <option value="lastPlayedAt">Último jugado</option>
+                  <option value="playtimeMinutes">Horas jugadas</option>
+                  <option value="userRating">Mi puntuación</option>
+                  <option value="metacritic">Nota Metacritic</option>
+                  <option value="releaseYear">Año de estreno</option>
+                  <option value="title">Título (A-Z)</option>
+                </select>
+              </div>
+              <div class="games-field games-field--actions">
+                <button id="games-library-clear" class="btn btn--secondary" type="button">Limpiar filtros</button>
+              </div>
+            </div>
+
+            <!-- Bloque de sincronización con Steam (UI-G05, ALG-G04). -->
+            <div id="games-steam-sync" class="games-steam-sync" role="group" aria-labelledby="games-steam-sync-heading">
+              <h3 id="games-steam-sync-heading" class="games-panel__subtitle">Sincronización con Steam</h3>
+              <div class="games-field">
+                <label class="games-label" for="games-steam-id">SteamID64</label>
+                <input id="games-steam-id" class="games-input" type="text" name="steamId" placeholder="7656119…" inputmode="numeric" maxlength="17" autocomplete="off" pattern="[0-9]{17}">
+                <p class="games-hint">ID de 17 dígitos de tu perfil público de Steam.</p>
+              </div>
+              <p id="games-steam-id-error" class="games-message games-message--error" role="alert" hidden></p>
+              <div class="games-field games-field--actions">
+                <button id="games-library-sync" class="btn btn--secondary" type="button">Sincronizar con Steam</button>
+              </div>
+              <!-- Resumen de la sincronización: «1 juego importado · 2 actualizados · 0 duplicados» (AC-G36). -->
+              <p id="games-sync-status" class="games-message games-message--status" role="status" hidden></p>
+            </div>
+
+            <p id="games-library-count" class="games-count">0 juegos</p>
+            <p id="games-library-error" class="games-message games-message--error" role="alert" hidden></p>
+            <div id="games-library-grid" class="games-grid"></div>
+            <p id="games-library-empty" class="games-empty" hidden>No hay juegos que coincidan con los filtros.</p>
+          </section>
+
+          <!-- UI-G09: mis colecciones. -->
+          <section id="games-panel-collections" class="games-panel" role="tabpanel" aria-labelledby="games-tab-collections" tabindex="0" hidden>
+            <form id="games-collections-form" class="games-form">
+              <h3 class="games-panel__subtitle">Nueva colección</h3>
+              <div class="games-field">
+                <label class="games-label" for="games-collection-name">Nombre</label>
+                <input id="games-collection-name" class="games-input" type="text" name="name" maxlength="60" required>
+              </div>
+              <div class="games-field">
+                <label class="games-label" for="games-collection-description">Descripción</label>
+                <textarea id="games-collection-description" class="games-input" name="description" rows="2" maxlength="300"></textarea>
+              </div>
+              <div class="games-field games-field--actions">
+                <button id="games-collection-submit" class="btn" type="submit">Crear colección</button>
+              </div>
+            </form>
+
+            <p id="games-collections-empty" class="games-empty">Aún no tienes colecciones.</p>
+            <ul id="games-collections-list" class="games-collections"></ul>
+          </section>
+
+          <!-- UI-G10: alta manual de juegos (sin conexión o sin resultados en RAWG). -->
+          <form id="games-manual-form" class="games-form games-form--manual" hidden>
+            <h3 class="games-panel__subtitle">Añadir juego manualmente</h3>
+            <div class="games-field">
+              <label class="games-label" for="games-manual-title">Título (obligatorio)</label>
+              <input id="games-manual-title" class="games-input" type="text" name="title" maxlength="200" required>
+            </div>
+            <div class="games-field">
+              <label class="games-label" for="games-manual-year">Año de estreno</label>
+              <input id="games-manual-year" class="games-input" type="number" name="releaseYear" min="1970" max="2100" step="1" inputmode="numeric">
+            </div>
+            <div class="games-field">
+              <label class="games-label" for="games-manual-platform">Plataforma</label>
+              <!-- Las opciones se rellenan desde `PLATFORM_OPTIONS` (UI-G11). -->
+              <select id="games-manual-platform" class="games-input" name="platform">
+                <option value="">Sin plataforma</option>
+              </select>
+            </div>
+            <div class="games-field">
+              <label class="games-label" for="games-manual-status">Estado</label>
+              <!-- Los 5 estados internos con su etiqueta en español (UI-G11). -->
+              <select id="games-manual-status" class="games-input" name="status">
+                <option value="backlog" selected>Pendiente</option>
+                <option value="playing">Jugando</option>
+                <option value="completed">Completado</option>
+                <option value="dropped">Abandonado</option>
+                <option value="wishlist">Lista de deseos</option>
+              </select>
+            </div>
+            <p id="games-manual-error" class="games-message games-message--error" role="alert" hidden></p>
+            <div class="games-field games-field--actions">
+              <button id="games-manual-submit" class="btn" type="submit">Guardar juego</button>
+            </div>
+          </form>
+
+          <!-- =============================================================
+               UI-G06: ficha de juego en un `<dialog>` nativo (D-G05).
+               El diálogo gestiona ESC y la capa modal; el foco inicial
+               va al título (`#game-detail-title`, `tabindex="-1"`).
+               El bloque de DLCs (UI-G07) vive dentro de la ficha.
+               ============================================================= -->
+          <dialog id="game-detail" class="game-detail" aria-labelledby="game-detail-title">
+            <div class="game-detail__header">
+              <img id="game-detail-background" class="game-detail__background" alt="" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" hidden>
+              <div class="game-detail__headline">
+                <img id="game-detail-cover" class="game-detail__cover" alt="" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" hidden>
+                <div class="game-detail__headline-text">
+                  <h2 id="game-detail-title" class="game-detail__title" tabindex="-1">Cargando…</h2>
+                  <p class="game-detail__facts">
+                    <span id="game-detail-release" class="game-detail__release"></span>
+                  </p>
+                </div>
+              </div>
+              <button id="game-detail-close" class="btn btn--secondary" type="button">Cerrar</button>
+            </div>
+
+            <div class="game-detail__body">
+              <!-- Bloque «catálogo»: metadatos de RAWG y de la tienda (API-G05, AC-G04). -->
+              <section class="game-detail__block" aria-labelledby="game-detail-info-heading">
+                <h3 id="game-detail-info-heading" class="sr-only">Datos del juego</h3>
+                <p id="game-detail-overview" class="game-detail__overview"></p>
+                <dl class="game-detail__facts-list">
+                  <dt class="games-label">Plataformas</dt>
+                  <dd id="game-detail-platforms" class="game-detail__platforms"></dd>
+                  <dt class="games-label">Desarrollador</dt>
+                  <dd id="game-detail-developers" class="game-detail__developers"></dd>
+                  <dt class="games-label">Editor</dt>
+                  <dd id="game-detail-publishers" class="game-detail__publishers"></dd>
+                  <dt class="games-label">Géneros</dt>
+                  <dd id="game-detail-genres" class="game-detail__genres"></dd>
+                  <dt class="games-label">Etiquetas del catálogo</dt>
+                  <dd id="game-detail-rawg-tags" class="game-detail__rawg-tags"></dd>
+                </dl>
+                <p class="game-detail__facts">
+                  <span id="game-detail-playtime-avg" class="game-detail__playtime-avg">— h de media</span>
+                  <span id="game-detail-metacritic" class="game-detail__metacritic">—</span>
+                  <span id="game-detail-rawg-rating" class="game-detail__rawg-rating">—</span>
+                </p>
+                <p class="game-detail__links">
+                  <!-- Ambos enlaces se ocultan si la URL es `null` (AC-G04). -->
+                  <a id="game-detail-store-link" class="btn btn--secondary" href="#" target="_blank" rel="noopener noreferrer" hidden>Ver en tienda</a>
+                  <a id="game-detail-rawg-link" class="btn btn--secondary" href="#" target="_blank" rel="noopener noreferrer" hidden>Ver en RAWG</a>
+                </p>
+              </section>
+
+              <!-- Bloque «seguimiento»: estado, favorito, propiedad, horas y notas. -->
+              <section class="game-detail__block" aria-labelledby="game-detail-tracking-heading">
+                <h3 id="game-detail-tracking-heading" class="game-detail__subtitle">Seguimiento</h3>
+
+                <div class="game-detail__row">
+                  <div class="games-field">
+                    <label class="games-label" for="game-detail-status">Estado</label>
+                    <select id="game-detail-status" class="games-input" name="status">
+                      <option value="backlog">Pendiente</option>
+                      <option value="playing">Jugando</option>
+                      <option value="completed">Completado</option>
+                      <option value="dropped">Abandonado</option>
+                      <option value="wishlist">Lista de deseos</option>
+                    </select>
+                  </div>
+                  <div class="games-field">
+                    <span class="games-label" id="game-detail-favorite-label">Favorito</span>
+                    <button id="game-detail-favorite" class="btn btn--secondary" type="button" aria-pressed="false" aria-labelledby="game-detail-favorite-label">
+                      <span aria-hidden="true">★</span>
+                      <span data-game-role="favorite-label">Marcar como favorito</span>
+                    </button>
+                  </div>
+                  <div class="games-field">
+                    <label class="games-checkbox">
+                      <input id="game-detail-owned" type="checkbox" name="owned">
+                      En propiedad
+                    </label>
+                  </div>
+                </div>
+
+                <div class="game-detail__row">
+                  <div class="games-field">
+                    <label class="games-label" for="game-detail-platform">Plataforma principal</label>
+                    <!-- Las opciones se rellenan desde `PLATFORM_OPTIONS` (UI-G11). -->
+                    <select id="game-detail-platform" class="games-input" name="platform">
+                      <option value="">Sin plataforma</option>
+                    </select>
+                  </div>
+                  <div class="games-field">
+                    <label class="games-label" for="game-detail-storefront">Tienda</label>
+                    <!-- Las opciones se rellenan con el diccionario de tiendas (UI-G11). -->
+                    <select id="game-detail-storefront" class="games-input" name="store">
+                      <option value="">Sin tienda</option>
+                    </select>
+                  </div>
+                  <div class="games-field">
+                    <label class="games-label" for="game-detail-playtime-input">Horas jugadas</label>
+                    <!-- Admite coma decimal («12,5») y valores no válidos, que la
+                         vista rechaza con el mensaje de ALG-G03 (AC-G16). -->
+                    <input id="game-detail-playtime-input" class="games-input" type="text" name="playtimeHours" inputmode="decimal" placeholder="0" pattern="[0-9]+([.,][0-9]+)?">
+                    <!-- Sincronización puntual de las horas jugadas con Steam
+                         (UI-SP01, AC-SP7): botón + aviso de estado en vivo. -->
+                    <div class="game-detail__playtime-sync">
+                      <button id="game-detail-steam-sync" class="btn btn--secondary" type="button">Sincronizar horas con Steam</button>
+                      <p id="game-detail-steam-sync-status" class="games-notice" role="status" aria-live="polite" hidden></p>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="game-detail__row">
+                  <div class="games-field">
+                    <span class="games-label">Partidas completadas</span>
+                    <span id="game-detail-completion-count" class="game-detail__completion-count">0 partidas</span>
+                  </div>
+                  <div class="games-field">
+                    <button id="game-detail-completion-inc" class="btn btn--secondary" type="button">+1 partida</button>
+                    <button id="game-detail-completion-dec" class="btn btn--secondary" type="button">−1 partida</button>
+                  </div>
+                </div>
+
+                <div class="game-detail__row">
+                  <div class="games-field">
+                    <label class="games-label" for="game-detail-started">Fecha de inicio</label>
+                    <input id="game-detail-started" class="games-input" type="date" name="startedAt">
+                  </div>
+                  <div class="games-field">
+                    <label class="games-label" for="game-detail-completed">Fecha de finalización</label>
+                    <input id="game-detail-completed" class="games-input" type="date" name="completedAt">
+                  </div>
+                  <div class="games-field">
+                    <span class="games-label">Última partida</span>
+                    <p id="game-detail-last-played" class="game-detail__last-played">Última vez: —</p>
+                  </div>
+                </div>
+
+                <div class="games-field">
+                  <label class="games-label" for="game-detail-user-rating">Mi nota (0-10, medios puntos)</label>
+                  <!-- Admite «7,5» y «7.5»; la vista valida el rango (ALG-G09, AC-G17). -->
+                  <input id="game-detail-user-rating" class="games-input" type="text" name="userRating" inputmode="decimal" placeholder="Sin nota" pattern="[0-9]{1,2}([.,][0-9]{1,2})?">
+                </div>
+
+                <div class="games-field">
+                  <label class="games-label" for="game-detail-review">Mi reseña</label>
+                  <textarea id="game-detail-review" class="games-input" name="userReview" rows="4" maxlength="2000"></textarea>
+                  <label class="games-checkbox">
+                    <input id="game-detail-spoilers" type="checkbox" name="hasSpoilers">
+                    Mi reseña contiene spoilers
+                  </label>
+                  <div id="game-detail-spoiler-warning" class="game-detail__warning" hidden>
+                    <p class="game-detail__warning-text">Contiene spoilers</p>
+                    <button id="game-detail-spoiler-reveal" class="btn btn--secondary" type="button">Mostrar reseña</button>
+                  </div>
+                </div>
+
+                <div class="games-field">
+                  <label class="games-label" for="game-detail-tags">Etiquetas (separadas por comas)</label>
+                  <input id="game-detail-tags" class="games-input" type="text" name="tags" maxlength="600">
+                </div>
+
+                <fieldset class="game-detail__collections">
+                  <legend class="games-label">Colecciones</legend>
+                  <!-- Un checkbox por colección del usuario (DB-G03). -->
+                  <div id="game-detail-collections" class="game-detail__collections-list"></div>
+                </fieldset>
+
+                <!-- Aviso de cambios pendientes: visible solo con cambios sin guardar (AC-G33). -->
+                <p id="game-detail-dirty-warning" class="game-detail__warning" hidden>Cambios sin guardar</p>
+
+                <div class="game-detail__actions">
+                  <button id="game-detail-save" class="btn" type="button">Guardar</button>
+                  <button id="game-detail-refresh" class="btn btn--secondary" type="button">Actualizar datos</button>
+                  <!-- El borrado pide confirmación con «¿Eliminar este juego de tu biblioteca?» (AC-G34). -->
+                  <button id="game-detail-delete" class="btn btn--danger" type="button">Eliminar</button>
+                </div>
+              </section>
+
+              <!-- =========================================================
+                   UI-G07: bloque de DLCs y Expansiones dentro de la ficha.
+                   ========================================================= -->
+              <section id="game-detail-dlcs" class="game-detail__block game-detail__block--dlcs" aria-labelledby="game-detail-dlcs-heading">
+                <div class="game-detail__row game-detail__row--actions">
+                  <h3 id="game-detail-dlcs-heading" class="game-detail__subtitle">DLCs y Expansiones</h3>
+                  <p id="game-detail-dlcs-count" class="game-detail__dlcs-count">0 de 0 DLCs en propiedad</p>
+                </div>
+
+                <div class="game-detail__row">
+                  <div class="games-field">
+                    <label class="games-label" for="game-detail-dlcs-filter">Filtrar DLCs</label>
+                    <select id="game-detail-dlcs-filter" class="games-input" name="dlcFilter">
+                      <option value="all" selected>Todos</option>
+                      <option value="owned">En propiedad</option>
+                      <option value="missing">Pendientes de comprar</option>
+                    </select>
+                  </div>
+                  <div class="games-field games-field--actions">
+                    <!-- «Buscar expansiones» reintenta la importación fallida (AC-G20). -->
+                    <button id="game-detail-dlcs-refresh" class="btn btn--secondary" type="button">Buscar expansiones</button>
+                    <button id="game-detail-dlc-add" class="btn btn--secondary" type="button">Añadir DLC manualmente</button>
+                  </div>
+                </div>
+
+                <p id="game-detail-dlcs-error" class="games-message games-message--error" role="alert" hidden>No se pudieron cargar los DLCs. Inténtalo de nuevo.</p>
+                <div id="game-detail-dlcs-list" class="game-detail__dlcs-list"></div>
+                <p id="game-detail-dlcs-empty" class="games-empty" hidden>Este juego no tiene DLCs registrados.</p>
+
+                <!-- Alta manual de DLC (UI-G07, AC-G23): las notas se guardan como `userReview`. -->
+                <form id="game-detail-dlc-form" class="games-form games-form--dlc" hidden>
+                  <h4 class="game-detail__subtitle">Añadir DLC manualmente</h4>
+                  <div class="games-field">
+                    <label class="games-label" for="game-detail-dlc-title">Título del DLC (obligatorio)</label>
+                    <input id="game-detail-dlc-title" class="games-input" type="text" name="title" maxlength="200" required>
+                  </div>
+                  <div class="games-field">
+                    <label class="games-label" for="game-detail-dlc-release">Fecha de lanzamiento</label>
+                    <input id="game-detail-dlc-release" class="games-input" type="date" name="releaseDate">
+                  </div>
+                  <div class="games-field">
+                    <label class="games-label" for="game-detail-dlc-notes">Notas</label>
+                    <textarea id="game-detail-dlc-notes" class="games-input" name="notes" rows="2" maxlength="2000"></textarea>
+                  </div>
+                  <p id="game-detail-dlc-error" class="games-message games-message--error" role="alert" hidden></p>
+                  <div class="games-field games-field--actions">
+                    <button id="game-detail-dlc-submit" class="btn" type="submit">Guardar DLC</button>
+                  </div>
+                </form>
+              </section>
+            </div>
+          </dialog>
+
+          <!-- =============================================================
+               Plantilla de la tarjeta de juego (UI-G04), compartida por
+               catálogo y biblioteca. Al clonarla, la vista da a cada
+               instancia ids únicos (p. ej. `game-card-open-<gameId>`)
+               para no duplicar ids y localiza los elementos por los
+               atributos `data-game-role`.
+               ============================================================= -->
+          <template id="game-card-template">
+            <article class="game-card" data-game-role="card">
+              <button id="game-card-open" class="game-card__open" type="button" data-game-role="open">
+                <img class="game-card__cover" data-game-role="cover" alt="" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" loading="lazy" decoding="async">
+                <span class="game-card__title" data-game-role="title"></span>
+                <span class="game-card__year" data-game-role="year"></span>
+                <span class="game-card__rating" data-game-role="rating"></span>
+              </button>
+              <p class="game-card__meta">
+                <!-- Badge de estado en español (UI-G11). -->
+                <span class="game-card__status" data-game-role="status"></span>
+                <span id="game-card-owned" class="game-card__owned" data-game-role="owned" hidden>En propiedad</span>
+                <span id="game-card-hours" class="game-card__hours" data-game-role="hours" hidden>0 h</span>
+              </p>
+              <div class="game-card__actions">
+                <!-- Solo catálogo: alta inmediata con `status:"backlog"`; si el
+                     juego ya está en la biblioteca, la vista desactiva el botón
+                     y cambia su etiqueta a «En biblioteca» (UI-G04). -->
+                <button id="game-card-add" class="btn btn--secondary" type="button" data-game-role="add">Añadir</button>
+                <!-- Solo biblioteca: alterna `isFavorite` (AC-G14). -->
+                <button id="game-card-favorite" class="btn btn--secondary" type="button" aria-pressed="false" data-game-role="favorite" hidden>
+                  <span aria-hidden="true">★</span>
+                  <span data-game-role="favorite-label">Favorito</span>
+                </button>
+              </div>
+            </article>
+          </template>
+
+          <!-- =============================================================
+               Plantilla de la fila de DLC (UI-G08). Al clonarla, la vista da
+               a cada instancia ids únicos (p. ej. `dlc-row-title-<dlcId>`)
+               para no duplicar ids y localiza los elementos por los
+               atributos `data-game-role`.
+               ============================================================= -->
+          <template id="game-dlc-row-template">
+            <article class="dlc-row" data-game-role="dlc">
+              <img id="dlc-row-cover" class="dlc-row__cover" data-game-role="cover" alt="" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" loading="lazy" decoding="async">
+              <div class="dlc-row__main">
+                <p class="dlc-row__head">
+                  <span id="dlc-row-title" class="dlc-row__title" data-game-role="title"></span>
+                  <span id="dlc-row-year" class="dlc-row__year" data-game-role="year"></span>
+                </p>
+                <div class="dlc-row__actions">
+                  <!-- Interruptor «Lo tengo» / «No lo tengo» de un clic (AC-G21). -->
+                  <button id="dlc-row-owned" class="btn btn--secondary dlc-row__owned" type="button" aria-pressed="false" data-game-role="owned">
+                    <span data-game-role="owned-label">No lo tengo</span>
+                  </button>
+                  <label class="games-field games-field--inline">
+                    <span class="sr-only">Estado del DLC</span>
+                    <select id="dlc-row-status" class="games-input" data-game-role="status">
+                      <option value="pending">Pendiente</option>
+                      <option value="playing">Jugando</option>
+                      <option value="completed">Completado</option>
+                      <option value="skipped">Omitido</option>
+                    </select>
+                  </label>
+                  <button id="dlc-row-favorite" class="btn btn--secondary" type="button" aria-pressed="false" aria-label="Marcar DLC como favorito" data-game-role="favorite">
+                    <span aria-hidden="true">★</span>
+                  </button>
+                  <label class="games-field games-field--inline">
+                    <span class="sr-only">Nota del DLC (0-10, medios puntos)</span>
+                    <input id="dlc-row-rating" class="games-input games-input--rating" type="text" name="userRating" inputmode="decimal" placeholder="Sin nota" data-game-role="rating">
+                  </label>
+                  <button id="dlc-row-review-btn" class="btn btn--secondary" type="button" data-game-role="review-btn">Comentario</button>
+                  <button id="dlc-row-delete" class="btn btn--danger" type="button" data-game-role="delete">Eliminar</button>
+                </div>
+                <div class="dlc-row__review" data-game-role="review" hidden>
+                  <label class="sr-only" for="dlc-row-review">Comentario del DLC</label>
+                  <textarea id="dlc-row-review" class="games-input" rows="3" maxlength="2000" data-game-role="review-text"></textarea>
+                  <button id="dlc-row-review-save" class="btn" type="button" data-game-role="review-save">Guardar</button>
+                </div>
+              </div>
+            </article>
+          </template>
+
+          <!-- =============================================================
+               Plantilla de una colección (UI-G09): nombre, recuento y
+               acciones. Al clonarla, la vista da a cada instancia ids
+               únicos (p. ej. `games-collection-open-<collectionId>`) para
+               no duplicar ids y localiza los elementos por los atributos
+               `data-game-role`.
+               ============================================================= -->
+          <template id="games-collection-item-template">
+            <li id="games-collection-item" class="games-collection" data-game-role="collection-item">
+              <div class="games-collection__data">
+                <p class="games-collection__name" data-game-role="collection-name"></p>
+                <p class="games-collection__count" data-game-role="collection-count">0 juegos</p>
+                <p class="games-collection__description" data-game-role="collection-description"></p>
+              </div>
+              <div class="games-collection__actions">
+                <button id="games-collection-open" class="btn btn--secondary" type="button" data-game-role="collection-open">Ver juegos</button>
+                <!-- Renombrar también permite editar la descripción (UI-G09). -->
+                <button id="games-collection-rename" class="btn btn--secondary" type="button" data-game-role="collection-rename">Renombrar</button>
+                <button id="games-collection-delete" class="btn btn--danger" type="button" data-game-role="collection-delete">Eliminar</button>
+              </div>
+            </li>
+          </template>
+        </section>
+
+        <!-- =============================================================
+             Sección de libros (UI-B01..UI-B10).
+             Esqueleto en HTML: los datos los inyecta `js/books/booksView.js`.
+             Todos los ids de la tabla de UI-B01..UI-B10 son estables
+             (REQ-C2) y no deben renombrarse. La sección arranca oculta:
+             la alterna `#nav-books` (REQ-D2 MOD, T-B13).
+             ============================================================= -->
+        <section id="books-section" class="books-section" hidden aria-labelledby="books-heading">
+          <header class="books-section__header">
+            <h2 id="books-heading" class="books-section__title">Libros</h2>
+            <!-- Alta manual (UI-B10, REQ-B01): operativa sin red. -->
+            <button id="books-manual-open" class="btn btn--secondary" type="button">Añadir manualmente</button>
+          </header>
+
+          <!-- Avisos generales de la sección (UI-B10, ALG-B05). -->
+          <p id="books-error" class="books-message books-message--error" role="alert" hidden></p>
+
+          <!-- UI-B02: barra de estadísticas, siempre visible sobre las pestañas. -->
+          <section id="books-stats" class="books-stats" aria-labelledby="books-stats-heading">
+            <h3 id="books-stats-heading" class="sr-only">Estadísticas de libros</h3>
+            <dl class="books-stats__list">
+              <div class="books-stats__item">
+                <dt class="books-stats__label">Leídos</dt>
+                <dd id="books-stats-read" class="books-stats__value">—</dd>
+              </div>
+              <div class="books-stats__item">
+                <dt class="books-stats__label">En lectura</dt>
+                <dd id="books-stats-reading" class="books-stats__value">—</dd>
+              </div>
+              <div class="books-stats__item">
+                <dt class="books-stats__label">En propiedad</dt>
+                <dd id="books-stats-owned" class="books-stats__value">—</dd>
+              </div>
+              <div class="books-stats__item">
+                <dt class="books-stats__label">Páginas leídas</dt>
+                <dd id="books-stats-pages" class="books-stats__value">—</dd>
+              </div>
+              <div class="books-stats__item">
+                <dt class="books-stats__label">Mi nota media</dt>
+                <dd id="books-stats-avg-user" class="books-stats__value">—</dd>
+              </div>
+              <!-- La nota externa es la de Open Library / Google Books (0-10). -->
+              <div class="books-stats__item">
+                <dt class="books-stats__label" title="Media de Open Library / Google Books, en escala 0–10">Nota media externa</dt>
+                <dd id="books-stats-avg-external" class="books-stats__value" title="Media de Open Library / Google Books, en escala 0–10">—</dd>
+              </div>
+            </dl>
+          </section>
+
+          <!-- UI-B01: pestañas de la sección. -->
+          <div class="books-tabs" role="tablist" aria-label="Secciones de libros">
+            <button id="books-tab-catalog" class="books-tab" type="button" role="tab" aria-selected="true" aria-controls="books-panel-catalog">Explorar catálogo</button>
+            <button id="books-tab-library" class="books-tab" type="button" role="tab" aria-selected="false" aria-controls="books-panel-library" tabindex="-1">Mi Biblioteca</button>
+            <button id="books-tab-collections" class="books-tab" type="button" role="tab" aria-selected="false" aria-controls="books-panel-collections" tabindex="-1">Mis Estanterías</button>
+          </div>
+
+          <!-- UI-B03: explorar catálogo (búsqueda instantánea + temáticas). -->
+          <section id="books-panel-catalog" class="books-panel" role="tabpanel" aria-labelledby="books-tab-catalog" tabindex="0">
+            <div class="books-search">
+              <label class="books-label" for="books-catalog-search">Buscar en el catálogo</label>
+              <input id="books-catalog-search" class="books-input" type="search" name="catalogQuery" placeholder="Busca por título, autor o ISBN (mínimo 2 caracteres)" autocomplete="off" minlength="2">
+            </div>
+
+            <!-- Aviso informativo: Google Books es un enriquecimiento opcional. -->
+            <p id="books-gb-warning" class="books-message books-message--warning" role="status" hidden>Google Books no está configurado: se usa solo Open Library.</p>
+
+            <p id="books-catalog-error" class="books-message books-message--error" role="alert" hidden></p>
+
+            <!-- Con búsqueda activa se muestran los resultados y se ocultan las temáticas. -->
+            <div id="books-catalog-results" class="books-panel__results" hidden>
+              <h3 class="books-panel__subtitle">Resultados de la búsqueda</h3>
+              <div id="books-catalog-grid" class="books-grid"></div>
+              <p id="books-catalog-empty" class="books-empty" hidden>Sin resultados para «X».</p>
+            </div>
+
+            <!-- Temáticas populares: se ocultan con una búsqueda activa (AC-B03). -->
+            <div id="books-catalog-genres" class="books-genres">
+              <h3 class="books-panel__subtitle">Explorar por temática</h3>
+              <ul class="books-genres__list">
+                <li><button class="books-chip" type="button" data-book-role="chip" data-subject-id="science-fiction" data-subject="Science fiction">Ciencia ficción</button></li>
+                <li><button class="books-chip" type="button" data-book-role="chip" data-subject-id="fantasy" data-subject="Fantasy">Fantasía</button></li>
+                <li><button class="books-chip" type="button" data-book-role="chip" data-subject-id="mystery" data-subject="Mystery and detective stories">Misterio</button></li>
+                <li><button class="books-chip" type="button" data-book-role="chip" data-subject-id="romance" data-subject="Romance">Romance</button></li>
+                <li><button class="books-chip" type="button" data-book-role="chip" data-subject-id="history" data-subject="History">Historia</button></li>
+                <li><button class="books-chip" type="button" data-book-role="chip" data-subject-id="biography" data-subject="Biography">Biografía</button></li>
+                <li><button class="books-chip" type="button" data-book-role="chip" data-subject-id="horror" data-subject="Horror tales">Terror</button></li>
+                <li><button class="books-chip" type="button" data-book-role="chip" data-subject-id="poetry" data-subject="Poetry">Poesía</button></li>
+                <li><button class="books-chip" type="button" data-book-role="chip" data-subject-id="philosophy" data-subject="Philosophy">Filosofía</button></li>
+                <li><button class="books-chip" type="button" data-book-role="chip" data-subject-id="comics" data-subject="Comics and graphic novels">Cómics</button></li>
+                <li><button class="books-chip" type="button" data-book-role="chip" data-subject-id="young-adult" data-subject="Young adult fiction">Young adult</button></li>
+                <li><button class="books-chip" type="button" data-book-role="chip" data-subject-id="cooking" data-subject="Cooking">Cocina</button></li>
+                <li><button class="books-chip" type="button" data-book-role="chip" data-subject-id="travel" data-subject="Travel">Viajes</button></li>
+                <li><button class="books-chip" type="button" data-book-role="chip" data-subject-id="art" data-subject="Art">Arte</button></li>
+                <li><button class="books-chip" type="button" data-book-role="chip" data-subject-id="science" data-subject="Science">Ciencia</button></li>
+              </ul>
+            </div>
+          </section>
+
+          <!-- UI-B05: mi biblioteca (buscador, filtros combinables y orden). -->
+          <section id="books-panel-library" class="books-panel" role="tabpanel" aria-labelledby="books-tab-library" tabindex="0" hidden>
+            <div class="books-filters" role="group" aria-label="Filtros de la biblioteca">
+              <div class="books-field">
+                <label class="books-label" for="books-library-search">Buscar en mi biblioteca</label>
+                <input id="books-library-search" class="books-input" type="search" name="libraryQuery" placeholder="Busca por título, autor, saga o ISBN" autocomplete="off">
+              </div>
+              <div class="books-field">
+                <label class="books-label" for="books-library-status">Estado</label>
+                <!-- «Todos» = sin filtro de estado (seudofiltro «all» de ALG-B02);
+                     «Favoritos» = pseudofiltro `isFavorite == true`. -->
+                <select id="books-library-status" class="books-input" name="status">
+                  <option value="" selected>Todos</option>
+                  <option value="to_read">Pendiente</option>
+                  <option value="reading">Leyendo</option>
+                  <option value="read">Leído</option>
+                  <option value="abandoned">Abandonado</option>
+                  <option value="wishlist">Lista de deseos</option>
+                  <option value="favorites">Favoritos</option>
+                </select>
+              </div>
+              <div class="books-field">
+                <label class="books-label" for="books-library-format">Formato</label>
+                <!-- «Todos» + las etiquetas de `FORMAT_LABELS` (UI-B11). -->
+                <select id="books-library-format" class="books-input" name="format">
+                  <option value="" selected>Todos</option>
+                  <option value="physical">Físico</option>
+                  <option value="ebook">Digital / Ebook</option>
+                  <option value="audiobook">Audiolibro</option>
+                </select>
+              </div>
+              <div class="books-field">
+                <label class="books-label" for="books-library-owned">Propiedad</label>
+                <select id="books-library-owned" class="books-input" name="owned">
+                  <option value="" selected>Todos</option>
+                  <option value="owned">En propiedad</option>
+                  <option value="not-owned">Sin propiedad</option>
+                </select>
+              </div>
+              <div class="books-field">
+                <label class="books-label" for="books-library-genre">Género</label>
+                <!-- «Todos» + los géneros presentes, con las etiquetas de
+                     `BOOK_GENRE_LABELS_ES` (js/books/booksState.js, UI-B11). -->
+                <select id="books-library-genre" class="books-input" name="genre">
+                  <option value="">Todos</option>
+                </select>
+              </div>
+              <div class="books-field">
+                <label class="books-label" for="books-library-collection">Estantería</label>
+                <!-- «Todas» + los nombres de las estanterías del usuario (DB-B03). -->
+                <select id="books-library-collection" class="books-input" name="collection">
+                  <option value="">Todas</option>
+                </select>
+              </div>
+              <div class="books-field">
+                <label class="books-label" for="books-library-sort">Ordenar por</label>
+                <!-- Las 8 claves de ALG-B02, con «Fecha de añadido» por defecto. -->
+                <select id="books-library-sort" class="books-input" name="sort">
+                  <option value="addedAt" selected>Fecha de añadido</option>
+                  <option value="finishedAt">Fecha de finalizado</option>
+                  <option value="progress">Progreso (%)</option>
+                  <option value="userRating">Mi puntuación</option>
+                  <option value="externalRating">Nota externa</option>
+                  <option value="publishYear">Año de publicación</option>
+                  <option value="author">Autor</option>
+                  <option value="title">Título (A-Z)</option>
+                </select>
+              </div>
+              <div class="books-field books-field--actions">
+                <button id="books-library-clear" class="btn btn--secondary" type="button">Limpiar filtros</button>
+              </div>
+            </div>
+
+            <p id="books-library-count" class="books-count">0 libros</p>
+            <p id="books-library-error" class="books-message books-message--error" role="alert" hidden></p>
+            <div id="books-library-grid" class="books-grid"></div>
+            <p id="books-library-empty" class="books-empty" hidden>No hay libros que coincidan con los filtros.</p>
+          </section>
+
+          <!-- UI-B09: mis estanterías. -->
+          <section id="books-panel-collections" class="books-panel" role="tabpanel" aria-labelledby="books-tab-collections" tabindex="0" hidden>
+            <form id="books-collections-form" class="books-form">
+              <h3 class="books-panel__subtitle">Nueva estantería</h3>
+              <div class="books-field">
+                <label class="books-label" for="books-collection-name">Nombre</label>
+                <input id="books-collection-name" class="books-input" type="text" name="name" maxlength="60" required>
+              </div>
+              <div class="books-field">
+                <label class="books-label" for="books-collection-description">Descripción</label>
+                <textarea id="books-collection-description" class="books-input" name="description" rows="2" maxlength="300"></textarea>
+              </div>
+              <div class="books-field books-field--actions">
+                <button id="books-collection-submit" class="btn" type="submit">Crear estantería</button>
+              </div>
+            </form>
+
+            <p id="books-collections-empty" class="books-empty">Aún no tienes estanterías.</p>
+            <ul id="books-collections-list" class="books-collections"></ul>
+          </section>
+
+          <!-- UI-B10: alta manual de libros (sin conexión o sin resultados). -->
+          <form id="books-manual-form" class="books-form books-form--manual" hidden>
+            <h3 class="books-panel__subtitle">Añadir libro manualmente</h3>
+            <div class="books-field">
+              <label class="books-label" for="books-manual-title">Título (obligatorio)</label>
+              <input id="books-manual-title" class="books-input" type="text" name="title" maxlength="300" required>
+            </div>
+            <div class="books-field">
+              <label class="books-label" for="books-manual-author">Autor (opcional)</label>
+              <input id="books-manual-author" class="books-input" type="text" name="authors" maxlength="300">
+            </div>
+            <div class="books-field">
+              <label class="books-label" for="books-manual-isbn">ISBN (opcional)</label>
+              <input id="books-manual-isbn" class="books-input" type="text" name="isbn" placeholder="978…" inputmode="numeric" autocomplete="off">
+            </div>
+            <div class="books-field">
+              <label class="books-label" for="books-manual-pages">Páginas (opcional)</label>
+              <input id="books-manual-pages" class="books-input" type="number" name="totalPages" min="1" max="10000" step="1" inputmode="numeric">
+            </div>
+            <div class="books-field">
+              <label class="books-label" for="books-manual-year">Año de publicación (opcional)</label>
+              <input id="books-manual-year" class="books-input" type="number" name="publishYear" min="0" max="2100" step="1" inputmode="numeric">
+            </div>
+            <div class="books-field">
+              <label class="books-label" for="books-manual-status">Estado</label>
+              <!-- Los 5 estados internos con su etiqueta en español (UI-B11). -->
+              <select id="books-manual-status" class="books-input" name="status">
+                <option value="to_read" selected>Pendiente</option>
+                <option value="reading">Leyendo</option>
+                <option value="read">Leído</option>
+                <option value="abandoned">Abandonado</option>
+                <option value="wishlist">Lista de deseos</option>
+              </select>
+            </div>
+            <div class="books-field">
+              <label class="books-label" for="books-manual-format">Formato</label>
+              <!-- «Sin especificar» = `format: null` (UI-B11, D-B13). -->
+              <select id="books-manual-format" class="books-input" name="format">
+                <option value="" selected>Sin especificar</option>
+                <option value="physical">Físico</option>
+                <option value="ebook">Digital / Ebook</option>
+                <option value="audiobook">Audiolibro</option>
+              </select>
+            </div>
+            <!-- Aviso de ISBN no encontrado (ALG-B05): la alta manual sigue operativa. -->
+            <p id="books-isbn-error" class="books-message books-message--error" role="alert" hidden>No encontramos ningún libro con ese ISBN. Puedes añadirlo manualmente.</p>
+            <p id="books-manual-error" class="books-message books-message--error" role="alert" hidden></p>
+            <div class="books-field books-field--actions">
+              <button id="books-manual-submit" class="btn" type="submit">Guardar libro</button>
+            </div>
+          </form>
+
+          <!-- =============================================================
+               UI-B06: ficha de libro en un `<dialog>` nativo. El diálogo
+               gestiona ESC y la capa modal; el foco inicial va al título
+               (`#book-detail-title`, `tabindex="-1"`). El bloque de notas
+               y citas (UI-B07) vive dentro de la ficha.
+               ============================================================= -->
+          <dialog id="book-detail" class="book-detail" aria-labelledby="book-detail-title">
+            <div class="book-detail__header">
+              <div class="book-detail__headline">
+                <img id="book-detail-cover" class="book-detail__cover" alt="" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" hidden>
+                <div class="book-detail__headline-text">
+                  <h2 id="book-detail-title" class="book-detail__title" tabindex="-1">Cargando…</h2>
+                  <p id="book-detail-subtitle" class="book-detail__subtitle"></p>
+                  <p id="book-detail-authors" class="book-detail__authors"></p>
+                  <p class="book-detail__facts">
+                    <span id="book-detail-year" class="book-detail__year"></span>
+                    <span id="book-detail-publisher" class="book-detail__publisher"></span>
+                    <span id="book-detail-pages" class="book-detail__pages"></span>
+                    <span id="book-detail-language" class="book-detail__language"></span>
+                  </p>
+                  <!-- «ISBN-13: … · ISBN-10: …» (oculto si no hay ISBN). -->
+                  <p id="book-detail-isbn" class="book-detail__isbn" hidden></p>
+                  <!-- «Saga {name} · Libro {n}»: se oculta si no hay saga. -->
+                  <p id="book-detail-series" class="book-detail__series" hidden></p>
+                  <p id="book-detail-genres" class="book-detail__genres"></p>
+                  <p id="book-detail-external-rating" class="book-detail__external-rating">—</p>
+                </div>
+              </div>
+              <button id="book-detail-close" class="btn btn--secondary" type="button">Cerrar</button>
+            </div>
+
+            <div class="book-detail__body">
+              <!-- Bloque «catálogo»: metadatos de Open Library / Google Books. -->
+              <section class="book-detail__block" aria-labelledby="book-detail-info-heading">
+                <h3 id="book-detail-info-heading" class="sr-only">Datos del libro</h3>
+                <p id="book-detail-description" class="book-detail__description"></p>
+                <p class="book-detail__links">
+                  <!-- El enlace se oculta si no hay `catalogUrl` (AC-B04). -->
+                  <a id="book-detail-ol-link" class="btn btn--secondary" href="#" target="_blank" rel="noopener noreferrer" hidden>Ver en Open Library</a>
+                </p>
+              </section>
+
+              <!-- Bloque «seguimiento»: estado, favorito, propiedad, formato, progreso y relecturas. -->
+              <section class="book-detail__block" aria-labelledby="book-detail-tracking-heading">
+                <h3 id="book-detail-tracking-heading" class="book-detail__subtitle">Seguimiento</h3>
+
+                <div class="book-detail__row">
+                  <div class="books-field">
+                    <label class="books-label" for="book-detail-status">Estado</label>
+                    <select id="book-detail-status" class="books-input" name="status">
+                      <option value="to_read">Pendiente</option>
+                      <option value="reading">Leyendo</option>
+                      <option value="read">Leído</option>
+                      <option value="abandoned">Abandonado</option>
+                      <option value="wishlist">Lista de deseos</option>
+                    </select>
+                  </div>
+                  <div class="books-field">
+                    <span class="books-label" id="book-detail-favorite-label">Favorito</span>
+                    <button id="book-detail-favorite" class="btn btn--secondary" type="button" aria-pressed="false" aria-labelledby="book-detail-favorite-label">
+                      <span aria-hidden="true">★</span>
+                      <span data-book-role="favorite-label">Marcar como favorito</span>
+                    </button>
+                  </div>
+                  <div class="books-field">
+                    <label class="books-checkbox">
+                      <input id="book-detail-owned" type="checkbox" name="owned">
+                      Lo tengo
+                    </label>
+                  </div>
+                  <div class="books-field">
+                    <label class="books-label" for="book-detail-format">Formato</label>
+                    <select id="book-detail-format" class="books-input" name="format">
+                      <option value="">Sin especificar</option>
+                      <option value="physical">Físico</option>
+                      <option value="ebook">Digital / Ebook</option>
+                      <option value="audiobook">Audiolibro</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="book-detail__row">
+                  <div class="books-field books-field--progress">
+                    <span class="books-label" id="book-detail-progress-label">Progreso</span>
+                    <div id="book-detail-progress" class="book-detail__progress" role="progressbar" aria-labelledby="book-detail-progress-label" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                      <span class="book-detail__progress-fill" data-book-role="progress-fill"></span>
+                    </div>
+                    <span class="book-detail__progress-text" data-book-role="progress-text">0 %</span>
+                  </div>
+                  <div class="books-field">
+                    <label class="books-label" for="book-detail-current-page">Página actual</label>
+                    <input id="book-detail-current-page" class="books-input" type="number" name="currentPage" min="0" step="1" inputmode="numeric">
+                  </div>
+                  <div class="books-field">
+                    <label class="books-label" for="book-detail-total-pages">Páginas totales</label>
+                    <input id="book-detail-total-pages" class="books-input" type="number" name="totalPages" min="0" step="1" inputmode="numeric">
+                  </div>
+                  <div class="books-field books-field--actions">
+                    <button id="book-detail-page-apply" class="btn btn--secondary" type="button">Actualizar página</button>
+                  </div>
+                </div>
+
+                <div class="book-detail__row">
+                  <div class="books-field">
+                    <span class="books-label">Relecturas</span>
+                    <span id="book-detail-reread-count" class="book-detail__reread-count">0 relecturas</span>
+                  </div>
+                  <div class="books-field books-field--actions">
+                    <button id="book-detail-reread-inc" class="btn btn--secondary" type="button">+1 relectura</button>
+                  </div>
+                  <div class="books-field">
+                    <label class="books-label" for="book-detail-started">Fecha de inicio</label>
+                    <input id="book-detail-started" class="books-input" type="date" name="startedAt">
+                  </div>
+                  <div class="books-field">
+                    <label class="books-label" for="book-detail-finished">Fecha de finalización</label>
+                    <input id="book-detail-finished" class="books-input" type="date" name="finishedAt">
+                  </div>
+                </div>
+
+                <div class="books-field">
+                  <label class="books-label" for="book-detail-user-rating">Mi nota (0-10, medios puntos)</label>
+                  <!-- Admite «7,5» y «7.5»; la vista valida el rango (ALG-B04). -->
+                  <input id="book-detail-user-rating" class="books-input" type="text" name="userRating" inputmode="decimal" placeholder="Sin nota" pattern="[0-9]{1,2}([.,][0-9]{1,2})?" data-min="0" data-max="10" data-step="0.5">
+                </div>
+
+                <div class="books-field">
+                  <label class="books-label" for="book-detail-review">Mi reseña</label>
+                  <textarea id="book-detail-review" class="books-input" name="userReview" rows="4" maxlength="2000"></textarea>
+                  <label class="books-checkbox">
+                    <input id="book-detail-spoilers" type="checkbox" name="hasSpoilers">
+                    Mi reseña contiene spoilers
+                  </label>
+                  <div id="book-detail-spoiler-warning" class="book-detail__warning" hidden>
+                    <p class="book-detail__warning-text">Contiene spoilers</p>
+                    <button id="book-detail-spoiler-reveal" class="btn btn--secondary" type="button" data-book-role="spoiler-reveal">Mostrar reseña</button>
+                  </div>
+                </div>
+
+                <div class="books-field">
+                  <label class="books-label" for="book-detail-tags">Etiquetas (separadas por comas)</label>
+                  <input id="book-detail-tags" class="books-input" type="text" name="tags" maxlength="600">
+                </div>
+
+                <fieldset class="book-detail__collections">
+                  <legend class="books-label">Estanterías</legend>
+                  <!-- Un checkbox por estantería del usuario (DB-B03). -->
+                  <div id="book-detail-collections" class="book-detail__collections-list"></div>
+                </fieldset>
+
+                <!-- Aviso de cambios pendientes: visible solo con cambios sin guardar (AC-B35). -->
+                <p id="book-detail-dirty-warning" class="book-detail__warning" hidden>Cambios sin guardar</p>
+
+                <div class="book-detail__actions">
+                  <button id="book-detail-save" class="btn" type="button">Guardar</button>
+                  <button id="book-detail-refresh" class="btn btn--secondary" type="button">Actualizar datos</button>
+                  <!-- El borrado pide confirmación con «¿Eliminar este libro de tu biblioteca?» (AC-B35). -->
+                  <button id="book-detail-delete" class="btn btn--danger" type="button">Eliminar</button>
+                </div>
+              </section>
+
+              <!-- =========================================================
+                   UI-B07: bloque «Notas y Citas» dentro de la ficha.
+                   Las notas se cargan de forma perezosa al abrir la ficha
+                   (ALG-B08, AC-B39).
+                   ========================================================= -->
+              <section id="book-detail-notes" class="book-detail__block book-detail__block--notes" aria-labelledby="book-detail-notes-heading">
+                <div class="book-detail__row book-detail__row--actions">
+                  <h3 id="book-detail-notes-heading" class="book-detail__subtitle">Notas y Citas</h3>
+                  <p id="book-detail-notes-count" class="book-detail__notes-count">0 notas</p>
+                </div>
+
+                <div class="books-field">
+                  <label class="books-label" for="book-detail-notes-filter">Filtrar notas</label>
+                  <select id="book-detail-notes-filter" class="books-input" name="notesFilter">
+                    <option value="all" selected>Todas</option>
+                    <option value="favorites">Citas favoritas</option>
+                  </select>
+                </div>
+
+                <p id="book-detail-notes-error" class="books-message books-message--error" role="alert" hidden>No se pudieron cargar las notas. Inténtalo de nuevo.</p>
+                <p id="book-detail-notes-empty" class="books-empty" hidden>Todavía no hay notas ni citas en este libro.</p>
+                <p id="book-detail-notes-filter-empty" class="books-empty" hidden>No hay citas favoritas todavía.</p>
+
+                <!-- Filas `<article class="note-row">` (UI-B08). -->
+                <div id="book-detail-notes-list" class="books-notes"></div>
+
+                <form id="book-detail-note-form" class="books-form books-form--note">
+                  <h4 class="book-detail__subtitle">Añadir nota o cita</h4>
+                  <div class="books-field">
+                    <label class="books-label" for="book-detail-note-page">Página (opcional)</label>
+                    <input id="book-detail-note-page" class="books-input" type="number" name="pageNumber" min="1" step="1" inputmode="numeric" placeholder="Página">
+                  </div>
+                  <div class="books-field">
+                    <label class="books-label" for="book-detail-note-chapter">Capítulo o sección (opcional)</label>
+                    <input id="book-detail-note-chapter" class="books-input" type="text" name="chapter" maxlength="120" placeholder="Capítulo o sección">
+                  </div>
+                  <div class="books-field">
+                    <label class="books-label" for="book-detail-note-quote">Cita textual</label>
+                    <textarea id="book-detail-note-quote" class="books-input" name="quote" rows="3" maxlength="2000" placeholder="Cita textual"></textarea>
+                  </div>
+                  <div class="books-field">
+                    <label class="books-label" for="book-detail-note-comment">Comentario personal</label>
+                    <textarea id="book-detail-note-comment" class="books-input" name="comment" rows="3" maxlength="2000" placeholder="Comentario personal"></textarea>
+                  </div>
+                  <p id="book-detail-note-error" class="books-message books-message--error" role="alert" hidden>Escribe una cita o un comentario.</p>
+                  <div class="books-field books-field--actions">
+                    <button id="book-detail-note-submit" class="btn" type="submit">Guardar nota</button>
+                  </div>
+                </form>
+              </section>
+            </div>
+          </dialog>
+
+          <!-- =============================================================
+               Plantilla de la tarjeta de libro (UI-B04), compartida por
+               catálogo y biblioteca. Al clonarla, la vista da a cada
+               instancia ids únicos (p. ej. `book-card-open-<bookId>`)
+               para no duplicar ids y localiza los elementos por los
+               atributos `data-book-role`.
+               ============================================================= -->
+          <template id="book-card-template">
+            <article class="book-card" data-book-role="card">
+              <button id="book-card-open" class="book-card__open" type="button" data-book-role="open">
+                <img class="book-card__cover" data-book-role="cover" alt="" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" loading="lazy" decoding="async">
+                <span class="book-card__title" data-book-role="title"></span>
+                <span class="book-card__author" data-book-role="author"></span>
+                <span class="book-card__year" data-book-role="year"></span>
+                <!-- «★ 4,3 (1.205)»: solo si hay valoración externa (AC-B42). -->
+                <span class="book-card__rating" data-book-role="rating" hidden></span>
+              </button>
+              <p class="book-card__meta">
+                <!-- Badge de estado en español (UI-B11). -->
+                <span class="book-card__status" data-book-role="status"></span>
+                <span id="book-card-owned" class="book-card__owned" data-book-role="owned" hidden>En propiedad</span>
+              </p>
+              <!-- Barra de progreso: se oculta si no se conocen las páginas (AC-B12). -->
+              <div id="book-card-progress" class="book-card__progress" data-book-role="progress" hidden>
+                <span class="book-card__progress-bar" data-book-role="progress-bar" role="progressbar" aria-label="Progreso de lectura" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                  <span class="book-card__progress-fill" data-book-role="progress-fill"></span>
+                </span>
+                <span class="book-card__progress-text" data-book-role="progress-text">0 %</span>
+              </div>
+              <div class="book-card__actions">
+                <!-- Solo catálogo: alta inmediata con `status:"to_read"`; si el
+                     libro ya está en la biblioteca, la vista desactiva el
+                     botón y cambia su etiqueta a «En biblioteca» (AC-B38). -->
+                <button id="book-card-add" class="btn btn--secondary" type="button" data-book-role="add">Añadir</button>
+                <!-- Solo biblioteca: alterna `isFavorite` (AC-B18). -->
+                <button id="book-card-favorite" class="btn btn--secondary" type="button" aria-pressed="false" data-book-role="favorite" hidden>
+                  <span aria-hidden="true">★</span>
+                  <span data-book-role="favorite-label">Favorito</span>
+                </button>
+                <!-- Solo biblioteca: actualización rápida de página (AC-B40). -->
+                <div class="book-card__page" data-book-role="page-field" hidden>
+                  <label class="books-label" for="book-card-page">Página actual</label>
+                  <input id="book-card-page" class="books-input books-input--page" type="number" name="currentPage" min="0" step="1" inputmode="numeric" placeholder="Página" data-book-role="page">
+                  <button class="btn btn--secondary" type="button" aria-label="Guardar la página actual" data-book-role="page-apply">Guardar página</button>
+                </div>
+              </div>
+            </article>
+          </template>
+
+          <!-- =============================================================
+               Plantilla de la fila de nota/cita (UI-B08). Al clonarla, la
+               vista da a cada instancia ids únicos (p. ej.
+               `note-row-favorite-<noteId>`) y localiza los elementos por
+               los atributos `data-book-role`.
+               ============================================================= -->
+          <template id="book-note-row-template">
+            <article class="note-row" data-book-role="note">
+              <p class="note-row__head">
+                <span id="note-row-page" class="note-row__page" data-book-role="page">Sin página</span>
+                <span id="note-row-chapter" class="note-row__chapter" data-book-role="chapter"></span>
+              </p>
+              <p id="note-row-quote" class="note-row__quote" data-book-role="quote"></p>
+              <p id="note-row-comment" class="note-row__comment" data-book-role="comment"></p>
+              <div class="note-row__actions">
+                <button id="note-row-favorite" class="btn btn--secondary" type="button" aria-pressed="false" aria-label="Marcar la cita como favorita" data-book-role="favorite">
+                  <span aria-hidden="true">★</span>
+                </button>
+                <button id="note-row-delete" class="btn btn--danger" type="button" data-book-role="delete">Eliminar</button>
+              </div>
+            </article>
+          </template>
+
+          <!-- =============================================================
+               Plantilla de una estantería (UI-B09): nombre, recuento y
+               acciones. Al clonarla, la vista da a cada instancia ids
+               únicos (p. ej. `books-collection-open-<collectionId>`) para
+               no duplicar ids y localiza los elementos por los atributos
+               `data-book-role`.
+               ============================================================= -->
+          <template id="book-collection-item-template">
+            <li id="books-collection-item" class="books-collection" data-book-role="collection-item">
+              <div class="books-collection__data">
+                <p class="books-collection__name" data-book-role="collection-name"></p>
+                <p class="books-collection__count" data-book-role="collection-count">0 libros</p>
+                <p class="books-collection__description" data-book-role="collection-description"></p>
+              </div>
+              <div class="books-collection__actions">
+                <button id="books-collection-open" class="btn btn--secondary" type="button" data-book-role="collection-open">Ver libros</button>
+                <!-- Renombrar también permite editar la descripción (UI-B09). -->
+                <button id="books-collection-rename" class="btn btn--secondary" type="button" data-book-role="collection-rename">Renombrar</button>
+                <button id="books-collection-delete" class="btn btn--danger" type="button" data-book-role="collection-delete">Eliminar</button>
+              </div>
+            </li>
+          </template>
+        </section>
+
+        <!-- =============================================================
+             Sección de vinilos (UI-V01..UI-V11).
+             Esqueleto en HTML: los datos los inyecta
+             `js/vinyls/vinylsView.js`. Todos los ids de la tabla de
+             UI-V01..UI-V11 son estables (REQ-C2) y no deben renombrarse.
+             ============================================================= -->
+        <section id="vinyls-section" class="vinyls-section" hidden aria-labelledby="vinyls-heading">
+          <header class="vinyls-section__header">
+            <h2 id="vinyls-heading" class="vinyls-section__title">Vinilos</h2>
+          </header>
+
+          <!-- UI-V02: barra de estadísticas, siempre visible sobre las pestañas. -->
+          <section id="vinyls-stats" class="vinyls-stats" aria-labelledby="vinyls-stats-heading">
+            <h3 id="vinyls-stats-heading" class="sr-only">Estadísticas de vinilos</h3>
+            <dl class="vinyls-stats__list">
+              <div class="vinyls-stats__item">
+                <dt class="vinyls-stats__label">En colección</dt>
+                <dd id="vinyls-stats-owned" class="vinyls-stats__value">—</dd>
+              </div>
+              <div class="vinyls-stats__item">
+                <dt class="vinyls-stats__label">Lista de deseos</dt>
+                <dd id="vinyls-stats-wishlist" class="vinyls-stats__value">—</dd>
+              </div>
+              <div class="vinyls-stats__item">
+                <dt class="vinyls-stats__label">Inversión total</dt>
+                <dd id="vinyls-stats-invested" class="vinyls-stats__value">—</dd>
+              </div>
+              <div class="vinyls-stats__item">
+                <dt class="vinyls-stats__label">Precio medio</dt>
+                <dd id="vinyls-stats-avg-price" class="vinyls-stats__value">—</dd>
+              </div>
+              <div class="vinyls-stats__item">
+                <dt class="vinyls-stats__label">Disco más caro</dt>
+                <dd id="vinyls-stats-max" class="vinyls-stats__value">—</dd>
+              </div>
+              <div class="vinyls-stats__item">
+                <dt class="vinyls-stats__label">Canciones</dt>
+                <dd id="vinyls-stats-tracks" class="vinyls-stats__value">—</dd>
+              </div>
+              <div class="vinyls-stats__item">
+                <dt class="vinyls-stats__label">Mi nota media</dt>
+                <dd id="vinyls-stats-avg-rating" class="vinyls-stats__value">—</dd>
+              </div>
+            </dl>
+          </section>
+
+          <!-- UI-V01: pestañas de la sección (excluyentes entre sí). -->
+          <div class="vinyls-tabs" role="tablist" aria-label="Secciones de vinilos">
+            <button id="vinyls-tab-catalog" class="vinyls-tab" type="button" role="tab" aria-selected="true" aria-controls="vinyls-panel-catalog">Explorar catálogo</button>
+            <button id="vinyls-tab-collection" class="vinyls-tab" type="button" role="tab" aria-selected="false" aria-controls="vinyls-panel-collection" tabindex="-1">Mi Colección</button>
+            <button id="vinyls-tab-collections" class="vinyls-tab" type="button" role="tab" aria-selected="false" aria-controls="vinyls-panel-collections" tabindex="-1">Mis Estanterías</button>
+          </div>
+
+          <!-- UI-V03: explorar catálogo (búsqueda instantánea + alta manual). -->
+          <section id="vinyls-panel-catalog" class="vinyls-panel" role="tabpanel" aria-labelledby="vinyls-tab-catalog" tabindex="0">
+            <div class="vinyls-search">
+              <label class="vinyls-label" for="vinyls-catalog-search">Buscar en el catálogo</label>
+              <!-- Buscador instantáneo: debounce 300 ms y mínimo 2 caracteres
+                   (un código de barras de 8–14 dígitos busca al llegar a su
+                   longitud). -->
+              <input id="vinyls-catalog-search" class="vinyls-input" type="search" name="catalogQuery" placeholder="Busca por artista, título, nº de catálogo o código de barras (mínimo 2 caracteres)" autocomplete="off" minlength="2">
+            </div>
+
+            <!-- Aviso informativo: Discogs es un enriquecimiento opcional. -->
+            <p id="vinyls-mb-warning" class="vinyls-message vinyls-message--warning" role="status" hidden>Discogs no está configurado: se usa MusicBrainz.</p>
+
+            <p id="vinyls-catalog-error" class="vinyls-message vinyls-message--error" role="alert" hidden></p>
+
+            <!-- Con búsqueda activa se muestran los resultados. -->
+            <div id="vinyls-catalog-results" class="vinyls-panel__results" hidden>
+              <h3 class="vinyls-panel__subtitle">Resultados de la búsqueda</h3>
+              <div id="vinyls-catalog-grid" class="vinyls-grid"></div>
+              <p id="vinyls-catalog-empty" class="vinyls-empty" hidden>Sin resultados para «X».</p>
+            </div>
+
+            <!-- Alta manual: operativa aunque el catálogo no responda. -->
+            <div class="vinyls-field vinyls-field--actions">
+              <button id="vinyls-manual-open" class="btn btn--secondary" type="button">Añadir manualmente</button>
+            </div>
+          </section>
+
+          <!-- UI-V05: mi colección (buscador, filtros combinables y orden). -->
+          <section id="vinyls-panel-collection" class="vinyls-panel" role="tabpanel" aria-labelledby="vinyls-tab-collection" tabindex="0" hidden>
+            <div class="vinyls-filters" role="group" aria-label="Filtros de la colección">
+              <div class="vinyls-field">
+                <label class="vinyls-label" for="vinyls-collection-search">Buscar en mi colección</label>
+                <input id="vinyls-collection-search" class="vinyls-input" type="search" name="collectionQuery" placeholder="Busca por artista, título, sello, nº de catálogo, código de barras o canción" autocomplete="off">
+              </div>
+              <div class="vinyls-field">
+                <label class="vinyls-label" for="vinyls-collection-status">Estado</label>
+                <!-- «all» = sin filtro de estado (ALG-V02); «favorites» = el
+                     pseudofiltro `isFavorite == true`. -->
+                <select id="vinyls-collection-status" class="vinyls-input" name="status">
+                  <option value="all" selected>Todos</option>
+                  <option value="owned">En colección</option>
+                  <option value="wishlist">Lista de deseos</option>
+                  <option value="ordered">Pedido / En camino</option>
+                  <option value="sold">Vendido</option>
+                  <option value="favorites">Favoritos</option>
+                </select>
+              </div>
+              <div class="vinyls-field">
+                <label class="vinyls-label" for="vinyls-collection-format">Formato</label>
+                <!-- «Todos» + `VINYL_FORMAT_LABELS` (UI-V12); «none» = disco
+                     sin formato especificado. -->
+                <select id="vinyls-collection-format" class="vinyls-input" name="format">
+                  <option value="all" selected>Todos</option>
+                  <option value="LP">LP</option>
+                  <option value="2xLP">2×LP</option>
+                  <option value="12&quot;">12" (maxi)</option>
+                  <option value="7&quot;">7" (single)</option>
+                  <option value="EP">EP</option>
+                  <option value="none">Sin especificar</option>
+                </select>
+              </div>
+              <div class="vinyls-field">
+                <label class="vinyls-label" for="vinyls-collection-decade">Década</label>
+                <!-- «Todas» + `DECADE_OPTIONS` (1960s–2020s). -->
+                <select id="vinyls-collection-decade" class="vinyls-input" name="decade">
+                  <option value="all" selected>Todas</option>
+                  <option value="1960s">1960s</option>
+                  <option value="1970s">1970s</option>
+                  <option value="1980s">1980s</option>
+                  <option value="1990s">1990s</option>
+                  <option value="2000s">2000s</option>
+                  <option value="2010s">2010s</option>
+                  <option value="2020s">2020s</option>
+                </select>
+              </div>
+              <div class="vinyls-field">
+                <label class="vinyls-label" for="vinyls-collection-collection">Estantería</label>
+                <!-- «Todas» + los nombres de las estanterías del usuario (DB-V03). -->
+                <select id="vinyls-collection-collection" class="vinyls-input" name="collection">
+                  <option value="all" selected>Todas</option>
+                </select>
+              </div>
+              <div class="vinyls-field">
+                <label class="vinyls-label" for="vinyls-collection-sort">Ordenar por</label>
+                <!-- Las 7 claves de ALG-V02, con «Fecha de añadido» por defecto. -->
+                <select id="vinyls-collection-sort" class="vinyls-input" name="sort">
+                  <option value="addedAt" selected>Fecha de añadido</option>
+                  <option value="releaseYear">Año de lanzamiento</option>
+                  <option value="purchasePrice">Precio pagado</option>
+                  <option value="estimatedValue">Valor estimado</option>
+                  <option value="userRating">Mi puntuación</option>
+                  <option value="artist">Artista (A-Z)</option>
+                  <option value="title">Título (A-Z)</option>
+                </select>
+              </div>
+              <div class="vinyls-field vinyls-field--actions">
+                <button id="vinyls-collection-clear" class="btn btn--secondary" type="button">Limpiar filtros</button>
+              </div>
+            </div>
+
+            <p id="vinyls-collection-count" class="vinyls-count">0 vinilos</p>
+            <p id="vinyls-collection-error" class="vinyls-message vinyls-message--error" role="alert" hidden></p>
+            <div id="vinyls-collection-grid" class="vinyls-grid"></div>
+            <p id="vinyls-collection-empty" class="vinyls-empty" hidden>Tu colección está vacía. Explora el catálogo o añade un disco manualmente.</p>
+          </section>
+
+          <!-- UI-V10: mis estanterías. -->
+          <section id="vinyls-panel-collections" class="vinyls-panel" role="tabpanel" aria-labelledby="vinyls-tab-collections" tabindex="0" hidden>
+            <form id="vinyls-collections-form" class="vinyls-form">
+              <h3 class="vinyls-panel__subtitle">Nueva estantería</h3>
+              <div class="vinyls-field">
+                <label class="vinyls-label" for="vinyls-collection-name">Nombre</label>
+                <input id="vinyls-collection-name" class="vinyls-input" type="text" name="name" maxlength="60" required>
+              </div>
+              <div class="vinyls-field">
+                <label class="vinyls-label" for="vinyls-collection-description">Descripción</label>
+                <textarea id="vinyls-collection-description" class="vinyls-input" name="description" rows="2" maxlength="300"></textarea>
+              </div>
+              <div class="vinyls-field vinyls-field--actions">
+                <button id="vinyls-collection-submit" class="btn" type="submit">Crear estantería</button>
+              </div>
+            </form>
+
+            <p id="vinyls-collections-empty" class="vinyls-empty">Aún no tienes estanterías.</p>
+            <ul id="vinyls-collections-list" class="vinyls-collections"></ul>
+          </section>
+
+          <!-- =============================================================
+               UI-V06: ficha de vinilo en un `<dialog>` nativo. El diálogo
+               gestiona ESC y la capa modal; el foco inicial va al título
+               (`#vinyl-detail-title`, `tabindex="-1"`). Los bloques
+               «Notas del Vinilo» (UI-V07) y «Tracklist» (UI-V09) viven
+               dentro de la ficha.
+               ============================================================= -->
+          <dialog id="vinyl-detail" class="vinyl-detail" aria-labelledby="vinyl-detail-title">
+            <div class="vinyl-detail__header">
+              <div class="vinyl-detail__headline">
+                <img id="vinyl-detail-cover" class="vinyl-detail__cover" alt="" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" hidden>
+                <div class="vinyl-detail__headline-text">
+                  <h2 id="vinyl-detail-title" class="vinyl-detail__title" tabindex="-1">Cargando…</h2>
+                  <p id="vinyl-detail-artist" class="vinyl-detail__artist"></p>
+                  <p class="vinyl-detail__facts">
+                    <span id="vinyl-detail-year" class="vinyl-detail__year"></span>
+                    <!-- «LP · 33⅓ rpm»: se oculta si no hay formato. -->
+                    <span id="vinyl-detail-format" class="vinyl-detail__format" hidden></span>
+                    <span id="vinyl-detail-country" class="vinyl-detail__country" hidden></span>
+                  </p>
+                  <!-- «Sello: … · Cat. nº: …»: se oculta si ambos son `null`. -->
+                  <p id="vinyl-detail-label" class="vinyl-detail__label" hidden></p>
+                  <!-- «Código de barras: …»: se oculta si es `null`. -->
+                  <p id="vinyl-detail-barcode" class="vinyl-detail__barcode" hidden></p>
+                  <!-- Géneros: se oculta si la lista está vacía. -->
+                  <p id="vinyl-detail-genres" class="vinyl-detail__genres" hidden></p>
+                  <p class="vinyl-detail__links">
+                    <!-- El enlace se oculta si no hay `catalogUrl` (AC-V04). -->
+                    <a id="vinyl-detail-catalog-link" class="btn btn--secondary" href="#" target="_blank" rel="noopener noreferrer" hidden>Ver en Discogs</a>
+                  </p>
+                </div>
+              </div>
+              <button id="vinyl-detail-close" class="btn btn--secondary" type="button">Cerrar</button>
+            </div>
+
+            <div class="vinyl-detail__body">
+              <!-- Bloque «catálogo»: metadatos de Discogs / MusicBrainz. -->
+              <section class="vinyl-detail__block" aria-labelledby="vinyl-detail-info-heading">
+                <h3 id="vinyl-detail-info-heading" class="sr-only">Datos del vinilo</h3>
+              </section>
+
+              <!-- Bloque «seguimiento e inventario»: estado, favorito,Goldmine,
+                   estanterías, precio, nota y reseña. -->
+              <section class="vinyl-detail__block" aria-labelledby="vinyl-detail-tracking-heading">
+                <h3 id="vinyl-detail-tracking-heading" class="vinyl-detail__subtitle">Seguimiento e inventario</h3>
+
+                <div class="vinyl-detail__row">
+                  <div class="vinyls-field">
+                    <label class="vinyls-label" for="vinyl-detail-status">Estado</label>
+                    <!-- Los 4 estados internos con su etiqueta en español (UI-V12). -->
+                    <select id="vinyl-detail-status" class="vinyls-input" name="ownershipStatus">
+                      <option value="owned" selected>En colección</option>
+                      <option value="wishlist">Lista de deseos</option>
+                      <option value="ordered">Pedido / En camino</option>
+                      <option value="sold">Vendido</option>
+                    </select>
+                  </div>
+                  <div class="vinyls-field">
+                    <span class="vinyls-label" id="vinyl-detail-favorite-label">Favorito</span>
+                    <button id="vinyl-detail-favorite" class="btn btn--secondary" type="button" aria-pressed="false" aria-labelledby="vinyl-detail-favorite-label">
+                      <span aria-hidden="true">★</span>
+                      <span data-vinyl-role="favorite-label">Marcar como favorito</span>
+                    </button>
+                  </div>
+                  <div class="vinyls-field">
+                    <label class="vinyls-label" for="vinyl-detail-condition-media">Estado del vinilo</label>
+                    <!-- Escala Goldmine M..P (UI-V12). -->
+                    <select id="vinyl-detail-condition-media" class="vinyls-input" name="conditionMedia">
+                      <option value="" selected>Sin especificar</option>
+                      <option value="M">Mint (M)</option>
+                      <option value="NM">Near Mint (NM)</option>
+                      <option value="VG+">Very Good Plus (VG+)</option>
+                      <option value="VG">Very Good (VG)</option>
+                      <option value="G+">Good Plus (G+)</option>
+                      <option value="G">Good (G)</option>
+                      <option value="F">Fair (F)</option>
+                      <option value="P">Poor (P)</option>
+                    </select>
+                  </div>
+                  <div class="vinyls-field">
+                    <label class="vinyls-label" for="vinyl-detail-condition-sleeve">Estado de la funda</label>
+                    <select id="vinyl-detail-condition-sleeve" class="vinyls-input" name="conditionSleeve">
+                      <option value="" selected>Sin especificar</option>
+                      <option value="M">Mint (M)</option>
+                      <option value="NM">Near Mint (NM)</option>
+                      <option value="VG+">Very Good Plus (VG+)</option>
+                      <option value="VG">Very Good (VG)</option>
+                      <option value="G+">Good Plus (G+)</option>
+                      <option value="G">Good (G)</option>
+                      <option value="F">Fair (F)</option>
+                      <option value="P">Poor (P)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="vinyl-detail__row">
+                  <div class="vinyls-field">
+                    <label class="vinyls-label" for="vinyl-detail-acquired">Fecha de adquisición</label>
+                    <input id="vinyl-detail-acquired" class="vinyls-input" type="date" name="acquiredAt">
+                  </div>
+                  <div class="vinyls-field">
+                    <label class="vinyls-label" for="vinyl-detail-price">Precio pagado</label>
+                    <!-- Número con coma decimal (ALG-V04). -->
+                    <input id="vinyl-detail-price" class="vinyls-input" type="number" name="purchasePrice" min="0" step="0.01" inputmode="decimal" placeholder="0,00">
+                  </div>
+                  <div class="vinyls-field">
+                    <label class="vinyls-label" for="vinyl-detail-currency">Moneda</label>
+                    <select id="vinyl-detail-currency" class="vinyls-input" name="currency">
+                      <option value="EUR" selected>EUR</option>
+                      <option value="USD">USD</option>
+                      <option value="GBP">GBP</option>
+                    </select>
+                  </div>
+                  <div class="vinyls-field">
+                    <label class="vinyls-label" for="vinyl-detail-estimated">Valor estimado</label>
+                    <input id="vinyl-detail-estimated" class="vinyls-input" type="number" name="estimatedValue" min="0" step="0.01" inputmode="decimal" placeholder="0,00">
+                  </div>
+                </div>
+
+                <div class="vinyls-field">
+                  <label class="vinyls-label" for="vinyl-detail-user-rating">Mi nota (0-10, medios puntos)</label>
+                  <input id="vinyl-detail-user-rating" class="vinyls-input" type="number" name="userRating" min="0" max="10" step="0.5" inputmode="decimal" placeholder="Sin nota">
+                </div>
+
+                <div class="vinyls-field">
+                  <label class="vinyls-label" for="vinyl-detail-review">Mi reseña</label>
+                  <textarea id="vinyl-detail-review" class="vinyls-input" name="userReview" rows="4" maxlength="2000"></textarea>
+                </div>
+
+                <div class="vinyls-field">
+                  <label class="vinyls-label" for="vinyl-detail-tags">Etiquetas (separadas por comas)</label>
+                  <input id="vinyl-detail-tags" class="vinyls-input" type="text" name="tags" maxlength="600">
+                </div>
+
+                <fieldset class="vinyl-detail__collections">
+                  <legend class="vinyls-label">Estanterías</legend>
+                  <!-- Un checkbox por estantería del usuario (DB-V03). -->
+                  <div id="vinyl-detail-collections" class="vinyl-detail__collections-list"></div>
+                </fieldset>
+
+                <!-- Aviso de cambios pendientes: visible solo con cambios sin guardar (AC-V35). -->
+                <p id="vinyl-detail-dirty-warning" class="vinyl-detail__warning" hidden>Cambios sin guardar</p>
+
+                <div class="vinyl-detail__actions">
+                  <button id="vinyl-detail-save" class="btn" type="button">Guardar</button>
+                  <button id="vinyl-detail-refresh" class="btn btn--secondary" type="button">Actualizar datos</button>
+                  <button id="vinyl-detail-edit" class="btn btn--secondary" type="button">Editar</button>
+                  <!-- El borrado pide confirmación con «¿Eliminar este vinilo de tu colección?» (AC-V34). -->
+                  <button id="vinyl-detail-delete" class="btn btn--danger" type="button">Eliminar</button>
+                </div>
+              </section>
+
+              <!-- =========================================================
+                   UI-V07: bloque «Notas del Vinilo» dentro de la ficha.
+                   Las notas se cargan de forma perezosa al abrir la ficha
+                   (ALG-V08, AC-V39).
+                   ========================================================= -->
+              <section id="vinyl-detail-notes" class="vinyl-detail__block vinyl-detail__block--notes" aria-labelledby="vinyl-detail-notes-heading">
+                <div class="vinyl-detail__row vinyl-detail__row--actions">
+                  <h3 id="vinyl-detail-notes-heading" class="vinyl-detail__subtitle">Notas del Vinilo</h3>
+                  <p id="vinyl-detail-notes-count" class="vinyl-detail__notes-count">0 notas</p>
+                </div>
+
+                <div class="vinyls-field">
+                  <label class="vinyls-label" for="vinyl-detail-notes-category-filter">Filtrar notas</label>
+                  <!-- «Todas» muestra todas; «Fijadas» solo las fijadas (ALG-V08). -->
+                  <select id="vinyl-detail-notes-category-filter" class="vinyls-input" name="notesFilter">
+                    <option value="all" selected>Todas</option>
+                    <option value="pressing">Sonido / Prensaje</option>
+                    <option value="purchase">Compra / Origen</option>
+                    <option value="listening">Escucha / General</option>
+                    <option value="pinned">Fijadas</option>
+                  </select>
+                </div>
+
+                <p id="vinyl-detail-notes-error" class="vinyls-message vinyls-message--error" role="alert" hidden>No se pudieron cargar las notas. Inténtalo de nuevo.</p>
+                <p id="vinyl-detail-notes-empty" class="vinyls-empty" hidden>Todavía no hay notas en este vinilo.</p>
+                <p id="vinyl-detail-notes-filter-empty" class="vinyls-empty" hidden>No hay notas fijadas todavía.</p>
+
+                <!-- Filas `<article class="note-row">` (UI-V08). -->
+                <div id="vinyl-detail-notes-list" class="vinyls-notes"></div>
+
+                <form id="vinyls-note-form" class="vinyls-form vinyls-form--note">
+                  <h4 class="vinyl-detail__subtitle">Añadir nota</h4>
+                  <div class="vinyls-field">
+                    <label class="vinyls-label" for="vinyls-note-category">Categoría</label>
+                    <!-- «Escucha / General» es la categoría por defecto (ALG-V08). -->
+                    <select id="vinyls-note-category" class="vinyls-input" name="category">
+                      <option value="listening" selected>Escucha / General</option>
+                      <option value="pressing">Sonido / Prensaje</option>
+                      <option value="purchase">Compra / Origen</option>
+                    </select>
+                  </div>
+                  <div class="vinyls-field">
+                    <label class="vinyls-label" for="vinyls-note-trackref">Pista (opcional)</label>
+                    <input id="vinyls-note-trackref" class="vinyls-input" type="text" name="trackRef" maxlength="12" placeholder="Pista (p. ej. A2)">
+                  </div>
+                  <div class="vinyls-field">
+                    <label class="vinyls-label" for="vinyls-note-content">Nota</label>
+                    <textarea id="vinyls-note-content" class="vinyls-input" name="content" rows="3" maxlength="2000" placeholder="Sonido distorsionado en el B2…"></textarea>
+                  </div>
+                  <p id="vinyls-note-error" class="vinyls-message vinyls-message--error" role="alert" hidden>Escribe la nota.</p>
+                  <div class="vinyls-field vinyls-field--actions">
+                    <button id="vinyls-note-submit" class="btn" type="submit">Guardar nota</button>
+                  </div>
+                </form>
+              </section>
+
+              <!-- =========================================================
+                   UI-V09: bloque «Tracklist» dentro de la ficha. El
+                   tracklist vive embebido en el documento (D-V05).
+                   ========================================================= -->
+              <section id="vinyl-detail-tracklist" class="vinyl-detail__block vinyl-detail__block--tracklist" aria-labelledby="vinyl-detail-tracklist-heading">
+                <div class="vinyl-detail__row vinyl-detail__row--actions">
+                  <h3 id="vinyl-detail-tracklist-heading" class="vinyl-detail__subtitle">Tracklist</h3>
+                  <p id="vinyl-detail-tracklist-count" class="vinyl-detail__tracklist-count">0 pistas</p>
+                  <button id="vinyl-detail-tracklist-edit" class="btn btn--secondary" type="button">Editar canciones</button>
+                </div>
+
+                <!-- Filas `<li id="vinyl-track-row">` (UI-V09). -->
+                <ul id="vinyl-detail-tracklist-list" class="vinyl-tracklist"></ul>
+                <p id="vinyl-detail-tracklist-empty" class="vinyls-empty" hidden>Sin tracklist importado. Edítalo desde el editor.</p>
+              </section>
+            </div>
+          </dialog>
+
+          <!-- =============================================================
+               UI-V11: editor de vinilo en un `<dialog>` nativo, usado
+               tanto para el alta manual como para la edición completa.
+               ============================================================= -->
+          <dialog id="vinyl-edit" class="vinyl-edit" aria-labelledby="vinyl-edit-heading">
+            <form id="vinyl-edit-form" class="vinyls-form vinyls-form--edit">
+              <h2 id="vinyl-edit-heading" class="vinyl-edit__title" tabindex="-1">Añadir o editar vinilo</h2>
+
+              <div class="vinyls-field">
+                <label class="vinyls-label" for="vinyl-edit-artist">Artista (obligatorio)</label>
+                <input id="vinyl-edit-artist" class="vinyls-input" type="text" name="artist" maxlength="300" required>
+              </div>
+              <div class="vinyls-field">
+                <label class="vinyls-label" for="vinyl-edit-title">Título (obligatorio)</label>
+                <input id="vinyl-edit-title" class="vinyls-input" type="text" name="title" maxlength="300" required>
+              </div>
+              <div class="vinyls-field">
+                <label class="vinyls-label" for="vinyl-edit-year">Año (opcional)</label>
+                <input id="vinyl-edit-year" class="vinyls-input" type="number" name="releaseYear" min="1900" max="2100" step="1" inputmode="numeric" placeholder="1973">
+              </div>
+              <div class="vinyls-field">
+                <label class="vinyls-label" for="vinyl-edit-label">Sello (opcional)</label>
+                <input id="vinyl-edit-label" class="vinyls-input" type="text" name="label" maxlength="120">
+              </div>
+              <div class="vinyls-field">
+                <label class="vinyls-label" for="vinyl-edit-catno">Nº de catálogo (opcional)</label>
+                <input id="vinyl-edit-catno" class="vinyls-input" type="text" name="catalogNumber" maxlength="60" placeholder="PCS 7018">
+              </div>
+              <div class="vinyls-field">
+                <label class="vinyls-label" for="vinyl-edit-barcode">Código de barras (opcional)</label>
+                <input id="vinyl-edit-barcode" class="vinyls-input" type="text" name="barcode" maxlength="20" placeholder="8 0076…" inputmode="numeric" autocomplete="off">
+              </div>
+              <div class="vinyls-field">
+                <label class="vinyls-label" for="vinyl-edit-format">Formato</label>
+                <!-- «Sin especificar» = `vinylFormat: null` (UI-V12, D-V01). -->
+                <select id="vinyl-edit-format" class="vinyls-input" name="vinylFormat">
+                  <option value="" selected>Sin especificar</option>
+                  <option value="LP">LP</option>
+                  <option value="2xLP">2×LP</option>
+                  <option value="12&quot;">12" (maxi)</option>
+                  <option value="7&quot;">7" (single)</option>
+                  <option value="EP">EP</option>
+                </select>
+              </div>
+              <div class="vinyls-field">
+                <label class="vinyls-label" for="vinyl-edit-rpm">Revoluciones</label>
+                <select id="vinyl-edit-rpm" class="vinyls-input" name="rpm">
+                  <option value="" selected>Sin especificar</option>
+                  <option value="33">33</option>
+                  <option value="45">45</option>
+                  <option value="78">78</option>
+                </select>
+              </div>
+              <div class="vinyls-field">
+                <label class="vinyls-label" for="vinyl-edit-country">País (opcional)</label>
+                <input id="vinyl-edit-country" class="vinyls-input" type="text" name="country" maxlength="60">
+              </div>
+              <div class="vinyls-field">
+                <label class="vinyls-label" for="vinyl-edit-genres">Géneros (separados por comas)</label>
+                <input id="vinyl-edit-genres" class="vinyls-input" type="text" name="genres" maxlength="300">
+              </div>
+              <div class="vinyls-field">
+                <label class="vinyls-label" for="vinyl-edit-cover-url">Portada (URL, opcional)</label>
+                <input id="vinyl-edit-cover-url" class="vinyls-input" type="url" name="coverUrl" maxlength="1000" autocomplete="off" placeholder="https://…">
+              </div>
+              <div class="vinyls-field">
+                <label class="vinyls-label" for="vinyl-edit-cover-file">Portada (archivo, opcional)</label>
+                <input id="vinyl-edit-cover-file" class="vinyls-input" type="file" name="coverFile" accept="image/*">
+              </div>
+
+              <!-- Previsualización en vivo de la portada (AC-V40, AC-V42). -->
+              <div class="vinyls-field">
+                <span class="vinyls-label" id="vinyl-edit-cover-preview-label">Previsualización de la portada</span>
+                <img id="vinyl-edit-cover-preview" class="vinyl-edit__cover-preview" alt="" aria-labelledby="vinyl-edit-cover-preview-label" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" hidden>
+              </div>
+              <!-- Aviso Data URL: la imagen supera el límite de 900 KB (D-V15). -->
+              <p id="vinyls-cover-error" class="vinyls-message vinyls-message--error" role="alert" hidden>La imagen es demasiado grande. Usa una de menos de 900 KB.</p>
+
+              <div class="vinyls-field">
+                <label class="vinyls-label" for="vinyl-edit-tracks-text">Canciones</label>
+                <textarea id="vinyl-edit-tracks-text" class="vinyls-input" name="tracksText" rows="6" placeholder="Pega un listado, una canción por línea"></textarea>
+              </div>
+              <div class="vinyls-field vinyls-field--actions">
+                <button id="vinyl-edit-tracks-apply" class="btn btn--secondary" type="button">Añadir canciones</button>
+                <button id="vinyl-edit-tracks-add" class="btn btn--secondary" type="button">Añadir canción</button>
+              </div>
+
+              <!-- Filas editables del tracklist (UI-V11). -->
+              <ul id="vinyl-edit-tracks-list" class="vinyls-track-edit"></ul>
+
+              <p id="vinyl-edit-error" class="vinyls-message vinyls-message--error" role="alert" hidden></p>
+
+              <div class="vinyl-edit__actions">
+                <button id="vinyl-edit-submit" class="btn" type="submit">Guardar vinilo</button>
+                <button id="vinyl-edit-cancel" class="btn btn--secondary" type="button">Cancelar</button>
+              </div>
+            </form>
+          </dialog>
+
+          <!-- =============================================================
+               Plantilla de la tarjeta de vinilo (UI-V04), compartida por
+               catálogo y colección. Al clonarla, la vista da a cada
+               instancia ids únicos (p. ej. `vinyl-card-open-<vinylId>`)
+               para no duplicar ids y localiza los elementos por los
+               atributos `data-vinyl-role`.
+               ============================================================= -->
+          <template id="vinyl-card-template">
+            <article class="vinyl-card" data-vinyl-role="card">
+              <button id="vinyl-card-open" class="vinyl-card__open" type="button" data-vinyl-role="open">
+                <!-- `onerror`: la portada rota se sustituye por el
+                     placeholder de `css/vinyls.css` (D-V06, AC-V05). -->
+                <img class="vinyl-card__cover" data-vinyl-role="cover" alt="" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" loading="lazy" decoding="async" onerror="this.dataset.missing='true'">
+                <span class="vinyl-card__artist" data-vinyl-role="artist"></span>
+                <span class="vinyl-card__title" data-vinyl-role="title"></span>
+                <span class="vinyl-card__year" data-vinyl-role="year"></span>
+              </button>
+              <p class="vinyl-card__meta">
+                <!-- Badge de estado en español (UI-V12). -->
+                <span id="vinyl-card-status" class="vinyl-card__status" data-vinyl-role="status"></span>
+                <!-- Badge de formato (`LP`, `7"`, …). -->
+                <span id="vinyl-card-format" class="vinyl-card__format" data-vinyl-role="format" hidden></span>
+                <!-- «20,00 €»: precio pagado o valor estimado (solo colección). -->
+                <span id="vinyl-card-price" class="vinyl-card__price" data-vinyl-role="price" hidden></span>
+              </p>
+              <div class="vinyl-card__actions">
+                <!-- Solo catálogo: alta inmediata con `ownershipStatus:"owned"`;
+                     si el disco ya está, la vista desactiva el botón y cambia
+                     su etiqueta a «En colección» (AC-V38). -->
+                <button id="vinyl-card-add" class="btn btn--secondary" type="button" data-vinyl-role="add">Añadir</button>
+                <!-- Solo colección: alterna `isFavorite` (AC-V18). -->
+                <button id="vinyl-card-favorite" class="btn btn--secondary" type="button" aria-pressed="false" data-vinyl-role="favorite" hidden>
+                  <span aria-hidden="true">★</span>
+                  <span data-vinyl-role="favorite-label">Favorito</span>
+                </button>
+              </div>
+            </article>
+          </template>
+
+          <!-- =============================================================
+               Plantilla de la fila de nota (UI-V08). Al clonarla, la vista
+               da a cada instancia ids únicos (p. ej.
+               `note-row-pin-<noteId>`) y localiza los elementos por los
+               atributos `data-vinyl-role`.
+               ============================================================= -->
+          <template id="vinyl-note-row-template">
+            <article class="note-row" data-vinyl-role="note">
+              <p class="note-row__head">
+                <!-- Chip de categoría (p. ej. «Sonido / Prensaje»). -->
+                <span id="note-row-category" class="note-row__category" data-vinyl-role="category"></span>
+                <!-- «Pista A2» (o nada si la nota no tiene pista). -->
+                <span id="note-row-trackref" class="note-row__trackref" data-vinyl-role="trackref"></span>
+              </p>
+              <p id="note-row-content" class="note-row__content" data-vinyl-role="content"></p>
+              <div class="note-row__actions">
+                <button id="note-row-pin" class="btn btn--secondary" type="button" aria-pressed="false" aria-label="Fijar la nota" data-vinyl-role="pin">Fijar</button>
+                <button id="note-row-delete" class="btn btn--danger" type="button" data-vinyl-role="delete">Eliminar</button>
+              </div>
+            </article>
+          </template>
+
+          <!-- =============================================================
+               Plantilla de la pista del tracklist (UI-V09). Al clonarla, la
+               vista da a cada instancia ids únicos (p. ej.
+               `track-row-title-<index>`) y localiza los elementos por los
+               atributos `data-vinyl-role`.
+               ============================================================= -->
+          <template id="vinyl-track-row-template">
+            <li id="vinyl-track-row" class="vinyl-track-row" data-vinyl-role="track">
+              <span id="track-row-position" class="vinyl-track-row__position" data-vinyl-role="position"></span>
+              <span id="track-row-title" class="vinyl-track-row__title" data-vinyl-role="title"></span>
+              <span id="track-row-duration" class="vinyl-track-row__duration" data-vinyl-role="duration"></span>
+              <button id="track-row-favorite" class="vinyl-track-row__favorite" type="button" aria-pressed="false" aria-label="Marcar la pista como favorita" data-vinyl-role="favorite">
+                <span aria-hidden="true">★</span>
+              </button>
+            </li>
+          </template>
+
+          <!-- =============================================================
+               Plantilla de la fila editable del tracklist (UI-V11). Al
+               clonarla, la vista da a cada instancia ids únicos y localiza
+               los elementos por los atributos `data-vinyl-role`.
+               ============================================================= -->
+          <template id="vinyl-track-edit-row-template">
+            <li class="vinyls-track-edit__row" data-vinyl-role="track-edit">
+              <input class="vinyls-input vinyls-track-edit__position" type="text" data-vinyl-role="track-position" aria-label="Posición" maxlength="10" placeholder="A1">
+              <input class="vinyls-input vinyls-track-edit__title" type="text" data-vinyl-role="track-title" aria-label="Título" maxlength="300" placeholder="Título">
+              <input class="vinyls-input vinyls-track-edit__duration" type="text" data-vinyl-role="track-duration" aria-label="Duración" maxlength="10" placeholder="3:45">
+              <button id="track-edit-remove" class="btn btn--danger" type="button" data-vinyl-role="track-remove">Eliminar</button>
+            </li>
+          </template>
+
+          <!-- =============================================================
+               Plantilla de una estantería (UI-V10): nombre, recuento y
+               acciones. Al clonarla, la vista da a cada instancia ids
+               únicos (p. ej. `vinyls-collection-open-<collectionId>`) para
+               no duplicar ids y localiza los elementos por los atributos
+               `data-vinyl-role`.
+               ============================================================= -->
+          <template id="vinyl-collection-item-template">
+            <li id="vinyls-collection-item" class="vinyls-collection" data-vinyl-role="collection-item">
+              <div class="vinyls-collection__data">
+                <p class="vinyls-collection__name" data-vinyl-role="collection-name"></p>
+                <p class="vinyls-collection__count" data-vinyl-role="collection-count">0 vinilos</p>
+                <p class="vinyls-collection__description" data-vinyl-role="collection-description"></p>
+              </div>
+              <div class="vinyls-collection__actions">
+                <button id="vinyls-collection-open" class="btn btn--secondary" type="button" data-vinyl-role="collection-open">Ver vinilos</button>
+                <!-- Renombrar también permite editar la descripción (UI-V10). -->
+                <button id="vinyls-collection-rename" class="btn btn--secondary" type="button" data-vinyl-role="collection-rename">Renombrar</button>
+                <button id="vinyls-collection-delete" class="btn btn--danger" type="button" data-vinyl-role="collection-delete">Eliminar</button>
               </div>
             </li>
           </template>
