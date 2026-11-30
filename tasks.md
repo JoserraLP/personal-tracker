@@ -727,18 +727,33 @@ cambio de repositorio es el export nuevo `syncSteamPlaytime`.
   fixes (restore de fetch NFR-V07 + 4 MINOR). Suite combinada 40/40 en verde.
   Cerrada; sin dependientes inmediatos (T-V21 la consume).
 - T-V18 (#185) completada: `tests/vinyls/repository-helpers.mjs` (doble
-  Firestore en memoria + mock.module de `js/firebase.js` y
-  `js/vinyls/vinylsApiClient.js`, patrón `tests/books/`) y
-  `tests/vinyls/vinylsRepository.test.mjs` (16 tests): alta manual sin red
-  (AC-V08), defaults `dg-…`/`mb-…` (AC-V09), dedup con merge (AC-V10),
-  transición `acquiredAt` idempotente (AC-V11), inmediatas vs «Guardar»
-  (AC-V15), nota con `serverTimestamp()` (AC-V20), estanterías con limpieza en
-  lote (AC-V23), caché `metadataCachedAt` sin 2ª llamada en 10 reaperturas
-  (AC-V32), backfill (AC-V36), notas perezosas 0 consultas (AC-V39), cascada
-  de notas en 1 lote (NFR-V06) y `SESSION_EXPIRED`. 1 ronda de fixes (happy
-  path rename/update AC-V23 + bucle AC-V32; LOW export `DAY_MS` eliminado).
-  Suite combinada 40/40 en verde. Cerrada; sin dependientes inmediatos
-  (T-V21 la consume).
+   Firestore en memoria + mock.module de `js/firebase.js` y
+   `js/vinyls/vinylsApiClient.js`, patrón `tests/books/`) y
+   `tests/vinyls/vinylsRepository.test.mjs` (16 tests): alta manual sin red
+   (AC-V08), defaults `dg-…`/`mb-…` (AC-V09), dedup con merge (AC-V10),
+   transición `acquiredAt` idempotente (AC-V11), inmediatas vs «Guardar»
+   (AC-V15), nota con `serverTimestamp()` (AC-V20), estanterías con limpieza en
+   lote (AC-V23), caché `metadataCachedAt` sin 2ª llamada en 10 reaperturas
+   (AC-V32), backfill (AC-V36), notas perezosas 0 consultas (AC-V39), cascada
+   de notas en 1 lote (NFR-V06) y `SESSION_EXPIRED`. 1 ronda de fixes (happy
+   path rename/update AC-V23 + bucle AC-V32; LOW export `DAY_MS` eliminado).
+   Suite combinada 40/40 en verde. Cerrada; sin dependientes inmediatos
+   (T-V21 la consume).
+- T-V20 (#187) completada: benchmark NFR-V01 en `js/vinyls/vinylsState.js`
+   (sección interna no exportada, patrón T-S15/T-G15/T-B19: 500 docs
+   sintéticos con LCG semillado, warmup + 20 reps, p95 nearest-rank, entrada
+   `VINYLS_BENCH=1`, salida en español). Valores registrados: p95
+   `computeVinylsStats` 2,97 ms, `filterVinyls` 18,87 ms, `sortVinyls`
+   21,57 ms (presupuesto ≤100 ms) y render inicial de `#vinyls-section` con
+   500 tarjetas = 775-775,5 ms en Chrome headless con repository/API
+   stubbeados (presupuesto ≤1 s; harness ad-hoc en temp, no commiteado).
+   API exportada intacta; suite `tests/vinyls/vinylsState.test.mjs` 13/13 en
+   verde (sin regresiones AC-V26, AC-V27 ni AC-V28); `node --check` OK; UTF-8
+   sin BOM. 1 ronda de fixes (1 LOW de code-reviewer: `complete` compara con
+   el parámetro `repetitions` y no con la constante). Re-review APPROVED.
+   Cerrada; liberada #188 (T-V21, última del delta). Sincronizados además los
+   estados obsoletos de T-V06..T-V10 y T-V15..T-V19 en
+   `openspec/changes/vinyls/tasks.md`.
 
 
 ## Cambio «dlc-rawg-resolve» (DLCs por título) — delta en curso
@@ -843,5 +858,5 @@ cerrarse vista y estado; T-V21 cierra el delta. Ejecución de suites:
 | T-V17 | tech-lead | `tests/vinyls/vinylsState.test.mjs` | REQ-V17, NFR-V07, AC-V10, AC-V12, AC-V13, AC-V16, AC-V26, AC-V27, AC-V28, AC-V29, AC-V33, AC-V36, AC-V41 | T-V05 | Suite `node:test` sin red: etiquetas de estado/formato/Goldmine/categorías en español (AC-V13), `parsePrice` con coma decimal, negativos y vacío (AC-V12), `parseUserRating` con medios puntos (AC-V16), dedup `barcode` → `discogsReleaseId` → `mbid` → artista+título con orden estricto (AC-V10), filtros combinados + «Limpiar filtros» (AC-V26), búsqueda por sello/catno/barcode/canción (AC-V27), 7 órdenes con nulls al final y collación `es-ES` (AC-V28), `computeVinylsStats` con valores exactos de AC-V29, moneda `es-ES` (AC-V33), «—» en colección vacía (AC-V41) y `normalizeVinylDoc` (AC-V36) | done (13/13 en verde; suite vinyls 85/85; 1 ronda de fixes LOW: bucle redundante de CONDITION_LABELS eliminado; APPROVED) |
 | T-V18 | dev-backend | `tests/vinyls/vinylsRepository.test.mjs`, `tests/vinyls/repository-helpers.mjs` | REQ-V17, NFR-V06, AC-V08, AC-V09, AC-V10, AC-V11, AC-V15, AC-V20, AC-V23, AC-V32, AC-V36, AC-V39, AC-V42 | T-V06 | `repository-helpers.mjs` con doble Firestore en memoria y `mock.module` de `js/firebase.js` + `vinylsApiClient.js` (patrón `tests/books/`): alta manual sin red (AC-V08), defaults del doc `dg-…`/`mb-…` (AC-V09), dedup con merge sin tocar lo personal (AC-V10), transición `acquiredAt` idempotente y conservación al salir de `owned` (AC-V11), inmediatas vs «Guardar» (AC-V15), nota con `createdAt=serverTimestamp()` (AC-V20), estanterías multi-asignación y limpieza en lote (AC-V23), caché `metadataCachedAt` sin 2ª llamada (AC-V32), backfill (AC-V36), notas perezosas 0 consultas (AC-V39), cascada de `notes` en 1 lote (NFR-V06) y `SESSION_EXPIRED`; suite en verde | done (1 ronda de fixes: happy path `renameCollection`/`updateCollection` con rechazo de duplicado AC-V23, bucle de 10 reaperturas de caché AC-V32, export `DAY_MS` eliminado; suite combinada 40/40 en verde) |
 | T-V19 | dev-backend | `tests/vinyls/ac-v24-nav-vinyls.test.mjs` | REQ-V17, NFR-V07, AC-V24, AC-V25 | T-V13 | Suite de navegación (patrón `tests/books/ac-b24-nav-books.test.mjs`): `#nav-vinyls` muestra `#vinyls-section` y oculta las 4 secciones previas (AC-V24), `#app-empty` se oculta y reaparece con el toggle (AC-V25), sin errores de consola; suite en verde | done (7/7 en verde: muestra `#vinyls-section`, oculta las 4 secciones previas, `aria-expanded` sincronizado, contadores mount/unmount, `#app-empty` restaurado con texto intacto, 0 errores de consola; dobles de `vinylsView` consistentes con las suites previas; code-reviewer APPROVED sin hallazgos; suite `tests/vinyls/` 92/92; UTF-8 sin BOM) |
-| T-V20 | tech-lead | `js/vinyls/vinylsState.js` (benchmark, sin cambios de API) | NFR-V01, ALG-V01, ALG-V02 | T-V05, T-V09, T-V13 | Benchmark con 500 documentos sintéticos sobre `computeVinylsStats`, `filterVinyls` y `sortVinyls`: p95 ≤100 ms (`performance.now()`, 20 repeticiones) y render inicial de `#vinyls-section` ≤1 s tras pulsar «Vinilos»; valores anotados en el PR; sin regresiones AC-V26, AC-V27 ni AC-V28; API exportada de `vinylsState.js` intacta (cierre de la cadena T-V05..T-V20) | todo |
+| T-V20 | tech-lead | `js/vinyls/vinylsState.js` (benchmark, sin cambios de API) | NFR-V01, ALG-V01, ALG-V02 | T-V05, T-V09, T-V13 | Benchmark con 500 documentos sintéticos sobre `computeVinylsStats`, `filterVinyls` y `sortVinyls`: p95 ≤100 ms (`performance.now()`, 20 repeticiones) y render inicial de `#vinyls-section` ≤1 s tras pulsar «Vinilos»; valores anotados en el PR; sin regresiones AC-V26, AC-V27 ni AC-V28; API exportada de `vinylsState.js` intacta (cierre de la cadena T-V05..T-V20) | done (p95 VINYLS_BENCH=1: stats 2,97 ms, filter 18,87 ms, sort 21,57 ms, presupuesto ≤100 ms; render inicial de `#vinyls-section` = 775-775,5 ms con 500 tarjetas en Chrome headless con repository/API stubbeados, presupuesto ≤1 s, harness ad-hoc en temp no commiteado; sección interna no exportada con LCG semillado, warmup + 20 reps y p95 nearest-rank; 1 ronda de fixes LOW —`complete` compara con el parámetro `repetitions` y no con la constante—; API exportada intacta; suite `vinylsState` 13/13 en verde; `node --check` OK; UTF-8 sin BOM) |
 | T-V21 | code-reviewer | (solo lectura) `openspec/changes/vinyls/*.md` + `git diff` | todos los `*-V*` | T-V13, T-V14, T-V15, T-V16, T-V17, T-V18, T-V19, T-V20 | Auditoría sin hallazgos abiertos de ambigüedad/testabilidad/cobertura AC (AC-V01..AC-V42 con tarea propietaria); cero inconsistencias de IDs entre specs-delta y tasks; cero tildes rotas o BOM | todo |

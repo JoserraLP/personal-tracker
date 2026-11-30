@@ -1271,3 +1271,365 @@ export function findDuplicateVinyl(snapshot, candidate) {
   );
   return match === undefined ? null : match;
 }
+
+// -------------------------------------------------------------
+// NFR-V01 — Benchmark de rendimiento (solo desarrollo)
+//
+// Mide `computeVinylsStats`, `filterVinyls` y `sortVinyls` con 500
+// documentos sintéticos: 20 repeticiones y p95 ≤ 100 ms por función.
+// No amplía la API pública del módulo: se ejecuta a mano con
+// `VINYLS_BENCH=1 node js/vinyls/vinylsState.js` y no tiene efecto
+// alguno al importar el módulo desde la vista o desde los tests.
+//
+// Valores de referencia registrados (30/11/2026, Node v24.14.1 en
+// Windows): ver la cabecera del PR de T-V20 (#187). Los valores p95
+// por función se anotan allí; el render inicial de `#vinyls-section`
+// tras pulsar «Vinilos» (≤1 s) se valida con el arnés de QA.
+// -------------------------------------------------------------
+
+/** Documentos sintéticos del benchmark (NFR-V01). */
+const BENCHMARK_DOCUMENTS = 500;
+
+/** Repeticiones del benchmark (NFR-V01). */
+const BENCHMARK_REPETITIONS = 20;
+
+/** Presupuesto de p95 en milisegundos (NFR-V01). */
+const BENCHMARK_P95_BUDGET_MS = 100;
+
+/** Géneros usados por la biblioteca sintética (DB-V01). */
+const BENCHMARK_GENRES = Object.freeze([
+  "Rock",
+  "Jazz",
+  "Pop",
+  "Soul",
+  "Funk",
+  "Clásica",
+]);
+
+/** Estados de posesión barajados en la biblioteca sintética (DB-V01). */
+const BENCHMARK_STATUSES = Object.freeze([
+  "owned",
+  "owned",
+  "wishlist",
+  "ordered",
+  "sold",
+]);
+
+/** Formatos internos barajados en la biblioteca sintética (DB-V01). */
+const BENCHMARK_FORMATS = Object.freeze(["LP", "2xLP", '12"', '7"', "EP"]);
+
+/** Sufijos con acentos y eñe para ejercitar la normalización NFD. */
+const BENCHMARK_WORDS = Object.freeze(["Ámbar", "Ñandú", "Zeta", "Índigo"]);
+
+/**
+ * Generador pseudoaleatorio determinista (LCG): el benchmark da el
+ * mismo conjunto de documentos en cada ejecución.
+ *
+ * @param {number} [seed]
+ * @returns {() => number} Número en [0, 1).
+ */
+function createBenchmarkRandom(seed = 20261130) {
+  let value = seed >>> 0;
+
+  return () => {
+    value = (value * 1664525 + 1013904223) >>> 0;
+    return value / 4294967296;
+  };
+}
+
+/**
+ * Crea la biblioteca sintética de NFR-V01 con la forma de un vinilo
+ * normalizado (`normalizeVinylDoc`).
+ *
+ * @param {number} [count]
+ * @returns {Array<Record<string, unknown>>}
+ */
+function createBenchmarkVinyls(count = BENCHMARK_DOCUMENTS) {
+  const random = createBenchmarkRandom();
+  const pick = (list) => list[Math.floor(random() * list.length)];
+  const baseMillis = 1764547200000; // 2025-12-01T00:00:00Z
+  const dayMillis = 86400000;
+  const library = [];
+
+  for (let index = 0; index < count; index += 1) {
+    const releaseYear = 1960 + Math.floor(random() * 66);
+    const trackCount = 3 + Math.floor(random() * 6);
+    const tracklist = [];
+
+    for (let track = 0; track < trackCount; track += 1) {
+      tracklist.push({
+        position: `${String.fromCharCode(65 + (track % 4))}${
+          Math.floor(track / 4) + 1
+        }`,
+        title: `Canción ${index}-${track} ${pick(BENCHMARK_WORDS)}`,
+        duration: `${3 + Math.floor(random() * 3)}:${String(
+          Math.floor(random() * 60)
+        ).padStart(2, "0")}`,
+        isFavoriteTrack: random() < 0.1,
+      });
+    }
+
+    library.push(
+      normalizeVinylDoc({
+        id: `bench-${String(index).padStart(4, "0")}`,
+        artist: `Artista ${index % 120} ${pick(["Pérez", "García", "Núñez"])}`,
+        title: `Vinilo ${index} ${pick(BENCHMARK_WORDS)}`,
+        ownershipStatus: pick(BENCHMARK_STATUSES),
+        vinylFormat: random() < 0.15 ? null : pick(BENCHMARK_FORMATS),
+        releaseYear,
+        tracklist,
+        genres: [pick(BENCHMARK_GENRES), pick(BENCHMARK_GENRES)],
+        tags: random() < 0.4 ? [`etiqueta-${index % 10}`] : [],
+        collectionIds:
+          random() < 0.5 ? [`col-${1 + Math.floor(random() * 2)}`] : [],
+        isFavorite: random() < 0.25,
+        purchasePrice:
+          random() < 0.25 ? null : Math.round(random() * 8000) / 100,
+        estimatedValue:
+          random() < 0.25 ? null : Math.round(random() * 12000) / 100,
+        userRating: random() < 0.3 ? null : Math.round(random() * 20) / 2,
+        label: `Sello ${index % 40}`,
+        catalogNumber: `CAT-${String(index).padStart(5, "0")}`,
+        barcode:
+          random() < 0.5 ? `84${String(index).padStart(11, "0")}` : null,
+        addedAt: baseMillis - index * dayMillis,
+      })
+    );
+  }
+
+  return library;
+}
+
+/**
+ * Percentil por rango más cercano (nearest-rank), sin interpolación
+ * entre muestras. Sin muestras es un error: un p95 = 0 daría un PASS
+ * falso.
+ *
+ * @param {number[]} values
+ * @param {number} fraction 0–1.
+ * @returns {number}
+ * @throws {Error} Si no hay muestras.
+ */
+function benchmarkPercentile(values, fraction) {
+  if (values.length === 0) {
+    throw new Error("El benchmark no tiene muestras que medir.");
+  }
+
+  const sorted = values.slice().sort((a, b) => a - b);
+  const rank = Math.ceil(fraction * sorted.length) - 1;
+  const index = Math.min(Math.max(rank, 0), sorted.length - 1);
+  return sorted[index];
+}
+
+/**
+ * Una pasada completa del pipeline de NFR-V01, cronometrando por
+ * separado las tres funciones: estadísticas de la colección completa,
+ * filtro combinado (AC-V26, AC-V27) y orden en sus siete variantes
+ * (AC-V28) sobre los 500 documentos.
+ *
+ * @param {Array<Record<string, unknown>>} library
+ * @param {() => number} now
+ * @returns {{
+ *   stats: Record<string, unknown>,
+ *   statsMs: number,
+ *   filterMs: number,
+ *   sortMs: number,
+ *   filtered: number,
+ *   sorted: number
+ * }}
+ */
+function runVinylsBenchmarkPass(library, now) {
+  const statsStart = now();
+  const stats = computeVinylsStats(library);
+  const statsMs = now() - statsStart;
+
+  const filterStart = now();
+
+  // AC-V26, AC-V27: estado + formato + década + estantería + búsqueda
+  // NFD sobre artista/título/sello/catno/barcode y canciones.
+  const combined = filterVinyls(library, {
+    query: "vinilo",
+    status: "owned",
+    vinylFormat: "LP",
+    decadeId: "1980s",
+    collection: "col-1",
+  });
+
+  // AC-V26: «Limpiar filtros» devuelve la lista completa.
+  const cleared = filterVinyls(library, {});
+
+  // AC-V27: búsqueda con normalización NFD y marcas diacríticas.
+  const searched = filterVinyls(library, { query: "ámbar" });
+
+  const filterMs = now() - filterStart;
+
+  const sortStart = now();
+  let sorted = 0;
+
+  // AC-V28: las siete claves de orden, incluido el desempate por título.
+  for (const option of SORT_OPTIONS) {
+    sorted += sortVinyls(library, option.value).length;
+  }
+
+  const sortMs = now() - sortStart;
+
+  return {
+    stats,
+    statsMs,
+    filterMs,
+    sortMs,
+    filtered: combined.length + cleared.length + searched.length,
+    sorted,
+  };
+}
+
+/**
+ * Ejecuta el benchmark de NFR-V01 y devuelve las muestras en ms por
+ * función.
+ *
+ * @param {number} [repetitions]
+ * @returns {{
+ *   documents: number,
+ *   repetitions: number,
+ *   samples: {stats: number[], filter: number[], sort: number[]},
+ *   p95: {stats: number, filter: number, sort: number},
+ *   max: {stats: number, filter: number, sort: number},
+ *   median: {stats: number, filter: number, sort: number},
+ *   budget: number,
+ *   passed: boolean,
+ *   filtered: number,
+ *   sorted: number
+ * }}
+ */
+function runVinylsBenchmark(repetitions = BENCHMARK_REPETITIONS) {
+  const library = createBenchmarkVinyls();
+
+  // Sin `performance.now()` no hay resolución sub-milisegundo: usar
+  // `Date.now()` falsearía las muestras, así que el benchmark aborta.
+  if (
+    typeof performance === "undefined" ||
+    typeof performance.now !== "function"
+  ) {
+    throw new Error("El benchmark de NFR-V01 requiere performance.now().");
+  }
+
+  const now = () => performance.now();
+
+  // Una pasada de calentamiento (JIT) que no entra en las muestras.
+  const warmup = runVinylsBenchmarkPass(library, now);
+
+  const samples = { stats: [], filter: [], sort: [] };
+  let lastResult = warmup;
+
+  for (let index = 0; index < repetitions; index += 1) {
+    lastResult = runVinylsBenchmarkPass(library, now);
+    samples.stats.push(lastResult.statsMs);
+    samples.filter.push(lastResult.filterMs);
+    samples.sort.push(lastResult.sortMs);
+  }
+
+  const p95 = {
+    stats: benchmarkPercentile(samples.stats, 0.95),
+    filter: benchmarkPercentile(samples.filter, 0.95),
+    sort: benchmarkPercentile(samples.sort, 0.95),
+  };
+  const max = {
+    stats: benchmarkPercentile(samples.stats, 1),
+    filter: benchmarkPercentile(samples.filter, 1),
+    sort: benchmarkPercentile(samples.sort, 1),
+  };
+  const median = {
+    stats: benchmarkPercentile(samples.stats, 0.5),
+    filter: benchmarkPercentile(samples.filter, 0.5),
+    sort: benchmarkPercentile(samples.sort, 0.5),
+  };
+  const budget = BENCHMARK_P95_BUDGET_MS;
+  const complete = samples.stats.length === repetitions;
+
+  return {
+    documents: library.length,
+    repetitions: samples.stats.length,
+    samples,
+    p95,
+    max,
+    median,
+    budget,
+    passed:
+      complete &&
+      p95.stats <= budget &&
+      p95.filter <= budget &&
+      p95.sort <= budget,
+    filtered: lastResult.filtered,
+    sorted: lastResult.sorted,
+  };
+}
+
+/**
+ * Punto de entrada manual del benchmark (NFR-V01). No se exporta: la
+ * API pública del módulo no cambia.
+ *
+ * @returns {void}
+ */
+function reportVinylsBenchmark() {
+  const result = runVinylsBenchmark();
+  const label = result.passed ? "PASS" : "FAIL";
+  const round = (value) => Math.round(value * 1000) / 1000;
+
+  console.log(
+    `[NFR-V01] ${label} p95 estadísticas=${round(result.p95.stats)} ms, ` +
+      `filtros=${round(result.p95.filter)} ms y orden=${round(
+        result.p95.sort
+      )} ms (≤ ${result.budget} ms por función), ${result.documents} ` +
+      `documentos, ${result.repetitions} repeticiones`
+  );
+  console.log(
+    `[NFR-V01-JSON] ${JSON.stringify({
+      documents: result.documents,
+      repetitions: result.repetitions,
+      p95Ms: {
+        stats: round(result.p95.stats),
+        filter: round(result.p95.filter),
+        sort: round(result.p95.sort),
+      },
+      medianMs: {
+        stats: round(result.median.stats),
+        filter: round(result.median.filter),
+        sort: round(result.median.sort),
+      },
+      maxMs: {
+        stats: round(result.max.stats),
+        filter: round(result.max.filter),
+        sort: round(result.max.sort),
+      },
+      budgetMs: result.budget,
+      passed: result.passed,
+      filteredCount: result.filtered,
+      sortedCount: result.sorted,
+      samplesMs: {
+        stats: result.samples.stats.map(round),
+        filter: result.samples.filter.map(round),
+        sort: result.samples.sort.map(round),
+      },
+    })}`
+  );
+}
+
+// El benchmark solo se ejecuta al lanzar este módulo como script
+// principal (`VINYLS_BENCH=1 node js/vinyls/vinylsState.js`). La
+// comprobación de `process.argv[1]` impide que se dispare al importarlo
+// desde `vinylsView.js`, los tests u otra herramienta.
+const benchmarkEntryFile =
+  typeof process !== "undefined" &&
+  process &&
+  Array.isArray(process.argv) &&
+  typeof process.argv[1] === "string"
+    ? process.argv[1]
+    : "";
+
+if (
+  benchmarkEntryFile.endsWith("vinylsState.js") &&
+  process.env &&
+  process.env.VINYLS_BENCH === "1"
+) {
+  reportVinylsBenchmark();
+}
