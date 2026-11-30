@@ -56,7 +56,7 @@ export const GOOGLE_BOOKS_API_KEY = "AIzaSyBdJP-4nKDkmJ2EGhngtXgqeaXAAMtZPi0";
 // this points to the existing Steam Worker to preserve current behavior.
 // With no value (""), Discogs is treated as unconfigured (falls back to
 // MusicBrainz) and the Steam integration stays unavailable.
-export const PROXY_URL = "https://steam-proxy.joserralp.workers.dev";
+export const PROXY_URL = "https://personal-tracker-proxy.joserralp.workers.dev";
 
 // Discogs token rotation (SEC-PX07, AC-PX26, REQ-PX11): the legacy Discogs
 // token that was committed to this file in e57a2f9 is considered compromised
