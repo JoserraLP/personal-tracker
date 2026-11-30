@@ -3,8 +3,10 @@
  *
  * Plain ESM JavaScript: no bundler, no npm dependencies, no package.json
  * (REQ-PX01 / NFR-PX03 / D-PX01). Route skeletons live here; real handlers
- * arrive in T-PX02..T-PX05 (single writer per file, chained tasks).
- * IGDB route + Twitch token cache landed in T-PX03.
+ * arrived in T-PX02..T-PX05 (single writer per file, chained tasks).
+ * IGDB route + Twitch token cache landed in T-PX03, Discogs in T-PX04, and
+ * T-PX05 completed the CORS fail-closed gate, the OPTIONS preflight
+ * (API-PX07 / AC-PX13) and the 10 s upstream timeouts (NFR-PX01 / AC-PX15).
  *
  * Source of truth for the route map is specs-delta API-PX01..API-PX06:
  * the Steam-backed routes are "/", "/login", "/callback" and "/owned"
@@ -41,9 +43,14 @@ function parseAllowedOrigin(value) {
 }
 
 /**
- * CORS helpers (API-PX07 / SEC-PX02). Full preflight behaviour is completed
- * in T-PX05; the hooks below keep env-driven semantics from day one.
- * D-PX09a: fail-closed — an empty ALLOWED_ORIGIN never allows any origin.
+ * CORS helpers (API-PX07 / SEC-PX02, completed in T-PX05).
+ * D-PX09a: fail-closed — an empty or missing ALLOWED_ORIGIN never allows any
+ * origin (declared divergence from the original Worker, which was fail-open
+ * and answered `Access-Control-Allow-Origin: *`).
+ * Returns `{}` for requests without an `Origin` header (no CORS headers at
+ * all), the echo headers for a whitelisted origin (exact match, no `*`, no
+ * reflection), or `null` when the caller must answer 403 "Origen no permitido."
+ * with NO Access-Control-Allow-Origin header (SEC-PX02 / AC-PX13).
  */
 function corsHeaders(request, env) {
   const origin = request.headers.get('Origin');
@@ -53,13 +60,19 @@ function corsHeaders(request, env) {
   }
   const allowed = parseAllowedOrigin(env.ALLOWED_ORIGIN); // hook: env-driven
   if (!allowed.includes(origin)) {
-    return null; // caller must answer 403 "Origen no permitido." (T-PX05)
+    return null; // caller must answer 403 "Origen no permitido."
   }
   return {
     'Access-Control-Allow-Origin': origin,
     'Vary': 'Origin',
   };
 }
+
+// API-PX07 preflight constants (fixed values, no reflection of request
+// method/headers beyond the contract).
+const PREFLIGHT_ALLOW_METHODS = 'GET, POST, OPTIONS';
+const PREFLIGHT_ALLOW_HEADERS = 'Content-Type, Accept';
+const PREFLIGHT_MAX_AGE_SECONDS = '600';
 
 /** API-PX09: error contract — plain text, charset utf-8, message in es-ES. */
 function textError(message, status, extraHeaders = {}) {
@@ -70,6 +83,34 @@ function textError(message, status, extraHeaders = {}) {
       ...extraHeaders,
     },
   });
+}
+
+// -----------------------------------------------------------------------------
+// Outgoing fetch timeout (NFR-PX01 / AC-PX15, T-PX05). Every upstream call
+// (Steam OpenID verify, Steam /owned, Twitch token, IGDB upstream, Discogs
+// upstream) goes through fetchWithTimeout: AbortController + setTimeout(10 s),
+// with clearTimeout once the call completes. An abort rejects the pending
+// fetch, so the existing per-route catch paths answer 502 with the contract
+// message (NOT 504 — the tasks.md wording is a known typo; NFR-PX01 / AC-PX15
+// in specs-delta.md is the source of truth). No uncaught exception escapes:
+// the entry point `fetch` handler also keeps its generic catch (API-PX09).
+// -----------------------------------------------------------------------------
+
+const UPSTREAM_TIMEOUT_MS = 10000;
+
+/**
+ * fetch() wrapper enforcing the 10 s upstream budget (NFR-PX01). Rejects with
+ * an AbortError on timeout so each caller's existing catch returns the 502
+ * contract text for its route.
+ */
+async function fetchWithTimeout(input, init = {}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
+  try {
+    return await fetch(input, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // -----------------------------------------------------------------------------
@@ -176,7 +217,7 @@ function getIgdbToken(env) {
         client_secret: env.IGDB_CLIENT_SECRET,
         grant_type: 'client_credentials',
       });
-      const res = await fetch(TWITCH_TOKEN_URL, {
+      const res = await fetchWithTimeout(TWITCH_TOKEN_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: form.toString(),
@@ -257,7 +298,7 @@ async function handleIgdb(request, env, url) {
 
   let upstream;
   try {
-    upstream = await fetch(upstreamUrl.toString(), {
+    upstream = await fetchWithTimeout(upstreamUrl.toString(), {
       method: 'POST',
       headers,
       body: bodyText,
@@ -345,7 +386,7 @@ async function handleDiscogs(request, env, url) {
 
   let upstream;
   try {
-    upstream = await fetch(upstreamUrl, init);
+    upstream = await fetchWithTimeout(upstreamUrl, init);
   } catch {
     // SEC-PX04: never log the error object (it may embed the request URL).
     return textError('No se pudo contactar con Discogs.', 502);
@@ -372,16 +413,12 @@ async function handleDiscogs(request, env, url) {
   });
 }
 
-/** Dispatch by path. Unknown routes => 404 "Ruta no encontrada." (API-PX09). */
+/** Dispatch by path. Unknown routes => 404 "Ruta no encontrada." (API-PX09).
+ * OPTIONS preflight (API-PX07) is handled in the `fetch` entry point before
+ * this dispatcher runs, so `route` only deals with non-preflight methods. */
 async function route(request, env, ctx) {
   const url = new URL(request.url);
   const path = url.pathname;
-
-  if (request.method === 'OPTIONS') {
-    // TODO(T-PX05): preflight per API-PX07 / SEC-PX02 (204 + Allow-Methods,
-    // Allow-Headers, Max-Age, Vary; 403 when the origin is not allowed).
-    return textError('Ruta no encontrada.', 404);
-  }
 
   if (path === '/') {
     if (request.method === 'GET') {
@@ -418,7 +455,8 @@ async function route(request, env, ctx) {
 
     let verifyRes;
     try {
-      verifyRes = await fetch(STEAM_OPENID, {
+      // NFR-PX01: 10 s budget on the Steam OpenID verification call.
+      verifyRes = await fetchWithTimeout(STEAM_OPENID, {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: params.toString(),
@@ -476,7 +514,8 @@ async function route(request, env, ctx) {
 
     let res;
     try {
-      res = await fetch(target);
+      // NFR-PX01: 10 s budget; on abort the catch below answers the 502 text.
+      res = await fetchWithTimeout(target);
     } catch {
       return textError('No se pudo contactar con Steam.', 502);
     }
@@ -512,7 +551,29 @@ export default {
   async fetch(request, env, ctx) {
     const cors = corsHeaders(request, env);
     if (cors === null) {
+      // SEC-PX02 / AC-PX13 / D-PX09a: non-whitelisted (or unconfigured) origin
+      // => 403 fail-closed, WITHOUT any Access-Control-Allow-Origin header.
       return textError('Origen no permitido.', 403);
+    }
+
+    if (request.method === 'OPTIONS') {
+      // API-PX07 preflight (T-PX05), handled before the path dispatcher.
+      // Without an `Origin` header it is not a CORS preflight: 404 like any
+      // unrouted method (API-PX09 error contract).
+      if (!cors['Access-Control-Allow-Origin']) {
+        return textError('Ruta no encontrada.', 404);
+      }
+      // Allowed origin: 204, empty body, echo ACAO + Vary (from `cors`) plus
+      // the fixed preflight headers of the contract.
+      return new Response(null, {
+        status: 204,
+        headers: {
+          ...cors,
+          'Access-Control-Allow-Methods': PREFLIGHT_ALLOW_METHODS,
+          'Access-Control-Allow-Headers': PREFLIGHT_ALLOW_HEADERS,
+          'Access-Control-Max-Age': PREFLIGHT_MAX_AGE_SECONDS,
+        },
+      });
     }
 
     try {

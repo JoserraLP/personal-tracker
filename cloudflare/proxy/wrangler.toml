@@ -15,8 +15,10 @@ compatibility_date = "2026-11-01"
 [vars]
 # SEC-PX03: comma-separated list, values are trim()ed and empty entries
 # dropped, e.g. "https://usuario.github.io,http://localhost:5500".
-# PLACEHOLDER ONLY — no real origins committed (SEC-PX01). Replace at deploy
-# time, e.g. `wrangler deploy --var "ALLOWED_ORIGIN:https://<user>.github.io"`.
+# PLACEHOLDER ONLY — no real origins committed (SEC-PX01). The second entry is
+# the local dev origin example (Live Server on http://localhost:5500). Replace
+# at deploy time, e.g.
+# `wrangler deploy --var "ALLOWED_ORIGIN:https://<user>.github.io,http://localhost:5500"`.
 # D-PX09a / SEC-PX02: if this var is missing at runtime the Worker is
 # fail-closed and rejects every request carrying an Origin header with 403.
-ALLOWED_ORIGIN = "https://tu-usuario.github.io"
+ALLOWED_ORIGIN = "https://tu-usuario.github.io,http://localhost:5500"
