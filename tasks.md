@@ -785,6 +785,26 @@ cambio de repositorio es el export nuevo `syncSteamPlaytime`.
   UTF-8 sin BOM. Waiver: `npx wrangler deploy --dry-run` no ejecutado en el
   agente (solo devops); verificar antes de desplegar. Cerrada; liberada #190
   (T-PX02).
+- T-PX02 (#190) completada: rutas Steam en `cloudflare/proxy/src/index.js`
+  (305 líneas). `/login` 302 a Steam OpenID con `openid.return_to` =
+  callback del primer origen de `ALLOWED_ORIGIN` y `openid.realm` igual
+  (API-PX02, AC-PX03); `/callback` reenvía los `openid.*` con
+  `openid.mode=check_authentication`, acepta solo `is_valid:true`, extrae el
+  SteamID64 con `/(\d{17})$/` de `openid.claimed_id` y redirige a
+  `{primer origen}/#steamid={id}` (401/400/502 con los textos es de
+  API-PX03); `/owned` con `trim()`+`^\d{17}$` ⇒ 400 antes de tocar la red
+  (ALG-PX01), 500 `Falta STEAM_API_KEY en el Worker.` (AC-PX07), 502
+  `No se pudo contactar con Steam.`/`Respuesta no válida de Steam.` y 200
+  `{total, games[{appid,name,playtimeHours,lastPlayedAt}]}` con la
+  normalización idéntica al original (AC-PX06, AC-PX24: paridad verificada
+  función a función). 1 ronda de fixes (1 MAJOR: `return_to` del usuario sin
+  validar eliminado —vector de open-redirect del original— con
+  `openid.return_to` fijo al callback propio según API-PX02; `realm` sobre
+  `primaryOrigin`; helper muerto `steamidFromIdentity` eliminado). Las
+  divergencias respecto al original en `/callback` y `/owned` están
+  respaldadas por IDs (API-PX03, API-PX04, API-PX08, ALG-PX02, NFR-PX05).
+  `node --check` OK; UTF-8 sin BOM; sin `git push`. Cerrada; liberada #191
+  (T-PX03) con etiqueta `ready`.
 
 ## Cambio «dlc-rawg-resolve» (DLCs por título) — delta en curso
 
@@ -908,7 +928,7 @@ citadas por ID (`rg "API-PX01" openspec/changes/proxy-unificado/`).
 | Task | Owner | Files | Spec refs | Depends | Done when (resumen BDD) | Status |
 |---|---|---|---|---|---|---|
 | T-PX01 | devops | `cloudflare/proxy/wrangler.toml`, `cloudflare/proxy/src/index.js` | REQ-PX01, D-PX01, AC-PX01, AC-PX20 | — | Scaffolding del Worker (`personal-tracker-proxy`): fetch handler con dispatch por path, esqueleto de rutas `/steam/*`, `/igdb/*`, `/discogs/*`, var `ALLOWED_ORIGIN` documentada en `wrangler.toml` (sin valores de secretos en ficheros); `node --check` OK; UTF-8 sin BOM | done (health `GET /` `{ok:true, service:"unified-proxy", routes}` y stubs `TODO(T-PX02..T-PX05)` 404 `Ruta no encontrada.`; CORS fail-closed con parseo SEC-PX03; log sin objeto de error (SEC-PX04, 1 hallazgo LOW de review); compatibility_date 2026-11-01; sin package.json/node_modules; UTF-8 sin BOM) |
-| T-PX02 | dev-backend | `cloudflare/proxy/src/index.js` | API-PX01..PX04, ALG-PX01, ALG-PX02, NFR-PX05, REQ-PX02, REQ-PX09, AC-PX02..PX07, AC-PX24 | T-PX01 | Rutas Steam portadas con paridad del original (`cloudflare/steam-proxy-original.js`): health `GET /`, `GET /login` (OpenID redirect), `GET /callback` (verificación `check_authentication` ⇒ redirect `#/steam-callback?steamid=…`), `GET /owned?steamid=` con normalización `{total, games[{appid,name,playtimeHours,lastPlayedAt}]}`, errores y mensajes es idénticos (400/403/404/500/502); tests offline con fetch simulado | todo |
+| T-PX02 | dev-backend | `cloudflare/proxy/src/index.js` | API-PX01..PX04, API-PX08, ALG-PX01, ALG-PX02, NFR-PX05, REQ-PX02, REQ-PX09, AC-PX02..PX07, AC-PX24 | T-PX01 | Rutas Steam portadas con paridad del original (`cloudflare/steam-proxy-original.js`): health `GET /`, `GET /login` (302 OpenID con `openid.return_to`={primer origen de `ALLOWED_ORIGIN`}/callback y `realm` igual, sin eco de parámetros del usuario), `GET /callback` (POST `check_authentication`, solo `is_valid:true` ⇒ 302 `{primer origen}/#steamid={id}`; 401/400/502 con textos es de API-PX03), `GET /owned?steamid=` con trim+17 dígitos ⇒ 400 sin red, 500/502 de API-PX04 y normalización `{total, games[{appid,name,playtimeHours,lastPlayedAt}]}` idéntica al original (AC-PX24); verificación offline con fetch simulado en temp (la suite formal es T-PX08) | done (1 ronda de fixes: MAJOR — `return_to` sin validar eliminado como vector de open-redirect, `realm`/`return_to` sobre `primaryOrigin` según API-PX02/AC-PX03, helper muerto `steamidFromIdentity` eliminado; paridad de `/owned` verificada función a función contra el original; divergencias `/callback`/`/owned` con respaldo de spec API-PX03/API-PX04/ALG-PX02; `node --check` OK; UTF-8 sin BOM) |
 | T-PX03 | dev-backend | `cloudflare/proxy/src/index.js` | API-PX05, API-PX08..PX10, ALG-PX04, NFR-PX04, REQ-PX03, AC-PX08..PX10, AC-PX23, AC-PX25 | T-PX02 | Ruta `/igdb/*`: passthrough POST fijo a api.igdb.com con `Client-ID` + `Authorization: Bearer` del token Twitch OAuth (`IGDB_CLIENT_ID`/`IGDB_CLIENT_SECRET`), token cacheado en memoria hasta `expires_in`; 400 sin path; 401/429 mapeados; sin secretos en logs/respuestas | todo |
 | T-PX04 | dev-backend | `cloudflare/proxy/src/index.js` | API-PX06, API-PX09, API-PX11, ALG-PX03, SEC-PX05, NFR-PX04, REQ-PX04, AC-PX11, AC-PX12 | T-PX03 | Ruta `/discogs/*`: passthrough a api.discogs.com añadiendo `Authorization: Discogs token=` desde el secret `DISCOGS_TOKEN`; soporta `/release/{id}` y `/releases/{id}`; mapeo 401/404/429; lista blanca de métodos; el valor del token nunca aparece en respuestas ni logs | todo |
 | T-PX05 | devops | `cloudflare/proxy/src/index.js`, `cloudflare/proxy/wrangler.toml` | SEC-PX01..PX03, API-PX07, REQ-PX06, NFR-PX01, AC-PX13..PX15 | T-PX04 | CORS fail-closed con lista blanca `ALLOWED_ORIGIN` (dominio propio + `http://localhost:5500`; divergencia declarada del original, que fallaba abierto); timeout 10 s upstream con AbortController; OPTIONS 204; 403 origen no permitido; cero filtración de secretos | todo |

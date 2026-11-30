@@ -71,6 +71,64 @@ function textError(message, status, extraHeaders = {}) {
   });
 }
 
+// -----------------------------------------------------------------------------
+// Steam / OpenID helpers (API-PX02, API-PX03, ALG-PX02 / API-PX08). Ported
+// from cloudflare/steam-proxy-original.js to keep exact behavior and texts.
+// -----------------------------------------------------------------------------
+
+const STEAM_BASE = 'https://api.steampowered.com';
+const STEAM_OPENID = 'https://steamcommunity.com/openid/login';
+const OPENID_NS = 'http://specs.openid.net/auth/2.0';
+
+/** OpenID callback URL of this Worker (no trailing slash on the origin). */
+function callbackUrl(workerOrigin) {
+  return `${workerOrigin.replace(/\/+$/, '')}/callback`;
+}
+
+/**
+ * 302 target for `GET /login` (API-PX02). `openid.return_to` is always the
+ * plain Worker callback URL: no user-supplied URL is echoed, so there is no
+ * open-redirect vector.
+ */
+function buildLoginRedirect(workerOrigin) {
+  const params = new URLSearchParams({
+    'openid.ns': OPENID_NS,
+    'openid.mode': 'checkid_setup',
+    'openid.return_to': callbackUrl(workerOrigin),
+    'openid.realm': workerOrigin.replace(/\/+$/, ''),
+    'openid.identity': `${OPENID_NS}/identifier_select`,
+    'openid.claimed_id': `${OPENID_NS}/identifier_select`,
+  });
+  return `${STEAM_OPENID}?${params.toString()}`;
+}
+
+/** First configured origin, or the Worker origin when the list is empty. */
+function primaryOrigin(env, fallback) {
+  const allowed = parseAllowedOrigin(env.ALLOWED_ORIGIN);
+  return allowed.length > 0 ? allowed[0] : fallback;
+}
+
+/** API-PX08: normalize the GetOwnedGames payload (same mapping as original). */
+function normalizeOwnedGames(data) {
+  const games = Array.isArray(data?.response?.games) ? data.response.games : [];
+  const normalized = games
+    .filter((game) => game && typeof game.appid === 'number')
+    .map((game) => ({
+      appid: game.appid,
+      name: game.name || `App ${game.appid}`,
+      // Steam minutes -> decimal hours with one decimal ("134,7 h").
+      playtimeHours:
+        Math.round(((Number(game.playtime_forever) || 0) / 60) * 10) / 10,
+      // rtime_last_played: epoch seconds; null when never played.
+      lastPlayedAt:
+        game.rtime_last_played && game.rtime_last_played > 0
+          ? new Date(game.rtime_last_played * 1e3).toISOString().slice(0, 10)
+          : null,
+    }))
+    .sort((a, b) => b.playtimeHours - a.playtimeHours);
+  return { total: games.length, games: normalized };
+}
+
 /** API-PX01: health JSON for `GET /`. */
 function health() {
   return Response.json({ ok: true, service: 'unified-proxy', routes: ROUTES });
@@ -94,22 +152,110 @@ async function route(request, env, ctx) {
     return textError('Ruta no encontrada.', 404);
   }
 
-  // Steam-backed routes (API-PX02..API-PX04): parity with the original
-  // Worker is implemented in T-PX02. Stubs keep the dispatch shape stable.
+  // Steam-backed routes (API-PX02..API-PX04): parity with the original Worker.
   if (path === '/login') {
-    // TODO(T-PX02): 302 to Steam OpenID login, reading env hooks below.
-    return textError('Ruta no encontrada.', 404);
+    // API-PX02 / AC-PX03: `openid.return_to` is the Worker callback and
+    // `openid.realm` is the first ALLOWED_ORIGIN. No user-supplied URL is
+    // reflected, so a `return_to` query param cannot open a redirect.
+    const workerOrigin = primaryOrigin(env, url.origin).replace(/\/+$/, '');
+    return new Response(null, {
+      status: 302,
+      headers: {
+        Location: buildLoginRedirect(workerOrigin),
+        'Cache-Control': 'no-store',
+      },
+    });
   }
 
   if (path === '/callback') {
-    // TODO(T-PX02): validate OpenID return_to + sig via env.STEAM_API_KEY.
-    return textError('Ruta no encontrada.', 404);
+    // ALG-PX02: forward every openid.* param to Steam with
+    // openid.mode=check_authentication and accept only is_valid:true.
+    const params = new URLSearchParams();
+    for (const [key, value] of url.searchParams) {
+      if (key.startsWith('openid.')) {
+        params.set(key, value);
+      }
+    }
+    params.set('openid.mode', 'check_authentication');
+
+    let verifyRes;
+    try {
+      verifyRes = await fetch(STEAM_OPENID, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: params.toString(),
+      });
+    } catch {
+      return textError('No se pudo contactar con Steam.', 502);
+    }
+
+    if (!verifyRes.ok) {
+      return textError('No se pudo contactar con Steam.', 502);
+    }
+
+    let verifyText;
+    try {
+      verifyText = await verifyRes.text();
+    } catch {
+      return textError('No se pudo contactar con Steam.', 502);
+    }
+
+    if (!/is_valid\s*:\s*true/.test(verifyText)) {
+      return textError('No se pudo verificar la sesión de Steam.', 401);
+    }
+
+    const claimedId = url.searchParams.get('openid.claimed_id') || '';
+    const match = /(\d{17})$/.exec(claimedId);
+    if (!match) {
+      return textError('SteamID64 no válido.', 400);
+    }
+
+    const target = primaryOrigin(env, url.origin).replace(/\/+$/, '');
+    return new Response(null, {
+      status: 302,
+      headers: {
+        Location: `${target}/#steamid=${encodeURIComponent(match[1])}`,
+      },
+    });
   }
 
   if (path === '/owned') {
-    // TODO(T-PX02): GET/IPlayerService/GetOwnedGames; normalize to
-    // { total, games: [{ appid, name, playtimeHours, lastPlayedAt }] }.
-    return textError('Ruta no encontrada.', 404);
+    // ALG-PX01: trim and validate before any network call.
+    const steamid = (url.searchParams.get('steamid') || '').trim();
+    if (!/^\d{17}$/.test(steamid)) {
+      return textError('SteamID64 no válido.', 400);
+    }
+
+    if (!env.STEAM_API_KEY) {
+      return textError('Falta STEAM_API_KEY en el Worker.', 500);
+    }
+
+    const target =
+      `${STEAM_BASE}/IPlayerService/GetOwnedGames/v1/` +
+      `?key=${encodeURIComponent(env.STEAM_API_KEY)}` +
+      `&steamid=${encodeURIComponent(steamid)}` +
+      '&include_appinfo=true&include_played_free_games=true';
+
+    let res;
+    try {
+      res = await fetch(target);
+    } catch {
+      return textError('No se pudo contactar con Steam.', 502);
+    }
+
+    if (!res.ok) {
+      return textError('Respuesta no válida de Steam.', 502);
+    }
+
+    let data;
+    try {
+      data = await res.json();
+    } catch {
+      return textError('Respuesta no válida de Steam.', 502);
+    }
+
+    // API-PX08: success shape is exactly { total, games: [...] }.
+    return Response.json(normalizeOwnedGames(data), { status: 200 });
   }
 
   if (path === '/igdb' || path.startsWith('/igdb/')) {

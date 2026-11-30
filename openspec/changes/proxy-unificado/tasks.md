@@ -21,7 +21,7 @@ también en `tests/games/`).
 | Task | Owner | Files | Spec refs | Depends | Done when (BDD) | Status |
 |---|---|---|---|---|---|---|
 | T-PX01 | devops | `cloudflare/proxy/wrangler.toml`, `cloudflare/proxy/src/index.js` | AC-PX01, AC-PX20, REQ-PX01, D-PX01 | — | Dado `cloudflare/proxy/`, cuando se revisa el árbol, entonces existe el Worker en JS plano/ESM sin `package.json` de build ni `node_modules`: `src/index.js` con `export default { fetch }`, rutas esqueleto (`/`, `/login`, `/callback`, `/owned`, `/igdb/*`, `/discogs/*`) y vars `ALLOWED_ORIGIN` documentadas en `wrangler.toml`; sin secretos ni valores reales en ficheros versionados; UTF-8 sin BOM; AC-PX01 y AC-PX20 verificables | done (health JSON API-PX01 + stubs 404 con TODO(T-PX02..T-PX05); `ALLOWED_ORIGIN` placeholder documentado; CORS fail-closed D-PX09a y log sin objeto de error SEC-PX04 tras 1 hallazgo LOW; `node --check` OK; UTF-8 sin BOM) |
-| T-PX02 | dev-backend | `cloudflare/proxy/src/index.js` | AC-PX02..AC-PX07, AC-PX24 | T-PX01 | Dado el Worker desplegable, cuando se comparan las rutas `/`, `/login`, `/callback` y `/owned` con `cloudflare/steam-proxy-original.js`, entonces la paridad es exacta: mismo contrato JSON (`{ok:true, service:"unified-proxy", routes}`), `302` de OpenID, validación de callback, `400` sin `steamid`, mapeo de `playtime_forever` y errores/normalización idénticos (AC-PX02..AC-PX07, AC-PX24); sin comportamientos nuevos ni regresiones de forma | todo |
+| T-PX02 | dev-backend | `cloudflare/proxy/src/index.js` | AC-PX02..AC-PX07, AC-PX24 | T-PX01 | Dado el Worker desplegable, cuando se comparan las rutas `/`, `/login`, `/callback` y `/owned` con `cloudflare/steam-proxy-original.js`, entonces la paridad es exacta: mismo contrato JSON (`{ok:true, service:"unified-proxy", routes}`), `302` de OpenID, validación de callback, `400` sin `steamid`, mapeo de `playtime_forever` y errores/normalización idénticos (AC-PX02..AC-PX07, AC-PX24); sin comportamientos nuevos ni regresiones de forma | done (paridad de `/owned` verificada contra el original función a función: fórmula `round(f/60*10)/10`, fallback `App {appid}`, `lastPlayedAt` date-only, sort desc, total sin filtrar — AC-PX24 PASS; `/callback` y `/owned` divergen del original con respaldo de spec API-PX03/ALG-PX02/API-PX04/API-PX08; `/login` según API-PX02/AC-PX03 con `openid.return_to={origen}/callback` y `realm`=primer `ALLOWED_ORIGIN`, 1 ronda de fixes: MAJOR `return_to` sin validar eliminado (sin vector de open-redirect) + `realm`/`return_to` sobre `primaryOrigin` + helper muerto `steamidFromIdentity` eliminado; `node --check` OK; UTF-8 sin BOM) |
 | T-PX03 | dev-backend | `cloudflare/proxy/src/index.js` | AC-PX08..AC-PX10, AC-PX23, AC-PX25 | T-PX02 | Dado `POST /igdb/games`, entonces hace passthrough a IGDB con `Client-ID`/`Authorization: Bearer` y caché del token Twitch en memoria hasta `expires_in` (5 peticiones ⇒ 1 token); `/igdb/` sin path responde `400`; los secretos solo llegan por `env` (cero referencias en `js/` ni en ficheros versionados, AC-PX23); payloads con tildes/eñes preservados sin mojibake (AC-PX25); AC-PX08..AC-PX10 verificables | todo |
 | T-PX04 | dev-backend | `cloudflare/proxy/src/index.js` | AC-PX11, AC-PX12 | T-PX03 | Dado `/discogs/*`, entonces hace passthrough a `api.discogs.com` añadiendo `Authorization` desde el secret `DISCOGS_TOKEN`; `401`, `404` y `429` se mapean al cliente con el mismo código y sin cuerpo interno; solo métodos de la lista blanca (`GET`, `POST`, `PUT`, `DELETE`) y `405` para el resto; AC-PX11 y AC-PX12 verificables | todo |
 | T-PX05 | devops | `cloudflare/proxy/src/index.js`, `cloudflare/proxy/wrangler.toml` | AC-PX13..AC-PX15 | T-PX04 | Dado un `Origin` no autorizado, entonces CORS fail-closed (`ALLOWED_ORIGIN` único, sin `*` ni reflexión); las peticiones preflight permitidas responden con las cabeceras correctas; upstream sin respuesta en 10 s ⇒ `504` con timeout de `AbortController`; ningún log ni respuesta contiene valores de secretos (AC-PX13..AC-PX15) | todo |
@@ -37,7 +37,18 @@ también en `tests/games/`).
   `ALLOWED_ORIGIN` placeholder (SEC-PX03), CORS fail-closed y log sin objeto de
   error (SEC-PX04); `node --check` OK, UTF-8 sin BOM. Pendiente de verificar
   por el usuario: `npx wrangler deploy --dry-run` (no ejecutado en el agente).
-- T-PX02..T-PX09 en `todo`. Ninguna tarea más iniciada; bloqueante de negocio:
+- T-PX02 `done` (#190): rutas Steam portadas en `src/index.js` (305 líneas):
+  `/login` 302 con OpenID (`return_to`=callback del primer `ALLOWED_ORIGIN`,
+  `realm` igual, sin eco de parámetros del usuario), `/callback`
+  `check_authentication` POST solo `is_valid:true` ⇒ 302
+  `{primer origen}/#steamid={id}` (401/400/502 con textos es de API-PX03),
+  `/owned` con trim+`^\d{17}$`⇒400 sin red, 500 `Falta STEAM_API_KEY en el
+  Worker.`, 502 `No se pudo contactar con Steam.`/`Respuesta no válida de
+  Steam.` y normalización idéntica al original (AC-PX24). Divergencias
+  respecto al original justificadas por IDs (API-PX02/03/04/08, AC-PX04,
+  NFR-PX05). `node --check` OK; UTF-8 sin BOM; sin `git push`. Liberada #191
+  (T-PX03) con etiqueta `ready`.
+- T-PX03..T-PX09 en `todo`. Ninguna tarea más iniciada; bloqueante de negocio:
   SEC-PX07/AC-PX26 exige revocar o rotar el token de Discogs comprometido
   **antes** de desplegar el cliente.
 - Specs citadas por ID: `rg "API-PX01" openspec/changes/proxy-unificado/`
