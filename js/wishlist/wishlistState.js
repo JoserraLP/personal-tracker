@@ -16,6 +16,27 @@
 //   - D-W05: el dinero se guarda y formatea en EUR.
 //   - D-W07: prioridad `low|normal|high` con orden `high > normal > low`
 //     y etiquetas «Baja», «Normal», «Alta».
+//
+// Este módulo da soporte a la cadena de estado (REQ-W11, AC-W05,
+// AC-W10, AC-W11, AC-W15); el cierre de esos IDs queda verificado por
+// la suite de T-W13 (pendiente de crear), no por este módulo. Casos
+// límite cubiertos por este módulo:
+//
+//   1. Colección vacía: `filterWishlistItems([])` y
+//      `sortWishlistItems([])` devuelven `[]`; `computeWishlistStats([])`
+//      devuelve ceros (nunca `NaN`); `deriveWishlistPrintSnapshot([])`
+//      devuelve `{ generatedAt, sections: [] }`. Ninguna función lanza.
+//   2. `price:null` en el orden: los ítems sin precio van siempre al
+//      final, tanto en `asc` como en `desc`, sin desaparecer y sin
+//      romper el desempate estable por título.
+//   3. Prioridad como orden interno: se ordena por rango numérico
+//      `high (2) > normal (1) > low (0)`, nunca alfabéticamente, con
+//      `desc` por defecto (primero «Alta»).
+//   4. Snapshot de impresión sin secciones vacías: solo se emiten
+//      categorías con al menos un pendiente y `cat_other` queda al
+//      final (y solo si tiene pendientes).
+//
+// La API exportada es la de T-W01, sin cambios de firma.
 // =============================================================
 
 const DEFAULT_CURRENCY = "EUR";
@@ -310,6 +331,9 @@ export function normalizeWishlistItem(raw) {
  * - `priority`: igualdad; «all»/"" no filtra.
  * - `query`: búsqueda NFD sin tildes sobre `title` + `description`.
  *
+ * Colección vacía o no-array ⇒ `[]` (sin lanzar). Las mayúsculas y
+ * tildes de la consulta no son filtros (AC-W05).
+ *
  * @param {WishlistItem[]} items
  * @param {WishlistFilters} [filters]
  * @returns {WishlistItem[]}
@@ -399,8 +423,13 @@ function sortableValue(item, key) {
  * - `addedAt`, `price` y `priority`: descendente por defecto.
  * - `title`: ascendente por defecto con `Intl.Collator("es-ES")`.
  * - Los valores ausentes o null quedan siempre al final, en ambos
- *   sentidos; ningún ítem desaparece.
+ *   sentidos; ningún ítem desaparece. En `price`, `price:null` va al
+ *   final incluso en `asc` (AC-W10).
+ * - `priority` usa el rango interno `high > normal > low` (D-W07),
+ *   nunca el orden alfabético.
  * - Desempate estable: título ascendente con colación es-ES.
+ *
+ * Colección vacía o no-array ⇒ `[]`; no muta la lista recibida.
  *
  * @param {WishlistItem[]} items
  * @param {"addedAt"|"price"|"priority"|"title"} [key]
@@ -463,6 +492,8 @@ export function sortWishlistItems(items, key = DEFAULT_SORT_KEY, dir) {
  * Cuenta los ítems por `status` y suma `price` solo cuando no es
  * null; un precio ausente suma 0 y nunca produce `NaN`. La vista
  * formatea los importes con `Intl.NumberFormat("es-ES", …EUR)`.
+ *
+ * Colección vacía ⇒ los cuatro contadores a 0 (AC-W11).
  *
  * @param {WishlistItem[]} items
  * @returns {WishlistStats}
@@ -529,6 +560,9 @@ function subtotalOf(items) {
  * `cat_other` al final y calcula el subtotal de cada sección. Las
  * categorías desconocidas se emiten, con nombre de reserva, antes de
  * `cat_other`.
+ *
+ * No se emiten secciones vacías: una categoría sin pendientes se
+ * omite por completo. Colección vacía ⇒ `{ generatedAt, sections: [] }`.
  *
  * @param {WishlistItem[]} items
  * @param {Array<Record<string, unknown>>} categories
