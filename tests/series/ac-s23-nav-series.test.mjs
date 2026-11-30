@@ -158,6 +158,17 @@ mock.module(new URL("../../js/books/booksView.js", import.meta.url).href, {
   },
 });
 
+// `js/app.js` también importa `js/vinyls/vinylsView.js` (T-V13); sin
+// este doble se arrastraría la cadena transitiva real
+// (`vinylsRepository.js` → `firebase.js`), cuyos exports mockeados no
+// son suficientes.
+mock.module(new URL("../../js/vinyls/vinylsView.js", import.meta.url).href, {
+  namedExports: {
+    mountVinyls: () => {},
+    unmountVinyls: () => {},
+  },
+});
+
 // -------------------------------------------------------------
 // Captura de consola + importación de app.js
 // -------------------------------------------------------------
