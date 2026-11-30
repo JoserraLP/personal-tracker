@@ -881,6 +881,28 @@ cambio de repositorio es el export nuevo `syncSteamPlaytime`.
    en `tests/vinyls/`; UTF-8 sin BOM; sin `git push`. Cerrada; T-PX09 (#197)
    sigue `ready` (su dependencia T-PX05 ya cerrada); delta pendiente solo de
    T-PX09 y de la rotación del token (SEC-PX07/AC-PX26) antes del despliegue.
+ - T-PX09 (#197) completada: `cloudflare/proxy/README.md` (179 líneas, es-ES,
+   UTF-8 sin BOM) con despliegue `npx wrangler deploy` (+`--var
+   ALLOWED_ORIGIN:...`, URL resultante → `PROXY_URL` en `js/config.js`), los 4
+   secretos por nombre vía `wrangler secret put` (STEAM_API_KEY,
+   IGDB_CLIENT_ID, IGDB_CLIENT_SECRET, DISCOGS_TOKEN; nunca valores),
+   configuración de `ALLOWED_ORIGIN` (formato coma+trim, fail-closed) y
+   rotación/higiene del token de Discogs comprometido en `e57a2f9`
+   (revocar/rotar ANTES de desplegar, BFG/filter-repo opcional, auditoría
+   `wrangler secret list`). Verificaciones ejecutadas: primeros bytes
+   `23 20 50` (sin BOM), los 3 snippets de verificación del propio README
+   exit 1 / 0 coincidencias, `git grep -F <valor e57a2f9>` exit 1 / 0
+   coincidencias (valor nunca impreso; extracción con guard anti-vacío),
+   fixtures de `tests/proxy/helpers.mjs` confirmados dummy. 2 rondas de fixes
+   (2 LOW: unset+anti set-x y nota de omisión deliberada de IGDB_CLIENT_ID;
+   patrón grep-1 `[A-Za-z0-9]{8,}` y snippet de extracción reescrito).
+   code-reviewer APPROVED; qa AC-PX22/AC-PX27 PASS (sintaxis validada contra
+   `wrangler deploy --help`). Waivers: claves de cliente RAWG/Google Books en
+   `js/config.js` fuera del alcance de los 4 secretos; `.dev.vars` fuera de
+   `.gitignore` (el README lo advierte; recomendado añadir en otra tarea).
+   Cerrada. Delta `proxy-unificado` completo en tareas; pendiente solo de
+   negocio: revocar/rotar el token real (SEC-PX07/AC-PX26) antes del
+   despliegue.
 
 ## Cambio «dlc-rawg-resolve» (DLCs por título) — delta en curso
 
@@ -1011,4 +1033,4 @@ citadas por ID (`rg "API-PX01" openspec/changes/proxy-unificado/`).
 | T-PX06 | dev-backend | `js/config.js`, `js/vinyls/vinylsApiClient.js` | REQ-PX05, REQ-PX07, D-PX08, API-PX11, AC-PX16, AC-PX17 | T-PX05 | `PROXY_URL` único en `js/config.js` (sustituye `STEAM_PROXY_URL`/`IGDB_PROXY_URL`); `js/games/gamesApiClient.js` usa el proxy nuevo; cliente de vinilos enruta Discogs vía `PROXY_URL` (MusicBrainz directo); sin referencias a `api.discogs.com` desde el navegador | done (D-PX08 manda: `PROXY_URL` canónico + `STEAM_PROXY_URL = PROXY_URL` alias deprecado —`gamesApiClient` sigue operando sin cambios de código, AC-PX16—; `IGDB_PROXY_URL` y `DISCOGS_TOKEN` retirados, 0 apariciones en `js/` y 0 llamadas del navegador a `api.discogs.com`; API-PX11 `discogsBaseUrl()`/`isDiscogsConfigured()` y ruta `{PROXY_URL}/discogs/...` sin cabecera `Authorization` (AC-PX17); MusicBrainz/CAA directos; `PROXY_URL` vacío ⇒ `NO_TOKEN` antes de construir URL y 0 fetch; smoke PASS, `node --check` OK; review: 2 LOW — comentario de `vinylsView.js:1965` corregido (touch-up declarado) y `tests/vinyls/helpers.mjs` aún con `DISCOGS_TOKEN`, migración de T-PX08) |
 | T-PX07 | tech-lead | `js/config.js` | SEC-PX04, SEC-PX07, REQ-PX08, REQ-PX11, NFR-PX02, AC-PX18, AC-PX21, AC-PX26 | T-PX06 | `DISCOGS_TOKEN` retirado del cliente; bloqueante de negocio resuelto: token comprometido en e57a2f9 revocado/rotado antes de desplegar (SEC-PX07); limpieza de historial anotada (BFG o rotación como mitigación); UTF-8 sin BOM | done (`DISCOGS_TOKEN`/`IGDB_PROXY_URL` ya ausentes de `js/` (0 apariciones, retirada de T-PX06); nota SEC-PX07/AC-PX26/REQ-PX11 junto a `PROXY_URL` (+8 líneas, solo comentario): token de `e57a2f9` comprometido, revocar/rotar ANTES de desplegar, valor nuevo solo vía `wrangler secret put DISCOGS_TOKEN`, BFG/filter-repo opcional con rotación como mitigación aceptada, sin imprimir el valor; exports y valores byte-idénticos (REM-PX01); AC-PX18 verificado en `vinylsApiClient.js` sin tocar el fichero; AC-PX21 UTF-8 sin BOM sin mojibake; code-reviewer APPROVED sin hallazgos; waiver: rotación real pendiente de confirmación del usuario antes del despliegue) |
 | T-PX08 | qa-engineer | `tests/vinyls/`, `tests/proxy/` | REQ-PX10, AC-PX19, AC-V01 | T-PX06, T-PX07 | Suites actualizadas y en verde sin red con fetch simulado (`mock.module`): tests que citaban `DISCOGS_TOKEN` migrados a `PROXY_URL` con cortocircuito `NO_TOKEN` antes de construir URL; pruebas de rutas Worker (health/login/owned/igdb/discogs) con dobles | done (doble de `js/config.js` en `tests/vinyls/helpers.mjs` migrado a `proxyUrl` con espejo `STEAM_PROXY_URL`, sin `DISCOGS_TOKEN`/`IGDB_PROXY_URL`; aserciones de Discogs sobre `{PROXY_URL}/discogs/...` sin cabecera `Authorization`; AC-V01 con 0 peticiones a Discogs y a PROXY_URL; suite nueva `tests/proxy/proxyWorker.test.mjs` 25 tests offline con fetch simulado (AC-PX02..AC-PX15) y reloj falso en AC-PX09; code-reviewer APPROVED tras 1 ronda de fixes (4 LOW); suites `tests/vinyls/` 93/93 y `tests/proxy/` 25/25 en verde; cero `DISCOGS_TOKEN` en tests/vinyls; UTF-8 sin BOM; waivers: paridad de T-PX02 (`rtime_last_played` date-only, `openid.identity`=`identifier_select` según AC-PX03) y errata 504 ⇒ 502 de NFR-PX01) |
-| T-PX09 | devops | `cloudflare/proxy/README.md` | NFR-PX06, NFR-PX07, SEC-PX01, AC-PX22, AC-PX27 | T-PX05 | README de despliegue: `wrangler deploy`, `wrangler secret put` de los 4 secretos (nombres, nunca valores), `ALLOWED_ORIGIN`, rotación e higiene de secretos; cero secretos en el árbol del repo (verificado con grep) | todo |
+| T-PX09 | devops | `cloudflare/proxy/README.md` | NFR-PX06, NFR-PX07, SEC-PX01, AC-PX22, AC-PX27 | T-PX05 | README de despliegue: `wrangler deploy`, `wrangler secret put` de los 4 secretos (nombres, nunca valores), `ALLOWED_ORIGIN`, rotación e higiene de secretos; cero secretos en el árbol del repo (verificado con grep) | done |
