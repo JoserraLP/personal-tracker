@@ -29,12 +29,19 @@
 //     repository (AC-W04).
 //   - D-W06: 300 ms debounce of the search from the view.
 //
-// Scope of the next task of the chain (inert stubs, see the
-// `TODO(T-W09)` markers):
-//   - T-W09 (REQ-W01, REQ-W05, REQ-W08, UI-W05, ALG-W03):
-//     `#wishlist-manage-categories`, `#wishlist-import`, the action
-//     «Comprado» of the card and `#wishlist-print`. This module
-//     never calls `window.print()`.
+// Scope of this task (T-W09), on top of the T-W08 orchestrator:
+//   - REQ-W01, D-W02: `#wishlist-manage-categories` opens the
+//     category dialog: it lists the categories, adds new ones with
+//     the validated slug `^cat_[a-z0-9_]+$` (zero writes when the
+//     slug is invalid) and deletes only the custom ones
+//     (`isSystem:false`).
+//   - REQ-W04, ALG-W02: `#wishlist-import` runs the reverse import
+//     of the three libraries with a count summary in Spanish.
+//   - REQ-W05, ALG-W03: the action «Comprado» promotes the item
+//     idempotently (`targetAlreadyOwned` is a no-op path).
+//   - REQ-W08, UI-W05, AC-W12: `#wishlist-print` dumps the pure
+//     snapshot (`deriveWishlistPrintSnapshot`) into the print sheet
+//     and calls `window.print()`.
 //
 // Conventions: ESM module without build step (REQ-C1), English
 // identifiers and comments, Spanish (es-ES) user-facing strings,
@@ -46,6 +53,7 @@ import {
   PRIORITY_LABELS,
   STATUS_LABELS,
   computeWishlistStats,
+  deriveWishlistPrintSnapshot,
   filterWishlistItems,
   normalizeWishlistItem,
   sortWishlistItems,
@@ -58,13 +66,19 @@ import {
 } from "./wishlistSearch.js";
 
 import {
+  CATEGORY_SLUG_PATTERN,
   OTHER_CATEGORY_ID,
   WISHLIST_SYSTEM_CATEGORIES,
   addWishlistItem,
+  deleteWishlistCategory,
   deleteWishlistItem,
+  importPendingFromLibraries,
   listWishlistCategories,
   listWishlistItems,
+  markWishlistItemPurchased,
+  seedWishlistCategories,
   updateWishlistItem,
+  upsertWishlistCategory,
 } from "./wishlistRepository.js";
 
 /* ------------------------------------------------------------------ */
@@ -104,6 +118,15 @@ const CURRENCY_FORMATTER = new Intl.NumberFormat("es-ES", {
   style: "currency",
   currency: "EUR",
 });
+
+/** Date and time formatter of the print sheet (REQ-W08, D-W05). */
+const DATE_TIME_FORMATTER = new Intl.DateTimeFormat("es-ES", {
+  dateStyle: "long",
+  timeStyle: "short",
+});
+
+/** Hex color accepted by the category form (ALG-W07, DB-W01). */
+const CATEGORY_COLOR_PATTERN = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 
 /** Sort keys accepted by `#wishlist-sort` (REQ-W06, ALG-W05). */
 const SORT_KEYS = new Set(["addedAt", "price", "priority", "title"]);
@@ -153,13 +176,38 @@ const MESSAGES = Object.freeze({
   saved: "Deseo guardado.",
   deleted: "Deseo eliminado.",
   confirmDelete: "¿Eliminar este deseo de tu lista de deseos?",
-  categoriesNotAvailable:
-    "La gestión de categorías estará disponible próximamente.",
-  importNotAvailable:
-    "La importación de pendientes estará disponible próximamente.",
-  buyNotAvailable:
-    "Marcar como comprado estará disponible próximamente.",
-  printNotAvailable: "La impresión estará disponible próximamente.",
+  // Categorías (REQ-W01, ALG-W07, AC-W01, AC-W02).
+  categoriesEmpty: "Todavía no hay categorías.",
+  categoryNameRequired: "El nombre de la categoría es obligatorio.",
+  categorySlugInvalid:
+    "El identificador debe empezar por «cat_» y usar solo minúsculas, números o guiones bajos.",
+  categoryColorInvalid:
+    "El color debe ser un código hexadecimal, por ejemplo «#8a7f6a».",
+  categorySystemProtected:
+    "Ese identificador pertenece a una categoría del sistema.",
+  categorySaved: "Categoría guardada.",
+  categoryDeleted:
+    "Categoría eliminada. Sus deseos se han movido a «Otros».",
+  categorySaveError: "No se pudo guardar la categoría.",
+  categoryDeleteError: "No se pudo eliminar la categoría.",
+  // Importación inversa (REQ-W04, ALG-W02, AC-W07).
+  importing: "Importando pendientes…",
+  importError: "No se pudieron importar los pendientes de tus bibliotecas.",
+  // Promoción (REQ-W05, ALG-W03, AC-W08, AC-W09).
+  purchased: "Deseo marcado como comprado.",
+  purchasedPromoted:
+    "Deseo marcado como comprado y actualizado en tu biblioteca.",
+  purchasedAlreadyOwned:
+    "Deseo marcado como comprado. El objeto ya estaba en tu biblioteca.",
+  alreadyPurchased: "Este deseo ya estaba marcado como comprado.",
+  buyError: "No se pudo marcar el deseo como comprado.",
+  // Impresión (REQ-W08, UI-W05, AC-W12).
+  printTitle: "Lista de deseos",
+  printGenerated: "Generado:",
+  printSubtotal: "Subtotal:",
+  printTotal: "Total:",
+  printReady: "Lista de deseos preparada para imprimir.",
+  printError: "No se pudo preparar la impresión.",
 });
 
 /* ------------------------------------------------------------------ */
@@ -199,8 +247,27 @@ let catalogLoading = false;
 /** Guard token of the catalog searches still in flight. */
 let catalogToken = 0;
 
+/**
+ * Guard token of the mount: it invalidates the answers that arrive
+ * after an unmount, so an in-flight `refreshItems` or paint never
+ * mutates a fresh mount (pattern of `catalogToken`).
+ */
+let viewToken = 0;
+
 /** @type {string|null} Id of the item being edited (null = new item). */
 let editingItemId = null;
+
+/** @type {boolean} Guard of the reverse import (REQ-W04). */
+let importBusy = false;
+
+/** @type {boolean} Guard of the category deletion (REQ-W01). */
+let categoryDeleteBusy = false;
+
+/**
+ * @type {string|null} Generation date of the current print session
+ * (UI-W05): it is kept until the print state is cleared.
+ */
+let printGeneratedAt = null;
 
 /** @type {WishlistDraft|null} Prefilled data of a catalog result. */
 let pendingDraft = null;
@@ -402,6 +469,17 @@ function formatDate(value) {
 }
 
 /**
+ * Formats an ISO date-time as `es-ES` (REQ-W08, UI-W05).
+ * @param {unknown} value
+ * @returns {string}
+ */
+function formatDateTime(value) {
+  const date = new Date(trimmedText(value));
+  if (Number.isNaN(date.getTime())) return "";
+  return DATE_TIME_FORMATTER.format(date);
+}
+
+/**
  * Spanish message of an error, with a fallback when the error does
  * not carry one.
  * @param {unknown} error
@@ -470,6 +548,12 @@ function cacheElements() {
   els.list = byId("wishlist-list");
   els.empty = byId("wishlist-empty");
 
+  // Header of the section: it carries the generation date of the
+  // print sheet (`data-generated`, UI-W05).
+  els.header = els.root
+    ? els.root.querySelector(".wishlist-section__header")
+    : null;
+
   // Item dialog (UI-W03).
   els.itemDialog = byId("wishlist-item-dialog");
   els.itemForm = byId("wishlist-item-form");
@@ -484,8 +568,22 @@ function cacheElements() {
   els.itemCancel = byId("wishlist-item-cancel");
   els.itemSubmit = byId("wishlist-item-submit");
 
-  // Category dialog (REQ-W01): it belongs to T-W09.
+  // Category dialog (REQ-W01, ALG-W07, AC-W01, AC-W02).
   els.categoryDialog = byId("wishlist-category-dialog");
+  els.categoryForm = byId("wishlist-category-form");
+  els.categoryDialogTitle = byId("wishlist-category-dialog-title");
+  els.categoryId = byId("wishlist-category-id");
+  els.categoryName = byId("wishlist-category-name");
+  els.categoryColor = byId("wishlist-category-color");
+  els.categoryIcon = byId("wishlist-category-icon");
+  els.categoryError = byId("wishlist-category-error");
+  els.categoryCancel = byId("wishlist-category-cancel");
+  els.categorySubmit = byId("wishlist-category-submit");
+  els.categoryList = byId("wishlist-category-list");
+
+  // Print sheet (UI-W05, REQ-W08): it is created on demand, so it
+  // starts empty and only exists after the first print.
+  els.printOutput = null;
 }
 
 /* ------------------------------------------------------------------ */
@@ -608,24 +706,47 @@ function renderCategoryOptions() {
 /* ------------------------------------------------------------------ */
 
 /**
- * Loads the categories of the user. Without categories the ten system
- * ones of DB-W01 are shown as a read-only fallback, so the filters
- * and the dialog are always usable.
+ * Loads the categories of the user.
+ *
+ * The idempotent seed of the ten system categories of DB-W01 runs
+ * first (REQ-W01, ALG-W06, AC-W01): the first entry creates the ten
+ * rows and a second entry performs zero writes. The seed also carries
+ * the legacy rename `cat_juegos` → `cat_games` (D-W02, AC-W03).
+ *
+ * Without categories the ten system ones are shown as a read-only
+ * fallback, so the filters and the dialog are always usable.
  * @returns {Promise<void>}
  */
 async function loadCategories() {
+  const token = viewToken;
+  let seedError = null;
+  try {
+    await seedWishlistCategories();
+  } catch (error) {
+    seedError = error;
+  }
+
   try {
     const loaded = await listWishlistCategories();
     const list = Array.isArray(loaded) ? loaded : [];
     const normalized = list
       .map(normalizeCategory)
       .filter((category) => category !== null);
+    // A stale answer never paints over a fresh mount.
+    if (token !== viewToken) return;
     categories = normalized.length > 0 ? normalized : systemCategoryFallback();
   } catch (error) {
+    // A stale answer never paints over a fresh mount.
+    if (token !== viewToken) return;
     categories = systemCategoryFallback();
     showError(error, MESSAGES.loadError);
   }
+
+  if (seedError) showError(seedError, MESSAGES.loadError);
+
   renderCategoryOptions();
+  renderCategoryManagerList();
+  syncPrintSheet();
 }
 
 /**
@@ -633,15 +754,21 @@ async function loadCategories() {
  * @returns {Promise<void>}
  */
 async function loadItems() {
+  const token = viewToken;
   try {
     const loaded = await listWishlistItems();
     const list = Array.isArray(loaded) ? loaded : [];
+    // A stale answer never paints over a fresh mount.
+    if (token !== viewToken) return;
     items = list.map((raw) => normalizeWishlistItem(raw));
   } catch (error) {
+    // A stale answer never paints over a fresh mount.
+    if (token !== viewToken) return;
     items = [];
     showError(error, MESSAGES.loadError);
   }
   render();
+  syncPrintSheet();
 }
 
 /**
@@ -1341,6 +1468,545 @@ async function handleItemSubmit(event) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Category dialog (REQ-W01, ALG-W07, D-W02, AC-W01, AC-W02)           */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Paints the list of categories of the dialog (REQ-W01).
+ *
+ * Only the custom categories (`isSystem:false`) carry the «Eliminar»
+ * action: the ten system rows of DB-W01 are protected (ALG-W07).
+ * @returns {void}
+ */
+function renderCategoryManagerList() {
+  if (!els.categoryList) return;
+  clearNode(els.categoryList);
+
+  if (categories.length === 0) {
+    els.categoryList.appendChild(
+      createTextElement("li", MESSAGES.categoriesEmpty, "wishlist-empty")
+    );
+    return;
+  }
+
+  for (const category of categories) {
+    const entry = document.createElement("li");
+    entry.className = "wishlist-category";
+    entry.dataset.id = category.id;
+    entry.dataset.system = category.isSystem ? "true" : "false";
+
+    const swatch = document.createElement("span");
+    swatch.className = "wishlist-category__swatch";
+    if (category.color) {
+      swatch.style.setProperty("--wishlist-category-color", category.color);
+    }
+    entry.appendChild(swatch);
+
+    const label = category.icon
+      ? `${category.icon} ${category.nameEs}`
+      : category.nameEs;
+    entry.appendChild(
+      createTextElement("span", label, "wishlist-category__name")
+    );
+
+    const actions = document.createElement("span");
+    actions.className = "wishlist-category__actions";
+    if (!category.isSystem) {
+      const remove = createTextElement("button", "Eliminar", "btn btn--danger");
+      remove.type = "button";
+      remove.dataset.wishlistCategoryAction = "delete";
+      remove.dataset.id = category.id;
+      remove.setAttribute(
+        "aria-label",
+        `Eliminar la categoría «${category.nameEs}»`
+      );
+      actions.appendChild(remove);
+    }
+    entry.appendChild(actions);
+
+    entry.appendChild(
+      createTextElement("span", category.id, "wishlist-category__id")
+    );
+
+    els.categoryList.appendChild(entry);
+  }
+}
+
+/**
+ * Opens the category dialog with the list of categories painted
+ * (REQ-W01).
+ * @returns {void}
+ */
+function openCategoryDialog() {
+  if (!els.categoryDialog) return;
+  renderCategoryManagerList();
+  setMessage(els.categoryError, "");
+  openDialog(els.categoryDialog);
+  if (
+    els.categoryDialogTitle &&
+    typeof els.categoryDialogTitle.focus === "function"
+  ) {
+    els.categoryDialogTitle.focus();
+  }
+}
+
+/**
+ * Reads and validates the form of the category dialog (REQ-W01,
+ * ALG-W07, AC-W02).
+ *
+ * The validation happens in the view before any repository call, so
+ * an invalid slug or an invalid color performs **zero writes**.
+ * @returns {{ payload: Record<string, unknown>, error: string|null }}
+ */
+function readCategoryForm() {
+  const id = trimmedText(controlValue(els.categoryId));
+  const nameEs = trimmedText(controlValue(els.categoryName));
+  const color = trimmedText(controlValue(els.categoryColor));
+  const icon = trimmedText(controlValue(els.categoryIcon));
+
+  if (!CATEGORY_SLUG_PATTERN.test(id)) {
+    return { payload: {}, error: MESSAGES.categorySlugInvalid };
+  }
+
+  if (nameEs === "") {
+    return { payload: {}, error: MESSAGES.categoryNameRequired };
+  }
+
+  if (color !== "" && !CATEGORY_COLOR_PATTERN.test(color)) {
+    return { payload: {}, error: MESSAGES.categoryColorInvalid };
+  }
+
+  const payload = { id, nameEs };
+  if (color !== "") payload.color = color;
+  if (icon !== "") payload.icon = icon;
+
+  return { payload, error: null };
+}
+
+/**
+ * Empties the form of the category dialog.
+ * @returns {void}
+ */
+function clearCategoryForm() {
+  if (els.categoryId) els.categoryId.value = "";
+  if (els.categoryName) els.categoryName.value = "";
+  if (els.categoryColor) els.categoryColor.value = "";
+  if (els.categoryIcon) els.categoryIcon.value = "";
+}
+
+/**
+ * Saves the category dialog: creates or updates the category against
+ * the repository (REQ-W01, ALG-W07, AC-W02).
+ * @param {Event} [event]
+ * @returns {Promise<void>}
+ */
+async function handleCategorySubmit(event) {
+  if (event) event.preventDefault();
+
+  const { payload, error } = readCategoryForm();
+  if (error) {
+    setMessage(els.categoryError, error);
+    return;
+  }
+  setMessage(els.categoryError, "");
+
+  if (els.categorySubmit) els.categorySubmit.disabled = true;
+
+  try {
+    await upsertWishlistCategory(payload);
+    await loadCategories();
+    clearCategoryForm();
+    showStatus(MESSAGES.categorySaved);
+  } catch (writeError) {
+    setMessage(
+      els.categoryError,
+      errorMessage(writeError, MESSAGES.categorySaveError)
+    );
+  } finally {
+    if (els.categorySubmit) els.categorySubmit.disabled = false;
+  }
+}
+
+/**
+ * Deletes a custom category after asking for confirmation (REQ-W01).
+ *
+ * System categories are never deleted: the repository rejects them
+ * and the view refuses them before the call (ALG-W07).
+ *
+ * The busy guard keeps a double click from launching a second delete
+ * (and a second reassignment of its wishes) while the first one is
+ * still in flight (pattern of `importBusy`).
+ * @param {string} categoryId
+ * @param {HTMLElement|null} [button] Button to keep in a busy state.
+ * @returns {Promise<void>}
+ */
+async function handleDeleteCategory(categoryId, button) {
+  const id = trimmedText(categoryId);
+  if (id === "") return;
+
+  // A second click while the deletion is in flight is ignored.
+  if (categoryDeleteBusy) return;
+  categoryDeleteBusy = true;
+
+  try {
+    const category = categories.find((entry) => entry.id === id);
+    if (!category || category.isSystem) {
+      setMessage(els.categoryError, MESSAGES.categorySystemProtected);
+      return;
+    }
+
+    const confirmation = `¿Eliminar la categoría «${category.nameEs}»? Sus deseos se moverán a «Otros».`;
+    if (!confirmAction(confirmation, false)) return;
+
+    if (button) {
+      button.disabled = true;
+      button.setAttribute("aria-busy", "true");
+    }
+
+    await deleteWishlistCategory(id);
+    await loadCategories();
+    await refreshItems();
+    showStatus(MESSAGES.categoryDeleted);
+  } catch (error) {
+    setMessage(
+      els.categoryError,
+      errorMessage(error, MESSAGES.categoryDeleteError)
+    );
+  } finally {
+    categoryDeleteBusy = false;
+    if (button) {
+      button.disabled = false;
+      button.removeAttribute("aria-busy");
+    }
+  }
+}
+
+/**
+ * Handles the click of the «Eliminar» button of a category
+ * (REQ-W01, delegated event).
+ * @param {Event} event
+ * @returns {void}
+ */
+function handleCategoryListClick(event) {
+  const target = event.target instanceof Element ? event.target : null;
+  if (!target || !els.categoryList) return;
+
+  const button = target.closest("[data-wishlist-category-action]");
+  if (!button || !els.categoryList.contains(button)) return;
+
+  if (button.dataset.wishlistCategoryAction !== "delete") return;
+
+  void handleDeleteCategory(button.dataset.id ?? "", button);
+}
+
+/* ------------------------------------------------------------------ */
+/* Reverse import (REQ-W04, ALG-W02, AC-W07)                           */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Spanish summary of the reverse import (REQ-W04, ALG-W02).
+ * @param {{ created?: number, skipped?: number }} result
+ * @returns {string}
+ */
+function importSummaryMessage(result) {
+  const created = Number.isFinite(result?.created) ? Number(result.created) : 0;
+  const skipped = Number.isFinite(result?.skipped) ? Number(result.skipped) : 0;
+
+  const added =
+    created === 1 ? "1 añadido" : `${created} añadidos`;
+  const parts = [added];
+
+  if (skipped > 0) {
+    parts.push(
+      skipped === 1
+        ? "1 ya estaba en la lista"
+        : `${skipped} ya estaban en la lista`
+    );
+  }
+
+  return `Importación completada: ${parts.join(" · ")}.`;
+}
+
+/**
+ * Imports the pending items of the three libraries (REQ-W04, ALG-W02,
+ * AC-W07).
+ *
+ * The import is idempotent: a second run creates nothing and the
+ * count summary says so. The button stays in a busy state while the
+ * repository works.
+ * @returns {Promise<void>}
+ */
+async function handleImport() {
+  if (importBusy) return;
+  importBusy = true;
+
+  // The guard token invalidates the answer of a view that is no longer
+  // mounted: the pending import never paints over a fresh mount
+  // (pattern of `catalogToken`).
+  const token = viewToken;
+
+  const button = els.importButton;
+  const label = button ? button.textContent : "";
+  if (button) {
+    button.disabled = true;
+    button.setAttribute("aria-busy", "true");
+    button.textContent = MESSAGES.importing;
+  }
+
+  try {
+    const result = await importPendingFromLibraries();
+    if (token !== viewToken) return;
+    await refreshItems();
+    if (token !== viewToken) return;
+    showStatus(importSummaryMessage(result));
+  } catch (error) {
+    if (token !== viewToken) return;
+    showError(error, MESSAGES.importError);
+  } finally {
+    importBusy = false;
+    if (button) {
+      button.disabled = false;
+      button.removeAttribute("aria-busy");
+      button.textContent = label;
+    }
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Print sheet (REQ-W08, UI-W05, AC-W12, ALG-W05)                      */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Creates (once) the container of the print sheet (UI-W05).
+ *
+ * The sheet is hidden on screen by `css/wishlist.css` and shown by
+ * the `@media print` block. It is created on demand so the section
+ * never grows extra DOM before the first print.
+ * @returns {HTMLElement|null}
+ */
+function ensurePrintContainer() {
+  if (els.printOutput && els.printOutput.isConnected) {
+    return els.printOutput;
+  }
+  if (!els.root) return null;
+
+  const container = document.createElement("div");
+  container.id = "wishlist-print-output";
+  container.className = "wishlist-print";
+  // The sheet duplicates the visible list: it stays out of the
+  // accessibility tree and only reaches the paper.
+  container.setAttribute("aria-hidden", "true");
+
+  els.root.appendChild(container);
+  els.printOutput = container;
+
+  if (els.printButton) {
+    els.printButton.setAttribute("aria-controls", container.id);
+  }
+
+  return container;
+}
+
+/**
+ * Paints the print sheet from the pure snapshot (UI-W05, ALG-W05).
+ * @param {HTMLElement} container
+ * @param {ReturnType<typeof deriveWishlistPrintSnapshot>} snapshot
+ * @param {string} [generatedAt] Generation date of the print session.
+ * @returns {void}
+ */
+function renderPrintSheet(container, snapshot, generatedAt) {
+  clearNode(container);
+
+  const stamp =
+    typeof generatedAt === "string" && generatedAt !== ""
+      ? generatedAt
+      : snapshot.generatedAt;
+
+  container.appendChild(
+    createTextElement("h2", MESSAGES.printTitle, "wishlist-print__title")
+  );
+  container.appendChild(
+    createTextElement(
+      "p",
+      `${MESSAGES.printGenerated} ${formatDateTime(stamp)}`,
+      "wishlist-print__date"
+    )
+  );
+
+  const sections = document.createElement("div");
+  sections.className = "wishlist-print__sections";
+
+  let total = 0;
+
+  for (const section of snapshot.sections) {
+    total += Number.isFinite(section.subtotal) ? section.subtotal : 0;
+
+    const block = document.createElement("section");
+    block.className = "wishlist-print__section";
+    block.dataset.category =
+      trimmedText(section.category?.id) || trimmedText(section.category?.nameEs);
+
+    const name = trimmedText(section.category?.nameEs) ||
+      trimmedText(section.category?.id);
+    block.appendChild(
+      createTextElement("h3", name, "wishlist-print__section-title")
+    );
+
+    const rows = document.createElement("div");
+    rows.className = "wishlist-print__items";
+    for (const item of section.items) {
+      const row = document.createElement("p");
+      row.className = "wishlist-print__item";
+      row.appendChild(
+        createTextElement("span", item.title, "wishlist-print__item-title")
+      );
+      row.appendChild(
+        createTextElement(
+          "span",
+          item.price !== null ? formatCurrency(item.price) : "",
+          "wishlist-print__item-price"
+        )
+      );
+      rows.appendChild(row);
+    }
+    block.appendChild(rows);
+
+    block.appendChild(
+      createTextElement(
+        "p",
+        `${MESSAGES.printSubtotal} ${formatCurrency(section.subtotal)}`,
+        "wishlist-print__subtotal"
+      )
+    );
+
+    sections.appendChild(block);
+  }
+
+  container.appendChild(sections);
+
+  container.appendChild(
+    createTextElement(
+      "p",
+      `${MESSAGES.printTotal} ${formatCurrency(total)}`,
+      "wishlist-print__total"
+    )
+  );
+}
+
+/**
+ * Marks the print state: the body carries `has-print` and the header
+ * the generation date (UI-W05, AC-W12).
+ * @param {string} generatedAt
+ * @returns {void}
+ */
+function markPrintState(generatedAt) {
+  if (typeof document !== "undefined" && document.body) {
+    document.body.classList.add("has-print");
+  }
+  if (els.header) {
+    els.header.dataset.generated = formatDateTime(generatedAt);
+  }
+}
+
+/**
+ * Removes the print state and the print sheet (UI-W05).
+ * @returns {void}
+ */
+function clearPrintState() {
+  if (typeof document !== "undefined" && document.body) {
+    document.body.classList.remove("has-print");
+  }
+  if (els.header) {
+    delete els.header.dataset.generated;
+  }
+  if (els.printOutput && els.printOutput.parentNode) {
+    els.printOutput.parentNode.removeChild(els.printOutput);
+  }
+  els.printOutput = null;
+  if (els.printButton) {
+    els.printButton.removeAttribute("aria-controls");
+  }
+  // The print session is over: the next one starts with a new date.
+  printGeneratedAt = null;
+}
+
+/**
+ * Cleans the print state when the print dialog closes (UI-W05).
+ *
+ * The browser fires `afterprint` once the paper is done, so
+ * `body.has-print` and the generated date never outlive the print
+ * that produced them. The unmount keeps its own cleanup
+ * (`clearPrintState`), so the state is removed in both cases.
+ * @returns {void}
+ */
+function handleAfterPrint() {
+  clearPrintState();
+}
+
+/**
+ * Keeps the print sheet in sync with the data, but only when it
+ * already exists: before the first print the section does not grow
+ * any extra DOM (UI-W05).
+ * @returns {void}
+ */
+function syncPrintSheet() {
+  if (!els.printOutput || !els.printOutput.isConnected) return;
+  const snapshot = deriveWishlistPrintSnapshot(items, categories);
+  // The generation date belongs to the print session, not to every
+  // refresh: the first timestamp of the session is kept until the
+  // sheet is cleared (`clearPrintState`), so the paper always shows
+  // when the session started.
+  if (printGeneratedAt === null) printGeneratedAt = snapshot.generatedAt;
+  renderPrintSheet(els.printOutput, snapshot, printGeneratedAt);
+  markPrintState(printGeneratedAt);
+}
+
+/**
+ * Prints the wishlist (REQ-W08, UI-W05, AC-W12).
+ *
+ * The pure snapshot (`deriveWishlistPrintSnapshot`) is dumped into
+ * the print sheet and `window.print()` is invoked over it. The styles
+ * hide the navigation, the topbar, the controls and the actions, so
+ * the paper only carries the listing grouped by category with its
+ * subtotals and the generation date.
+ * @returns {void}
+ */
+function handlePrint() {
+  if (!els.root) return;
+
+  const button = els.printButton;
+  if (button) {
+    button.disabled = true;
+    button.setAttribute("aria-busy", "true");
+  }
+
+  try {
+    const snapshot = deriveWishlistPrintSnapshot(items, categories);
+    const container = ensurePrintContainer();
+    if (container) {
+      // The session keeps its first date, so printing twice does not
+      // change the generation date of the sheet (UI-W05).
+      if (printGeneratedAt === null) printGeneratedAt = snapshot.generatedAt;
+      renderPrintSheet(container, snapshot, printGeneratedAt);
+      markPrintState(printGeneratedAt);
+    }
+
+    if (typeof window !== "undefined" && typeof window.print === "function") {
+      window.print();
+    }
+
+    showStatus(MESSAGES.printReady);
+  } catch (error) {
+    showError(error, MESSAGES.printError);
+  } finally {
+    if (button) {
+      button.disabled = false;
+      button.removeAttribute("aria-busy");
+    }
+  }
+}
+
+/* ------------------------------------------------------------------ */
 /* Card actions                                                        */
 /* ------------------------------------------------------------------ */
 
@@ -1361,6 +2027,62 @@ async function handleDelete(itemId) {
     showStatus(MESSAGES.deleted);
   } catch (error) {
     showError(error, MESSAGES.deleteError);
+  }
+}
+
+/**
+ * Marks an item as purchased and promotes its real library object
+ * (REQ-W05, ALG-W03, AC-W08, AC-W09).
+ *
+ * The promotion is idempotent: an item that is already purchased
+ * performs zero writes, and a target that is already owned in the
+ * library (`targetAlreadyOwned`) is not written either. The writes
+ * in the library of origin belong to the repository, never to the
+ * view (D-W03).
+ * @param {string} itemId
+ * @param {HTMLElement|null} [button] Button to keep in a busy state.
+ * @returns {Promise<void>}
+ */
+async function handleBuy(itemId, button) {
+  const id = trimmedText(itemId);
+  if (id === "") return;
+
+  const item = items.find((entry) => entry.id === id);
+  if (!item) return;
+
+  const wasPurchased = item.status === "purchased";
+
+  // The guard token invalidates the answer of a view that is no longer
+  // mounted: the promotion never paints over a fresh mount (pattern of
+  // `catalogToken`).
+  const token = viewToken;
+
+  if (button) button.disabled = true;
+
+  try {
+    const result = await markWishlistItemPurchased(id);
+    if (token !== viewToken) return;
+    await refreshItems();
+    if (token !== viewToken) return;
+
+    if (wasPurchased) {
+      showStatus(MESSAGES.alreadyPurchased);
+      return;
+    }
+    if (result?.targetAlreadyOwned === true) {
+      showStatus(MESSAGES.purchasedAlreadyOwned);
+      return;
+    }
+    if (result?.promoted === true) {
+      showStatus(MESSAGES.purchasedPromoted);
+      return;
+    }
+    showStatus(MESSAGES.purchased);
+  } catch (error) {
+    if (token !== viewToken) return;
+    showError(error, MESSAGES.buyError);
+  } finally {
+    if (button) button.disabled = false;
   }
 }
 
@@ -1391,10 +2113,7 @@ async function handleListClick(event) {
   }
 
   if (action === "buy") {
-    // TODO(T-W09): promoción idempotente al catálogo de origen
-    // (REQ-W05, ALG-W03, AC-W08, AC-W09). La escritura en la
-    // biblioteca de origen es del repositorio, nunca de la vista.
-    showStatus(MESSAGES.buyNotAvailable);
+    await handleBuy(itemId, button);
   }
 }
 
@@ -1508,6 +2227,46 @@ function setupItemDialog() {
 }
 
 /**
+ * Wires the category dialog (REQ-W01, ALG-W07).
+ * @returns {void}
+ */
+function setupCategoryDialog() {
+  if (els.categoryForm) {
+    els.categoryForm.noValidate = true;
+    on(els.categoryForm, "submit", (event) => {
+      void handleCategorySubmit(event);
+    });
+  }
+
+  if (els.categoryCancel) {
+    on(els.categoryCancel, "click", () => closeDialog(els.categoryDialog));
+  }
+
+  if (els.categoryList) {
+    on(els.categoryList, "click", handleCategoryListClick);
+  }
+}
+
+/**
+ * Wires the print button and the end of the print (REQ-W08, UI-W05).
+ *
+ * The `afterprint` listener removes the print state (`body.has-print`)
+ * when the dialog closes, so the state never outlives the print that
+ * produced it. It is registered with the `on()` helper, so the unmount
+ * removes it again.
+ * @returns {void}
+ */
+function setupPrint() {
+  if (els.printButton) {
+    on(els.printButton, "click", () => handlePrint());
+  }
+
+  if (typeof window !== "undefined") {
+    on(window, "afterprint", handleAfterPrint);
+  }
+}
+
+/**
  * Wires the header actions and the delegated click of the cards.
  * @returns {void}
  */
@@ -1518,28 +2277,12 @@ function setupActions() {
 
   if (els.importButton) {
     on(els.importButton, "click", () => {
-      // TODO(T-W09): importación inversa de las tres bibliotecas
-      // (REQ-W04, ALG-W02, AC-W07) con el recuento en español.
-      showStatus(MESSAGES.importNotAvailable);
+      void handleImport();
     });
   }
 
   if (els.manageCategories) {
-    on(els.manageCategories, "click", () => {
-      // TODO(T-W09): listado, alta con slug validado y borrado de
-      // las categorías personalizadas (REQ-W01, ALG-W07, AC-W01,
-      // AC-W02, AC-W03).
-      showStatus(MESSAGES.categoriesNotAvailable);
-    });
-  }
-
-  if (els.printButton) {
-    on(els.printButton, "click", () => {
-      // TODO(T-W09): `window.print()` sobre el snapshot puro de
-      // impresión (REQ-W08, UI-W05, AC-W12). Esta vista nunca
-      // llama a `window.print()`.
-      showStatus(MESSAGES.printNotAvailable);
-    });
+    on(els.manageCategories, "click", () => openCategoryDialog());
   }
 
   if (els.list) {
@@ -1577,13 +2320,23 @@ export function mountWishlist() {
   editingItemId = null;
   pendingDraft = null;
   debouncedSearch = null;
+  importBusy = false;
+  categoryDeleteBusy = false;
+  // A new mount starts a new print session with a new date (UI-W05).
+  printGeneratedAt = null;
+
+  // A new mount invalidates the answers of the previous one.
+  viewToken += 1;
 
   setupSearch();
   setupFilters();
   setupItemDialog();
+  setupCategoryDialog();
   setupActions();
+  setupPrint();
 
   renderCategoryOptions();
+  renderCategoryManagerList();
   renderSummary();
   renderEmptyState(0);
 
@@ -1625,9 +2378,16 @@ export function unmountWishlist() {
 
   editingItemId = null;
   pendingDraft = null;
+  importBusy = false;
 
   // The guard token invalidates the answers still in flight.
   catalogToken += 1;
+  // The mount token invalidates the pending loads of the unmounted
+  // view: they never paint over the next mount.
+  viewToken += 1;
+
+  // The print sheet and its state do not outlive the view (UI-W05).
+  clearPrintState();
 
   closeDialog(els.itemDialog);
   closeDialog(els.categoryDialog);
