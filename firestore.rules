@@ -274,6 +274,28 @@ service cloud.firestore {
         allow read, write: if isAllowedUser() && isOwner(userId);
       }
 
+      // Wishlist overhaul (issue #204, SEC-W01): the legacy /wishlist match
+      // above stays untouched byte for byte; the new items live in
+      // wishlist_items. A single clean owner-only rule (no isValid*()):
+      // optional fields, nulls (price, url, imageUrl) and partial docs are
+      // never blocked (AC-W13); format validation is the client's job.
+      // No recursive wildcard needed — this collection has no subcollections.
+      // Same pattern as vinyls (SEC-V01).
+      match /wishlist_items/{itemId} {
+        allow read, write: if isAllowedUser() && isOwner(userId);
+      }
+
+      // Wishlist categories (issue #204, SEC-W02): physical path
+      // users/{uid}/wishlist_categories — same clean owner-only rule, no
+      // isValid*().
+      // NOTE (T-V14 pattern): publication is MANUAL — Firebase console →
+      // Firestore Database → Reglas. `firebase deploy --only firestore:rules
+      // --dry-run` waived: no active project (same waiver as T-G14/T-B14/
+      // T-V14); braces balanced 86/86 and syntax checked locally.
+      match /wishlist_categories/{categoryId} {
+        allow read, write: if isAllowedUser() && isOwner(userId);
+      }
+
       // Experiences (Experiences tab): exper done or to do some day
       // with title, description, date and done mark. Private list
       // like the wishlist: only the owner reads or writes it.
