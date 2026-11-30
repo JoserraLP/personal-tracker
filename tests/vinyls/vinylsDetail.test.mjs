@@ -34,7 +34,10 @@ import {
   NOTE_CATEGORY_LABELS,
   OWNERSHIP_LABELS,
   VINYL_FORMAT_LABELS,
+  addTracksFromText,
   parsePrice,
+  parseReleaseYear,
+  parseRpm,
   parseUserRating,
 } from "../../js/vinyls/vinylsState.js";
 
@@ -174,6 +177,62 @@ const FN_NAMES = [
   "openManualEditor",
   "resetManualForm",
   "fillEditorFields",
+  // T-V12 — «Mis Estanterías» (UI-V10, ALG-V09) y el editor
+  // `<dialog id="vinyl-edit">` (UI-V11, ALG-V13).
+  "byId",
+  "cloneTemplate",
+  "resolveRepositoryFunction",
+  "createEditorState",
+  "createCollectionsState",
+  "resetEditorState",
+  "renderEditableTracks",
+  "createTrackEditRow",
+  "showCoverPreview",
+  "revokeCoverPreviewUrl",
+  "toEditorTrack",
+  "readEditableRows",
+  "readEditableTracks",
+  "handleTracksApply",
+  "handleTracksAdd",
+  "handleEditTracksClick",
+  "isImageFile",
+  "handleCoverFileChange",
+  "buildManualPayload",
+  "handleManualSubmit",
+  "repositoryMessage",
+  "collectionNameKey",
+  "collectionIdOf",
+  "findCollectionByName",
+  "collectionVinylCount",
+  "createCollectionItem",
+  "renderCollections",
+  "renderCollectionDeleteState",
+  "ensureCollectionsCancelButton",
+  "ensureCollectionsMessageNodes",
+  "showCollectionsStatus",
+  "showCollectionsError",
+  "setCollectionFormMode",
+  "resetCollectionForm",
+  "focusCollectionsName",
+  "handleCollectionsSubmit",
+  "handleCollectionRename",
+  "handleCollectionCancel",
+  "handleCollectionOpen",
+  "focusCollectionAction",
+  "deleteCollectionById",
+  "handleCollectionDelete",
+  "handleCollectionDeleteCancel",
+  "handleCollectionsClick",
+  "handleCollectionsKeydown",
+  "setupCollections",
+  "shelfFilterOptions",
+  "handleShelves",
+  "handleShelvesError",
+  "loadShelves",
+  "refreshCollections",
+  "activateTab",
+  "tabElements",
+  "renderCollection",
 ];
 
 /**
@@ -225,6 +284,46 @@ const CONST_NAMES = [
   "TRACKLIST_UNAVAILABLE_MESSAGE",
   "TRACK_FAVORITE_LABEL",
   "TRACK_UNFAVORITE_LABEL",
+  // T-V12 — textos de «Mis Estanterías» (UI-V10).
+  "COLLECTION_NAME_REQUIRED_MESSAGE",
+  "COLLECTION_DUPLICATE_NAME_MESSAGE",
+  "COLLECTION_CREATED_MESSAGE",
+  "COLLECTION_UPDATED_MESSAGE",
+  "COLLECTION_DELETED_MESSAGE",
+  "COLLECTION_SAVE_ERROR_MESSAGE",
+  "COLLECTION_DELETE_ERROR_MESSAGE",
+  "COLLECTION_LOAD_ERROR_MESSAGE",
+  "COLLECTION_DELETE_LABEL",
+  "COLLECTION_DELETE_CONFIRM_LABEL",
+  "COLLECTION_CANCEL_LABEL",
+  "COLLECTION_FORM_CREATE_TITLE",
+  "COLLECTION_FORM_EDIT_TITLE",
+  "COLLECTION_SUBMIT_CREATE_LABEL",
+  "COLLECTION_SUBMIT_EDIT_LABEL",
+  "COLLECTION_EDITING_MESSAGE",
+  "COLLECTION_DELETE_ASK_MESSAGE",
+  // T-V12 — textos del editor (UI-V11).
+  "EDIT_COVER_INVALID_MESSAGE",
+  "EDIT_COVER_TOO_LARGE_MESSAGE",
+  "EDIT_TRACKS_EMPTY_MESSAGE",
+  "EDIT_TRACKS_ADDED_MESSAGE",
+  "MANUAL_ARTIST_ERROR_MESSAGE",
+  "MANUAL_TITLE_ERROR_MESSAGE",
+  "MANUAL_ERROR_MESSAGE",
+  // T-V12 — contrato del repositorio y filtros.
+  "addManual",
+  "updateVinyl",
+  "createCollection",
+  "updateCollection",
+  "renameCollection",
+  "deleteCollection",
+  "listCollections",
+  "ALL_FILTERS_VALUE",
+  "ALL_FILTERS_LABEL",
+  "DEFAULT_SORT_KEY",
+  "DEFAULT_COLLECTION_FILTERS",
+  "TABS",
+  "SHELVES_ERROR_MESSAGE",
 ];
 
 /* ------------------------------------------------------------------ */
@@ -370,6 +469,9 @@ function makeDialog() {
 
 const fakeDocument = {
   createElement: (tag) => makeNode(tag),
+  // T-V12: `byId`/`cloneTemplate` no encuentran ninguna plantilla en el
+  // sandbox, así que las filas se pintan vacías.
+  getElementById: () => null,
 };
 
 /**
@@ -515,6 +617,25 @@ const EL_TAGS = {
   detailTracklistList: "ul",
   detailTracklistEdit: "button",
   trackTemplate: "template",
+  // T-V12 — «Mis Estanterías» (UI-V10).
+  collectionsForm: "form",
+  collectionsName: "input",
+  collectionsDescription: "textarea",
+  collectionsSubmit: "button",
+  collectionsList: "ul",
+  collectionsEmpty: "p",
+  collectionsError: "p",
+  collectionsStatus: "p",
+  // T-V12 — editor `<dialog id="vinyl-edit">` (UI-V11).
+  editArtist: "input",
+  editTitle: "input",
+  editError: "p",
+  editCoverError: "p",
+  editCoverPreview: "img",
+  editCoverFile: "input",
+  editCoverUrl: "input",
+  editTracksText: "textarea",
+  editTracksList: "ul",
 };
 
 /**
@@ -665,6 +786,15 @@ function buildSandbox(options = {}) {
     "let tracklistScope = [];",
     "let trackBusy = new Set();",
     "let editingVinylId = \"\";",
+    // T-V12 — estado de «Mis Estanterías» y del editor.
+    "let collectionsState = createCollectionsState();",
+    "let editorState = createEditorState();",
+    "let editorToken = 0;",
+    "let cardCounter = 0;",
+    "let activeTab = \"catalog\";",
+    "let library = [];",
+    "let shelvesToken = 0;",
+    "let collectionFilters = { ...DEFAULT_COLLECTION_FILTERS };",
     "let cleanups = [];",
     "return {",
     "  getDetail: () => detail,",
@@ -675,6 +805,11 @@ function buildSandbox(options = {}) {
     "  getTracklistState: () => tracklistState,",
     "  getTrackBusy: () => trackBusy,",
     "  getEditingVinylId: () => editingVinylId,",
+    "  getCollectionsState: () => collectionsState,",
+    "  getEditorState: () => editorState,",
+    "  getCollectionFilters: () => collectionFilters,",
+    "  setCollectionFilters: (patch) => { collectionFilters = { ...collectionFilters, ...patch }; },",
+    "  setLibrary: (list) => { library = list; },",
     `  fns: { ${FN_NAMES_UNIQUE.join(", ")} },`,
     "};",
   ].join("\n");
@@ -704,6 +839,10 @@ function buildSandbox(options = {}) {
     "CONDITION_LABELS",
     "NOTE_CATEGORY_LABELS",
     "confirmAction",
+    "addTracksFromText",
+    "attachCoverDataUrl",
+    "parseReleaseYear",
+    "parseRpm",
     body
   );
 
@@ -734,7 +873,12 @@ function buildSandbox(options = {}) {
     (message) => {
       confirmState.messages.push(message);
       return confirmState.answer;
-    }
+    },
+    addTracksFromText,
+    options.attachCoverDataUrl ||
+      (async () => null),
+    parseReleaseYear,
+    parseRpm
   );
 
   return {
@@ -1727,5 +1871,192 @@ test("UI-V09 · «Editar canciones» abre el editor con el vinilo de la ficha", 
     sb.getEditingVinylId(),
     "v1",
     "el editor se abre con el vinilo de la ficha"
+  );
+});
+
+/* ------------------------------------------------------------------ */
+/* T-V12 (issue #179) — «Mis Estanterías» y el editor (UI-V10, UI-V11)  */
+/* ------------------------------------------------------------------ */
+
+test("AC-V23 · un nombre de estantería duplicado muestra el aviso en español y no escribe", async () => {
+  const calls = { createCollection: [], updateCollection: [], renameCollection: [] };
+  const sb = buildSandbox({
+    vinylsRepository: {
+      createCollection: async (input) => {
+        calls.createCollection.push(input);
+        return "c-new";
+      },
+      updateCollection: async (id, input) => {
+        calls.updateCollection.push([id, input]);
+        return id;
+      },
+      renameCollection: async (id, name) => {
+        calls.renameCollection.push([id, name]);
+        return id;
+      },
+      listCollections: async () => [],
+    },
+  });
+
+  // Ya existe una estantería llamada «Rock».
+  sb.fns.renderCollections([{ id: "c1", name: "Rock", description: "Guitarras" }]);
+  sb.els.collectionsName.value = "  rock  ";
+  sb.els.collectionsDescription.value = "Otra descripción";
+
+  await sb.fns.handleCollectionsSubmit({ preventDefault() {} });
+
+  assert.equal(
+    sb.els.collectionsError.textContent,
+    "Ya existe una estantería con ese nombre.",
+    "el aviso de duplicado está en español"
+  );
+  assert.equal(calls.createCollection.length, 0, "no se crea la estantería");
+  assert.equal(calls.updateCollection.length, 0, "no se actualiza ninguna");
+  assert.equal(calls.renameCollection.length, 0, "no se renombra ninguna");
+});
+
+test("AC-V23 · «Eliminar» pide la confirmación en el panel y el segundo pulso borra la estantería", async () => {
+  const calls = { deleteCollection: [] };
+  const sb = buildSandbox({
+    vinylsRepository: {
+      deleteCollection: async (id) => {
+        calls.deleteCollection.push(id);
+        return 0;
+      },
+      listCollections: async () => [],
+    },
+  });
+
+  sb.fns.renderCollections([{ id: "c1", name: "Rock", description: "" }]);
+
+  // Primer pulso: la vista pide la confirmación, no borra nada.
+  sb.fns.handleCollectionDelete("c1");
+  assert.equal(calls.deleteCollection.length, 0, "el primer pulso no borra");
+  assert.equal(
+    sb.getCollectionsState().pendingDeleteId,
+    "c1",
+    "la estantería espera la confirmación"
+  );
+  assert.equal(
+    sb.els.collectionsStatus.textContent,
+    "Pulsa «Confirmar» para eliminar la estantería o «Cancelar» para conservarla."
+  );
+
+  // Segundo pulso: la estantería se borra.
+  sb.fns.handleCollectionDelete("c1");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(calls.deleteCollection, ["c1"], "la estantería se borra");
+  assert.equal(
+    sb.getCollectionsState().pendingDeleteId,
+    "",
+    "la confirmación se consume"
+  );
+});
+
+test("AC-V37 · el editor exige artista y título y no escribe cuando faltan", async () => {
+  const calls = { addManual: [] };
+  const sb = buildSandbox({
+    vinylsRepository: {
+      addManual: async (input) => {
+        calls.addManual.push(input);
+        return "v-new";
+      },
+    },
+  });
+
+  sb.els.editArtist.value = "   ";
+  sb.els.editTitle.value = "Wish You Were Here";
+  await sb.fns.handleManualSubmit();
+  assert.equal(
+    sb.els.editError.textContent,
+    "Escribe el artista del vinilo.",
+    "el error del artista está en español"
+  );
+  assert.equal(calls.addManual.length, 0, "no se escribe el vinilo");
+
+  sb.els.editArtist.value = "Pink Floyd";
+  sb.els.editTitle.value = "   ";
+  await sb.fns.handleManualSubmit();
+  assert.equal(
+    sb.els.editError.textContent,
+    "Escribe el título del vinilo.",
+    "el error del título está en español"
+  );
+  assert.equal(calls.addManual.length, 0, "no se escribe el vinilo");
+});
+
+test("AC-V40 · el archivo que no es imagen muestra el aviso en español y no guarda portada", async () => {
+  const sb = buildSandbox({
+    attachCoverDataUrl: async () => null,
+  });
+
+  const input = sb.els.editCoverFile;
+  input.files = [{ type: "application/pdf", name: "portada.pdf", size: 1024 }];
+
+  await sb.fns.handleCoverFileChange({ target: input });
+
+  assert.equal(
+    sb.els.editCoverError.textContent,
+    "El archivo elegido no es una imagen. Elige una imagen de la portada.",
+    "el aviso de archivo inválido está en español"
+  );
+  assert.equal(sb.getEditorState().coverDataUrl, null, "no se guarda portada");
+});
+
+test("AC-V42 · una imagen que no baja de 900 KB muestra el aviso en español y no guarda portada", async () => {
+  const sb = buildSandbox({
+    attachCoverDataUrl: async () => null,
+  });
+
+  const input = sb.els.editCoverFile;
+  input.files = [{ type: "image/png", name: "portada.png", size: 4 * 1024 * 1024 }];
+
+  await sb.fns.handleCoverFileChange({ target: input });
+
+  assert.equal(
+    sb.els.editCoverError.textContent,
+    "La imagen es demasiado grande. Usa una de menos de 900 KB.",
+    "el aviso de imagen pesada está en español"
+  );
+  assert.equal(sb.getEditorState().coverDataUrl, null, "no se guarda portada");
+});
+
+test("AC-V40 · una imagen válida actualiza la previsualización y guarda la portada", async () => {
+  const dataUrl = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQ==";
+  const sb = buildSandbox({
+    attachCoverDataUrl: async () => dataUrl,
+  });
+
+  const input = sb.els.editCoverFile;
+  // Un `Blob` real: `URL.createObjectURL` solo acepta blobs.
+  input.files = [new Blob(["portada"], { type: "image/png" })];
+
+  await sb.fns.handleCoverFileChange({ target: input });
+
+  assert.equal(
+    sb.getEditorState().coverDataUrl,
+    dataUrl,
+    "la portada se guarda en el estado del editor"
+  );
+
+  const preview = sb.els.editCoverPreview;
+  assert.equal(preview.hidden, false, "la previsualización se muestra");
+  assert.ok(
+    typeof preview.getAttribute("src") === "string" &&
+      preview.getAttribute("src") !== "",
+    "la previsualización apunta a la imagen elegida"
+  );
+
+  assert.equal(
+    sb.els.editCoverError.hidden,
+    true,
+    "no hay aviso de error con una imagen válida"
+  );
+
+  const payload = sb.fns.buildManualPayload();
+  assert.equal(
+    payload.coverDataUrl,
+    dataUrl,
+    "la portada viaja en el payload del editor"
   );
 });

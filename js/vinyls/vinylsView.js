@@ -46,9 +46,12 @@
 //     toggles `isFavoriteTrack` of the entry immediately (AC-V19) and
 //     the «Editar canciones» button (the rows of the editor belong to
 //     T-V12).
-//   - T-V12 (UI-V10, UI-V11, ALG-V09, ALG-V13): «Mis Estanterías» and
-//     the full editor `<dialog id="vinyl-edit">` (the manual add of
-//     T-V07 only writes the basic metadata).
+//   - T-V12 (UI-V10, UI-V11, ALG-V09, ALG-V13): «Mis Estanterías» (the
+//     creation, the rename, the description, the deletion with its
+//     in-panel confirmation, the count «N vinilos» and the click that
+//     filters «Mi Colección») and the full editor
+//     `<dialog id="vinyl-edit">` (the live cover preview with the
+//     ≤900 KB guard, the pasted tracklist and the editable song rows).
 //
 // Conventions: ESM module, English identifiers and comments, Spanish
 // (es-ES) user-facing strings, UTF-8 without BOM. Every listener
@@ -56,6 +59,7 @@
 // =============================================================
 
 import {
+  attachCoverDataUrl,
   isDiscogsConfigured,
   searchVinyls,
 } from "./vinylsApiClient.js";
@@ -67,6 +71,7 @@ import {
   OWNERSHIP_LABELS,
   SORT_OPTIONS,
   VINYL_FORMAT_LABELS,
+  addTracksFromText,
   computeVinylsStats,
   filterVinyls,
   findDuplicateVinyl,
@@ -444,8 +449,93 @@ const CONDITION_OPTIONS = Object.freeze(
 );
 
 /* ------------------------------------------------------------------ */
+/* Shelves (UI-V10, ALG-V09, REQ-V12, T-V12)                            */
+/* ------------------------------------------------------------------ */
+
+/** Error shown when the name of a shelf is empty (AC-V23). */
+const COLLECTION_NAME_REQUIRED_MESSAGE =
+  "El nombre de la estantería es obligatorio.";
+
+/** Error shown when a shelf with the same name already exists (AC-V23). */
+const COLLECTION_DUPLICATE_NAME_MESSAGE =
+  "Ya existe una estantería con ese nombre.";
+
+/** Notice shown after a shelf is created (AC-V23). */
+const COLLECTION_CREATED_MESSAGE = "Estantería creada.";
+
+/** Notice shown after the changes of a shelf are saved (AC-V23). */
+const COLLECTION_UPDATED_MESSAGE = "Estantería actualizada.";
+
+/** Notice shown after a shelf is deleted (AC-V23). */
+const COLLECTION_DELETED_MESSAGE = "Estantería eliminada.";
+
+/** Error shown when a shelf cannot be written (AC-V23). */
+const COLLECTION_SAVE_ERROR_MESSAGE = "No se pudo guardar la estantería.";
+
+/** Error shown when a shelf cannot be deleted (AC-V23). */
+const COLLECTION_DELETE_ERROR_MESSAGE = "No se pudo eliminar la estantería.";
+
+/** Error shown when the shelves cannot be read (DB-V03). */
+const COLLECTION_LOAD_ERROR_MESSAGE =
+  "No se pudieron cargar tus estanterías.";
+
+/** Label of the delete button of a shelf before the confirmation. */
+const COLLECTION_DELETE_LABEL = "Eliminar";
+
+/** Label of the delete button of a shelf while it waits the confirmation. */
+const COLLECTION_DELETE_CONFIRM_LABEL = "Confirmar";
+
+/** Label of the button that cancels the edition of a shelf. */
+const COLLECTION_CANCEL_LABEL = "Cancelar";
+
+/** Title of the form of the shelves in «create» mode (UI-V10). */
+const COLLECTION_FORM_CREATE_TITLE = "Nueva estantería";
+
+/** Title of the form of the shelves in «edit» mode (UI-V10). */
+const COLLECTION_FORM_EDIT_TITLE = "Editar estantería";
+
+/** Label of the submit button of the shelves in «create» mode (UI-V10). */
+const COLLECTION_SUBMIT_CREATE_LABEL = "Crear estantería";
+
+/** Label of the submit button of the shelves in «edit» mode (UI-V10). */
+const COLLECTION_SUBMIT_EDIT_LABEL = "Guardar cambios";
+
+/** Notice shown while a shelf is being edited (UI-V10). */
+const COLLECTION_EDITING_MESSAGE =
+  "Edita el nombre y la descripción de la estantería.";
+
+/** Notice shown while a deletion waits for the confirmation (AC-V23). */
+const COLLECTION_DELETE_ASK_MESSAGE =
+  "Pulsa «Confirmar» para eliminar la estantería o «Cancelar» para conservarla.";
+
+/* ------------------------------------------------------------------ */
+/* Editor (UI-V11, ALG-V13, REQ-V18, T-V12)                             */
+/* ------------------------------------------------------------------ */
+
+/** Error shown when the file of the cover is not an image (AC-V40). */
+const EDIT_COVER_INVALID_MESSAGE =
+  "El archivo elegido no es una imagen. Elige una imagen de la portada.";
+
+/**
+ * Error shown when the image of the cover still weighs more than
+ * 900 KB after being compressed (AC-V42, D-V15). The text is the one
+ * of the spec and the one of the repository.
+ */
+const EDIT_COVER_TOO_LARGE_MESSAGE =
+  "La imagen es demasiado grande. Usa una de menos de 900 KB.";
+
+/** Error shown when the pasted list brings no song (ALG-V13). */
+const EDIT_TRACKS_EMPTY_MESSAGE =
+  "No hay canciones en el listado pegado. Escribe una canción por línea.";
+
+/** Notice shown after the pasted list adds its songs (ALG-V13). */
+const EDIT_TRACKS_ADDED_MESSAGE = "Canciones añadidas al listado.";
+
+/* ------------------------------------------------------------------ */
 /* Repository contract (T-V06, written in parallel)                    */
 /* ------------------------------------------------------------------ */
+
+
 
 /**
  * Resolves a function of `vinylsRepository.js` by its candidate
@@ -557,6 +647,18 @@ const listCollections = resolveRepositoryFunction([
   "listCollections",
   "fetchCollections",
 ]);
+
+/** Creation of a shelf with the duplicate name check (ALG-V09, AC-V23). */
+const createCollection = resolveRepositoryFunction(["createCollection"]);
+
+/** Rename and description of a shelf (ALG-V09, AC-V23). */
+const updateCollection = resolveRepositoryFunction(["updateCollection"]);
+
+/** Convenience rename of a shelf (ALG-V09, AC-V23). */
+const renameCollection = resolveRepositoryFunction(["renameCollection"]);
+
+/** Deletion of a shelf with the cleanup of its vinyls (ALG-V09, AC-V23). */
+const deleteCollection = resolveRepositoryFunction(["deleteCollection"]);
 
 /* ------------------------------------------------------------------ */
 /* State                                                               */
@@ -734,6 +836,56 @@ let trackBusy = new Set();
  * empty when the dialog creates a new vinyl (T-V07).
  */
 let editingVinylId = "";
+
+/**
+ * State of «Mis Estanterías» (UI-V10, T-V12): the shelves of the
+ * user, the shelf being edited and the shelf whose deletion waits for
+ * its confirmation.
+ * @returns {{
+ *   list: Array<Record<string, unknown>>,
+ *   editingId: string,
+ *   pendingDeleteId: string,
+ *   busy: boolean
+ * }}
+ */
+function createCollectionsState() {
+  return {
+    list: [],
+    editingId: "",
+    pendingDeleteId: "",
+    busy: false,
+  };
+}
+
+/** @type {ReturnType<typeof createCollectionsState>} */
+let collectionsState = createCollectionsState();
+
+/**
+ * State of the editor `<dialog id="vinyl-edit">` (UI-V11, T-V12): the
+ * editable songs and the Data URL of the chosen cover.
+ * @returns {{
+ *   tracks: Array<Record<string, unknown>>,
+ *   coverDataUrl: string|null,
+ *   coverPreviewUrl: string
+ * }}
+ */
+function createEditorState() {
+  return {
+    tracks: [],
+    coverDataUrl: null,
+    coverPreviewUrl: "",
+  };
+}
+
+/** @type {ReturnType<typeof createEditorState>} */
+let editorState = createEditorState();
+
+/**
+ * Token of the editor (UI-V11, T-V12). It invalidates the pending
+ * cover reads: when the editor is reset, closed or reused for another
+ * vinyl, the answer of the file that is being read is discarded.
+ */
+let editorToken = 0;
 
 /* ------------------------------------------------------------------ */
 /* DOM helpers                                                         */
@@ -1012,8 +1164,17 @@ function cacheElements() {
 
   // Shelves (UI-V10, T-V12).
   els.collectionsForm = byId("vinyls-collections-form");
+  els.collectionsName = byId("vinyls-collection-name");
+  els.collectionsDescription = byId("vinyls-collection-description");
+  els.collectionsSubmit = byId("vinyls-collection-submit");
   els.collectionsList = byId("vinyls-collections-list");
   els.collectionsEmpty = byId("vinyls-collections-empty");
+
+  // The messages of the shelves are created by the view: `index.html`
+  // only ships the empty state of the list.
+  els.collectionsError = null;
+  els.collectionsStatus = null;
+  els.collectionsCancel = null;
 
   // Detail dialog (UI-V06, T-V09): catalog metadata.
   els.detailDialog = byId("vinyl-detail");
@@ -1096,6 +1257,13 @@ function cacheElements() {
   els.editCountry = byId("vinyl-edit-country");
   els.editGenres = byId("vinyl-edit-genres");
   els.editCoverUrl = byId("vinyl-edit-cover-url");
+  els.editCoverFile = byId("vinyl-edit-cover-file");
+  els.editCoverPreview = byId("vinyl-edit-cover-preview");
+  els.editCoverError = byId("vinyls-cover-error");
+  els.editTracksText = byId("vinyl-edit-tracks-text");
+  els.editTracksApply = byId("vinyl-edit-tracks-apply");
+  els.editTracksAdd = byId("vinyl-edit-tracks-add");
+  els.editTracksList = byId("vinyl-edit-tracks-list");
   els.editSubmit = byId("vinyl-edit-submit");
   els.editCancel = byId("vinyl-edit-cancel");
   els.editError = byId("vinyl-edit-error");
@@ -1230,6 +1398,9 @@ function activateTab(key) {
 
   // The collection panel paints its own cards (T-V08).
   if (key === "collection") renderCollection();
+
+  // The shelves panel paints its own list (T-V12).
+  if (key === "collections") renderCollections(collectionsState.list);
 }
 
 function setupTabs() {
@@ -1809,13 +1980,15 @@ function setupCatalog() {
 /* ------------------------------------------------------------------ */
 
 /**
- * Empties the editor of the manual add.
+ * Empties the editor of the manual add: the fields, the editable songs
+ * and the cover of the previous vinyl are forgotten (UI-V11, T-V12).
  */
 function resetManualForm() {
   if (els.editForm && typeof els.editForm.reset === "function") {
     els.editForm.reset();
   }
   setMessage(els.editError, "");
+  resetEditorState();
 }
 
 /**
@@ -1838,6 +2011,8 @@ function openManualEditor() {
  */
 function closeManualEditor() {
   // The edition of a vinyl opened from the detail ends here.
+  // The token invalidates the cover reads that are still in flight.
+  editorToken += 1;
   editingVinylId = "";
   if (!els.editDialog) return;
   if (typeof els.editDialog.close === "function" && els.editDialog.open) {
@@ -1846,11 +2021,13 @@ function closeManualEditor() {
 }
 
 /**
- * Builds the payload of the manual add (ALG-V12, DB-V01).
- * @returns {{artist: string, title: string, releaseYear: number|null, label: string|null, catalogNumber: string|null, barcode: string|null, vinylFormat: string|null, rpm: number|null, country: string|null, genres: string[], coverUrl: string|null}}
+ * Builds the payload of the manual add (ALG-V12, DB-V01, UI-V11). The
+ * editable songs and the Data URL of the cover are added when they are
+ * not empty.
+ * @returns {{artist: string, title: string, releaseYear: number|null, label: string|null, catalogNumber: string|null, barcode: string|null, vinylFormat: string|null, rpm: number|null, country: string|null, genres: string[], coverUrl: string|null, coverDataUrl?: string, tracklist?: Array<{position: string|null, title: string, duration: string|null}>}}
  */
 function buildManualPayload() {
-  return {
+  const payload = {
     artist: trimmedText(controlValue(els.editArtist)),
     title: trimmedText(controlValue(els.editTitle)),
     releaseYear: parseReleaseYear(controlValue(els.editYear)),
@@ -1863,6 +2040,19 @@ function buildManualPayload() {
     genres: splitList(controlValue(els.editGenres)),
     coverUrl: trimmedText(controlValue(els.editCoverUrl)) || null,
   };
+
+  // The cover file is sent as a Data URL of at most 900 KB (AC-V40,
+  // AC-V42, ALG-V13).
+  const coverDataUrl = editorState.coverDataUrl;
+  if (typeof coverDataUrl === "string" && coverDataUrl !== "") {
+    payload.coverDataUrl = coverDataUrl;
+  }
+
+  // The editable songs of the editor (UI-V11, ALG-V13).
+  const tracks = readEditableTracks();
+  if (tracks.length > 0) payload.tracklist = tracks;
+
+  return payload;
 }
 
 /**
@@ -1920,6 +2110,7 @@ async function handleManualSubmit() {
     closeManualEditor();
     resetManualForm();
     showStatusNotice(MANUAL_SUCCESS_MESSAGE);
+    await refreshLibrary();
   } catch (error) {
     const message =
       isPlainObject(error) && typeof error.message === "string"
@@ -2204,6 +2395,8 @@ function handleShelves(collections) {
     collectionFilters.collection
   );
   renderCollection();
+  // The shelves panel shows the same list (T-V12).
+  renderCollections(shelves);
 }
 
 /**
@@ -2212,6 +2405,8 @@ function handleShelves(collections) {
  */
 function handleShelvesError(error) {
   setMessage(els.collectionError, SHELVES_ERROR_MESSAGE);
+  // The panel of «Mis Estanterías» explains the same failure (T-V12).
+  setMessage(els.collectionsError, SHELVES_ERROR_MESSAGE);
 }
 
 /**
@@ -2220,7 +2415,10 @@ function handleShelvesError(error) {
  */
 async function loadShelves() {
   const token = ++shelvesToken;
-  if (!listCollections) return;
+  if (!listCollections) {
+    renderCollections(collectionsState.list);
+    return;
+  }
   try {
     const collections = await listCollections();
     if (token !== shelvesToken) return;
@@ -2229,6 +2427,15 @@ async function loadShelves() {
     if (token !== shelvesToken) return;
     handleShelvesError(error);
   }
+}
+
+/**
+ * Reloads the shelves of the user and repaints the panel of
+ * «Mis Estanterías» and the shelf filter of «Mi Colección» (T-V12).
+ * @returns {Promise<void>}
+ */
+async function refreshCollections() {
+  await loadShelves();
 }
 
 /**
@@ -3305,6 +3512,17 @@ function fillEditorFields(vinyl) {
       : ""
   );
   setControlValue(els.editCoverUrl, trimmedText(source.coverUrl));
+
+  // The tracklist of the vinyl is painted as editable rows (UI-V11).
+  editorState.tracks = normalizeTrackEntries(source.tracklist).map(toEditorTrack);
+  renderEditableTracks();
+
+  // The preview shows the cover of the vinyl (AC-V40). The Data URL is
+  // only sent when the user chooses a new file.
+  editorState.coverDataUrl = null;
+  showCoverPreview(
+    trimmedText(source.coverUrl) || trimmedText(source.coverDataUrl)
+  );
 }
 
 /**
@@ -3369,6 +3587,7 @@ async function handleEditSubmit() {
     resetManualForm();
     showStatusNotice(MANUAL_SUCCESS_MESSAGE);
     await refreshDetailMetadata(id);
+    await refreshLibrary();
   } catch (error) {
     const message =
       isPlainObject(error) && typeof error.message === "string"
@@ -4542,31 +4761,1021 @@ function handleTracklistEdit() {
 }
 
 /* ------------------------------------------------------------------ */
-/* TODO(T-V12) — Shelves and editor (UI-V10, UI-V11, ALG-V09)           */
+/* Shelves (UI-V10, ALG-V09, REQ-V12, T-V12)                            */
 /* ------------------------------------------------------------------ */
 
 /**
- * Paints the list of the shelves.
- *
- * TODO(T-V12): the creation, the rename, the description, the
- * deletion and the count of vinyls of every shelf are implemented by
- * the last task of the chain. The stub is inert on purpose.
- * @returns {void}
+ * Spanish message of a repository error, with a fallback (T-V12). The
+ * message of `VinylsRepositoryError` is already written in es-ES.
+ * @param {unknown} error
+ * @param {string} fallback
+ * @returns {string}
  */
-function renderCollections() {
-  // TODO(T-V12): implement the shelves panel.
+function repositoryMessage(error, fallback) {
+  const source = isPlainObject(error) ? error : {};
+  const message = source.message;
+  if (typeof message === "string" && message.trim() !== "") return message;
+  return fallback;
 }
 
 /**
- * Paints the editable tracklist of the editor.
+ * Creates (once) the message nodes of «Mis Estanterías». `index.html`
+ * does not ship them, so they have no stable id: they are found by
+ * their `data-vinyl-role` attribute.
+ * @returns {void}
+ */
+function ensureCollectionsMessageNodes() {
+  const panel = els.panelCollections;
+  if (!panel) return;
+
+  if (!els.collectionsError) {
+    const node = document.createElement("p");
+    node.className = "vinyls-message vinyls-message--error";
+    node.setAttribute("role", "alert");
+    node.setAttribute("data-vinyl-role", "collections-error");
+    node.hidden = true;
+
+    const form = els.collectionsForm;
+    if (form && form.parentNode) {
+      form.parentNode.insertBefore(node, form.nextSibling);
+    } else {
+      panel.appendChild(node);
+    }
+
+    els.collectionsError = node;
+    cleanups.push(() => node.remove());
+  }
+
+  if (!els.collectionsStatus) {
+    const node = document.createElement("p");
+    node.className = "vinyls-message vinyls-message--status";
+    node.setAttribute("role", "status");
+    node.setAttribute("data-vinyl-role", "collections-status");
+    node.hidden = true;
+
+    const anchor = els.collectionsError;
+    if (anchor && anchor.parentNode) {
+      anchor.parentNode.insertBefore(node, anchor.nextSibling);
+    } else {
+      panel.appendChild(node);
+    }
+
+    els.collectionsStatus = node;
+    cleanups.push(() => node.remove());
+  }
+}
+
+/**
+ * Writes an informative notice in the `role="status"` node of the block.
+ * @param {string} message
+ * @returns {void}
+ */
+function showCollectionsStatus(message) {
+  setMessage(els.collectionsStatus, message);
+}
+
+/**
+ * Writes an error in the `role="alert"` node of the block.
+ * @param {string} message
+ * @returns {void}
+ */
+function showCollectionsError(message) {
+  setMessage(els.collectionsError, message);
+  setMessage(els.collectionsStatus, "");
+}
+
+/**
+ * Normalized key of a shelf name: the comparison ignores the case and
+ * the repeated blanks, exactly like the repository (ALG-V09).
+ * @param {unknown} value
+ * @returns {string}
+ */
+function collectionNameKey(value) {
+  return String(value ?? "")
+    .trim()
+    .replace(/\s+/g, " ")
+    .toLocaleLowerCase("es-ES");
+}
+
+/**
+ * Id of a shelf, whatever the key it comes from.
+ * @param {unknown} collection
+ * @returns {string}
+ */
+function collectionIdOf(collection) {
+  const source = isPlainObject(collection) ? collection : {};
+  return trimmedText(source.id) || trimmedText(source.collectionId);
+}
+
+/**
+ * Finds the shelf whose name matches the given one.
+ * @param {string} name
+ * @param {string} [ignoreId] Id of the shelf that is being edited.
+ * @returns {Record<string, unknown>|null}
+ */
+function findCollectionByName(name, ignoreId = "") {
+  const key = collectionNameKey(name);
+  if (key === "") return null;
+
+  for (const collection of collectionsState.list) {
+    if (!isPlainObject(collection)) continue;
+    const id = collectionIdOf(collection);
+    if (ignoreId !== "" && id === ignoreId) continue;
+    if (collectionNameKey(collection.name) === key) return collection;
+  }
+  return null;
+}
+
+/**
+ * Number of vinyls of the collection that belong to a shelf (UI-V10).
+ * @param {string} collectionId
+ * @returns {number}
+ */
+function collectionVinylCount(collectionId) {
+  const id = trimmedText(collectionId);
+  if (id === "") return 0;
+
+  let count = 0;
+  for (const vinyl of library) {
+    if (!isPlainObject(vinyl)) continue;
+    const ids = Array.isArray(vinyl.collectionIds) ? vinyl.collectionIds : [];
+    if (ids.includes(id)) count += 1;
+  }
+  return count;
+}
+
+/**
+ * Creates the item of a shelf with its name, its count («N vinilos»)
+ * and its actions (UI-V10).
+ * @param {Record<string, unknown>} collection
+ * @returns {HTMLElement|null}
+ */
+function createCollectionItem(collection) {
+  const root = cloneTemplate("vinyl-collection-item-template");
+  if (!root) return null;
+
+  const item = findRole(root, "collection-item") || root;
+  const nameElement = findRole(root, "collection-name");
+  const countElement = findRole(root, "collection-count");
+  const descriptionElement = findRole(root, "collection-description");
+  const openElement = findRole(root, "collection-open");
+  const renameElement = findRole(root, "collection-rename");
+  const deleteElement = findRole(root, "collection-delete");
+
+  const source = isPlainObject(collection) ? collection : {};
+  const id = collectionIdOf(source);
+  const name = trimmedText(source.name) || id;
+  const description = trimmedText(source.description);
+
+  // Every instance gets its own ids (`vinyls-collection-open-<id>`).
+  const suffix = `${id.replace(/[^A-Za-z0-9_-]+/g, "-") || "shelf"}-${++cardCounter}`;
+  uniquifyIds(root, suffix);
+  // The root keeps a unique id too: the list never repeats one.
+  item.id = `vinyls-collection-item-${suffix}`;
+
+  // The id of the shelf travels in the dataset: the actions are
+  // delegated in the list (it is repainted with every load).
+  item.dataset.collectionId = id;
+
+  setText(nameElement, name);
+  setText(countElement, formatVinylCount(collectionVinylCount(id)));
+  setText(descriptionElement, description);
+  setVisible(descriptionElement, description !== "");
+
+  if (openElement instanceof HTMLElement) {
+    openElement.setAttribute("aria-label", `Ver los vinilos de «${name}»`);
+  }
+  if (renameElement instanceof HTMLElement) {
+    renameElement.setAttribute("aria-label", `Renombrar «${name}»`);
+  }
+  if (deleteElement instanceof HTMLElement) {
+    deleteElement.setAttribute("aria-label", `Eliminar «${name}»`);
+    deleteElement.dataset.confirm = "false";
+    setText(deleteElement, COLLECTION_DELETE_LABEL);
+  }
+
+  return item;
+}
+
+/**
+ * Paints the list of the shelves and the empty state (UI-V10).
+ * @param {Array<Record<string, unknown>>} list
+ * @returns {void}
+ */
+function renderCollections(list) {
+  collectionsState.list = Array.isArray(list) ? list : [];
+
+  const container = els.collectionsList;
+  if (container) {
+    clearNode(container);
+    for (const collection of collectionsState.list) {
+      const item = createCollectionItem(collection);
+      if (item) container.appendChild(item);
+    }
+    setVisible(container, collectionsState.list.length > 0);
+  }
+
+  setVisible(els.collectionsEmpty, collectionsState.list.length === 0);
+}
+
+/**
+ * Paints the state of the delete buttons: the shelf that waits for the
+ * confirmation shows «Confirmar» instead of «Eliminar» (AC-V23).
+ * @returns {void}
+ */
+function renderCollectionDeleteState() {
+  const list = els.collectionsList;
+  if (!list) return;
+
+  const pendingId = collectionsState.pendingDeleteId;
+  const items = list.querySelectorAll('[data-vinyl-role="collection-item"]');
+  for (const item of items) {
+    if (!(item instanceof HTMLElement)) continue;
+    const id = item.dataset.collectionId ?? "";
+    const button = item.querySelector('[data-vinyl-role="collection-delete"]');
+    if (!(button instanceof HTMLElement)) continue;
+    const confirming = id !== "" && id === pendingId;
+    button.dataset.confirm = confirming ? "true" : "false";
+    setText(
+      button,
+      confirming ? COLLECTION_DELETE_CONFIRM_LABEL : COLLECTION_DELETE_LABEL
+    );
+    const collection = collectionsState.list.find(
+      (entry) => isPlainObject(entry) && collectionIdOf(entry) === id
+    );
+    const name = collection
+      ? trimmedText(/** @type {Record<string, unknown>} */ (collection).name)
+      : "";
+    button.setAttribute(
+      "aria-label",
+      confirming
+        ? `Confirmar la eliminación de «${name}»`
+        : `Eliminar «${name}»`
+    );
+  }
+}
+
+/**
+ * Creates (only once) the «Cancelar» button of the shelves form.
+ * @returns {HTMLElement|null}
+ */
+function ensureCollectionsCancelButton() {
+  if (els.collectionsCancel && els.collectionsCancel.isConnected) {
+    return els.collectionsCancel;
+  }
+
+  const form = els.collectionsForm;
+  if (!form) return null;
+
+  const actions = form.querySelector(".vinyls-field--actions");
+  if (!(actions instanceof HTMLElement)) return null;
+
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "btn btn--secondary";
+  button.setAttribute("data-vinyl-role", "collections-cancel");
+  button.textContent = COLLECTION_CANCEL_LABEL;
+  button.hidden = true;
+  actions.appendChild(button);
+
+  on(button, "click", () => {
+    handleCollectionCancel();
+  });
+
+  els.collectionsCancel = button;
+  cleanups.push(() => {
+    button.remove();
+    if (els.collectionsCancel === button) els.collectionsCancel = null;
+  });
+  return button;
+}
+
+/**
+ * Switches the shelves form between the «create» and the «edit» modes
+ * (UI-V10).
+ * @param {"create"|"edit"} mode
+ * @returns {void}
+ */
+function setCollectionFormMode(mode) {
+  const editing = mode === "edit";
+  const form = els.collectionsForm;
+  if (form) {
+    const title = form.querySelector(".vinyls-panel__subtitle");
+    setText(
+      title instanceof HTMLElement ? title : null,
+      editing ? COLLECTION_FORM_EDIT_TITLE : COLLECTION_FORM_CREATE_TITLE
+    );
+  }
+  setText(
+    els.collectionsSubmit,
+    editing ? COLLECTION_SUBMIT_EDIT_LABEL : COLLECTION_SUBMIT_CREATE_LABEL
+  );
+  const cancel = ensureCollectionsCancelButton();
+  if (cancel) cancel.hidden = !editing;
+}
+
+/**
+ * Returns the shelves form to the «create» mode and empties it.
+ * @returns {void}
+ */
+function resetCollectionForm() {
+  collectionsState.editingId = "";
+  if (els.collectionsForm && typeof els.collectionsForm.reset === "function") {
+    els.collectionsForm.reset();
+  }
+  setCollectionFormMode("create");
+  showCollectionsError("");
+}
+
+/**
+ * Moves the focus to the name field of the shelves form.
+ * @returns {void}
+ */
+function focusCollectionsName() {
+  if (els.collectionsName && typeof els.collectionsName.focus === "function") {
+    els.collectionsName.focus();
+  }
+}
+
+/**
+ * Sends the shelves form: it creates a new shelf or saves the changes
+ * of the one being edited (UI-V10, ALG-V09).
  *
- * TODO(T-V12): the rows of the editor, the «Añadir canciones» button
- * and the pasted list are implemented by the last task of the chain.
- * The stub is inert on purpose.
+ * An empty or duplicated name never reaches the repository: no write is
+ * done and the Spanish notice explains why (AC-V23).
+ * @param {Event} event
+ * @returns {Promise<void>}
+ */
+async function handleCollectionsSubmit(event) {
+  if (event) event.preventDefault();
+
+  // A second pulse while a write is in flight never reaches the
+  // repository: one action is exactly one write (ALG-V09).
+  if (collectionsState.busy) return;
+
+  showCollectionsError("");
+
+  const name = trimmedText(controlValue(els.collectionsName));
+  if (name === "") {
+    showCollectionsError(COLLECTION_NAME_REQUIRED_MESSAGE);
+    focusCollectionsName();
+    return;
+  }
+
+  const editingId = collectionsState.editingId;
+  if (findCollectionByName(name, editingId) !== null) {
+    showCollectionsError(COLLECTION_DUPLICATE_NAME_MESSAGE);
+    focusCollectionsName();
+    return;
+  }
+
+  const description = trimmedText(controlValue(els.collectionsDescription));
+
+  if (els.collectionsSubmit) els.collectionsSubmit.disabled = true;
+  collectionsState.busy = true;
+  try {
+    if (editingId !== "") {
+      if (updateCollection) {
+        await updateCollection(editingId, { name, description });
+      } else if (renameCollection) {
+        await renameCollection(editingId, name);
+      } else {
+        throw new Error("El guardado de estanterías no está disponible todavía.");
+      }
+    } else {
+      if (!createCollection) {
+        throw new Error("El guardado de estanterías no está disponible todavía.");
+      }
+      await createCollection({ name, description });
+    }
+    resetCollectionForm();
+    showCollectionsStatus(
+      editingId !== "" ? COLLECTION_UPDATED_MESSAGE : COLLECTION_CREATED_MESSAGE
+    );
+    await refreshCollections();
+  } catch (error) {
+    // The repository rejects the duplicated names with a Spanish message
+    // (ALG-V09): it is shown as it is.
+    showCollectionsError(repositoryMessage(error, COLLECTION_SAVE_ERROR_MESSAGE));
+  } finally {
+    collectionsState.busy = false;
+    if (els.collectionsSubmit) els.collectionsSubmit.disabled = false;
+  }
+}
+
+/**
+ * «Renombrar»: loads the shelf in the form, in «edit» mode (UI-V10).
+ * The same form edits the description of the shelf.
+ * @param {string} collectionId
+ * @returns {void}
+ */
+function handleCollectionRename(collectionId) {
+  const id = trimmedText(collectionId);
+  if (id === "") return;
+
+  const collection = collectionsState.list.find(
+    (item) => isPlainObject(item) && collectionIdOf(item) === id
+  );
+  if (!collection) return;
+
+  const source = /** @type {Record<string, unknown>} */ (collection);
+  const name = trimmedText(source.name);
+
+  collectionsState.editingId = id;
+  if (els.collectionsName) els.collectionsName.value = name;
+  if (els.collectionsDescription) {
+    els.collectionsDescription.value = trimmedText(source.description);
+  }
+  setCollectionFormMode("edit");
+  showCollectionsError("");
+  showCollectionsStatus(COLLECTION_EDITING_MESSAGE);
+  focusCollectionsName();
+}
+
+/**
+ * «Cancelar» (or Esc): discards the edition in progress and returns the
+ * form to the «create» mode (UI-V10).
+ * @returns {void}
+ */
+function handleCollectionCancel() {
+  resetCollectionForm();
+  showCollectionsStatus("");
+  focusCollectionsName();
+}
+
+/**
+ * «Ver vinilos»: filters «Mi Colección» by the shelf and opens its tab
+ * (UI-V10, REQ-V12, AC-V23).
+ * @param {string} collectionId
+ * @returns {void}
+ */
+function handleCollectionOpen(collectionId) {
+  const id = trimmedText(collectionId);
+  if (id === "") return;
+
+  const select = els.collectionCollection;
+  if (select) {
+    const exists = Array.from(select.options || []).some(
+      (option) => option.value === id
+    );
+    if (!exists) {
+      const collection = collectionsState.list.find(
+        (item) => isPlainObject(item) && collectionIdOf(item) === id
+      );
+      const option = document.createElement("option");
+      option.value = id;
+      option.textContent = collection
+        ? trimmedText(/** @type {Record<string, unknown>} */ (collection).name)
+        : id;
+      select.appendChild(option);
+    }
+    select.value = id;
+  }
+
+  collectionFilters = { ...collectionFilters, collection: id };
+  activateTab("collection");
+}
+
+/**
+ * Moves the focus to an action of a shelf of the list (UI-V10).
+ * @param {string} collectionId Id of the shelf.
+ * @param {string} role Role of the action (`collection-delete`, …).
+ * @returns {void}
+ */
+function focusCollectionAction(collectionId, role) {
+  const list = els.collectionsList;
+  const id = trimmedText(collectionId);
+  if (!list || id === "") return;
+
+  const items = list.querySelectorAll('[data-vinyl-role="collection-item"]');
+  for (const item of items) {
+    if (!(item instanceof HTMLElement)) continue;
+    if (item.dataset.collectionId !== id) continue;
+    const action = item.querySelector(`[data-vinyl-role="${role}"]`);
+    if (action instanceof HTMLElement && typeof action.focus === "function") {
+      action.focus();
+    }
+    return;
+  }
+}
+
+/**
+ * Deletes the shelf after its confirmation (ALG-V09, AC-V23). The
+ * vinyls are kept: the repository only removes the id from their
+ * `collectionIds`.
+ * @param {string} collectionId
+ * @returns {Promise<void>}
+ */
+async function deleteCollectionById(collectionId) {
+  const id = trimmedText(collectionId);
+  if (id === "") return;
+  if (collectionsState.busy) return;
+
+  if (!deleteCollection) {
+    showCollectionsError(REPOSITORY_UNAVAILABLE_MESSAGE);
+    return;
+  }
+
+  collectionsState.pendingDeleteId = "";
+  renderCollectionDeleteState();
+
+  if (els.collectionsSubmit) els.collectionsSubmit.disabled = true;
+  collectionsState.busy = true;
+  try {
+    await deleteCollection(id);
+    if (collectionsState.editingId === id) resetCollectionForm();
+    showCollectionsError("");
+    showCollectionsStatus(COLLECTION_DELETED_MESSAGE);
+    await refreshCollections();
+  } catch (error) {
+    showCollectionsError(
+      repositoryMessage(error, COLLECTION_DELETE_ERROR_MESSAGE)
+    );
+  } finally {
+    collectionsState.busy = false;
+    if (els.collectionsSubmit) els.collectionsSubmit.disabled = false;
+  }
+}
+
+/**
+ * «Eliminar»: the first pulse asks for the confirmation inside the
+ * panel (the button becomes «Confirmar»); the second one deletes the
+ * shelf. The native `window.confirm` never blocks the view (AC-V23).
+ * @param {string} collectionId
+ * @returns {void}
+ */
+function handleCollectionDelete(collectionId) {
+  const id = trimmedText(collectionId);
+  if (id === "") return;
+
+  // A second pulse while a write is in flight never reaches the
+  // repository: one action is exactly one write (ALG-V09).
+  if (collectionsState.busy) return;
+
+  if (collectionsState.pendingDeleteId !== id) {
+    // First step: the button of the shelf asks for the confirmation.
+    collectionsState.pendingDeleteId = id;
+    renderCollectionDeleteState();
+    showCollectionsError("");
+    showCollectionsStatus(COLLECTION_DELETE_ASK_MESSAGE);
+    focusCollectionAction(id, "collection-delete");
+    return;
+  }
+
+  // Second step: the deletion is confirmed.
+  void deleteCollectionById(id);
+}
+
+/**
+ * «Cancelar» of the confirmation: the shelf is kept and the focus goes
+ * back to the action that opened the confirmation (UI-V10).
+ * @returns {void}
+ */
+function handleCollectionDeleteCancel() {
+  const id = collectionsState.pendingDeleteId;
+  collectionsState.pendingDeleteId = "";
+  renderCollectionDeleteState();
+  showCollectionsStatus("");
+  if (id !== "") focusCollectionAction(id, "collection-delete");
+}
+
+/**
+ * Delegated click handler of the shelves list: the list is repainted
+ * with every load, so the actions are delegated (UI-V10).
+ * @param {Event} event
+ * @returns {void}
+ */
+function handleCollectionsClick(event) {
+  const target = event.target instanceof Element ? event.target : null;
+  if (!target) return;
+
+  const item = target.closest('[data-vinyl-role="collection-item"]');
+  if (!(item instanceof HTMLElement)) return;
+  const collectionId = item.dataset.collectionId ?? "";
+
+  if (target.closest('[data-vinyl-role="collection-open"]')) {
+    handleCollectionOpen(collectionId);
+    return;
+  }
+  if (target.closest('[data-vinyl-role="collection-rename"]')) {
+    handleCollectionRename(collectionId);
+    return;
+  }
+  if (target.closest('[data-vinyl-role="collection-delete"]')) {
+    handleCollectionDelete(collectionId);
+  }
+}
+
+/**
+ * Esc cancels the edition in progress or the pending confirmation of a
+ * deletion. The listener lives in the panel: the key reaches it from
+ * the form and from the buttons of the list (UI-V10).
+ * @param {KeyboardEvent} event
+ * @returns {void}
+ */
+function handleCollectionsKeydown(event) {
+  if (event.key !== "Escape") return;
+
+  // The pending confirmation of a deletion comes first: it is the last
+  // action of the user.
+  if (collectionsState.pendingDeleteId !== "") {
+    event.preventDefault();
+    handleCollectionDeleteCancel();
+    return;
+  }
+
+  if (collectionsState.editingId === "") return;
+  event.preventDefault();
+  handleCollectionCancel();
+}
+
+/**
+ * Wires the form, the list and the actions of «Mis Estanterías»
+ * (UI-V10, T-V12).
+ * @returns {void}
+ */
+function setupCollections() {
+  ensureCollectionsMessageNodes();
+  setCollectionFormMode("create");
+  showCollectionsError("");
+  showCollectionsStatus("");
+
+  if (els.collectionsForm) {
+    // The Spanish notices replace the native validation of the browser
+    // (`required`).
+    els.collectionsForm.noValidate = true;
+    on(els.collectionsForm, "submit", (event) => {
+      void handleCollectionsSubmit(event);
+    });
+  }
+  if (els.collectionsList) {
+    on(els.collectionsList, "click", handleCollectionsClick);
+  }
+  if (els.panelCollections) {
+    // Esc is listened in the panel: it cancels the edition and the
+    // pending confirmation of a deletion even when the focus is on a
+    // button of the list (UI-V10).
+    on(els.panelCollections, "keydown", handleCollectionsKeydown);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Editor (UI-V11, ALG-V13, REQ-V18, T-V12)                             */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Normalizes a song for the editable rows of the editor.
+ * @param {unknown} track
+ * @returns {{position: string, title: string, duration: string}}
+ */
+function toEditorTrack(track) {
+  const source = isPlainObject(track) ? track : {};
+  return {
+    position: trimmedText(source.position),
+    title: trimmedText(source.title),
+    duration: trimmedText(source.duration),
+  };
+}
+
+/**
+ * Creates the editable row of a song (UI-V11) from the template of
+ * `index.html`.
+ * @param {Record<string, unknown>} track
+ * @returns {HTMLElement|null}
+ */
+function createTrackEditRow(track) {
+  const root = cloneTemplate("vinyl-track-edit-row-template");
+  if (!root) return null;
+
+  const row = findRole(root, "track-edit") || root;
+  const positionElement = findRole(root, "track-position");
+  const titleElement = findRole(root, "track-title");
+  const durationElement = findRole(root, "track-duration");
+  const removeElement = findRole(root, "track-remove");
+
+  const source = toEditorTrack(track);
+
+  uniquifyIds(root, `track-edit-${++cardCounter}`);
+  row.id = `vinyl-track-edit-row-${cardCounter}`;
+
+  if (positionElement) positionElement.value = source.position;
+  if (titleElement) titleElement.value = source.title;
+  if (durationElement) durationElement.value = source.duration;
+  if (removeElement instanceof HTMLElement) {
+    removeElement.setAttribute(
+      "aria-label",
+      source.title === ""
+        ? "Eliminar la canción"
+        : `Eliminar «${source.title}»`
+    );
+  }
+
+  return row;
+}
+
+/**
+ * Paints the editable songs of the editor (UI-V11).
  * @returns {void}
  */
 function renderEditableTracks() {
-  // TODO(T-V12): implement the tracklist editor.
+  const container = els.editTracksList;
+  if (!container) return;
+
+  clearNode(container);
+  for (const track of editorState.tracks) {
+    const row = createTrackEditRow(track);
+    if (row) container.appendChild(row);
+  }
+  setVisible(container, editorState.tracks.length > 0);
+}
+
+/**
+ * Reads the songs of the editor, including the empty ones (the rows
+ * that the user is still filling in).
+ * @returns {Array<{position: string, title: string, duration: string}>}
+ */
+function readEditableRows() {
+  const container = els.editTracksList;
+  if (!container) return [];
+
+  const rows = container.querySelectorAll('[data-vinyl-role="track-edit"]');
+  const result = [];
+  for (const row of rows) {
+    if (!(row instanceof HTMLElement)) continue;
+    result.push({
+      position: trimmedText(
+        controlValue(row.querySelector('[data-vinyl-role="track-position"]'))
+      ),
+      title: trimmedText(
+        controlValue(row.querySelector('[data-vinyl-role="track-title"]'))
+      ),
+      duration: trimmedText(
+        controlValue(row.querySelector('[data-vinyl-role="track-duration"]'))
+      ),
+    });
+  }
+  return result;
+}
+
+/**
+ * Reads the songs of the editor for the payload: a row without a title
+ * is discarded (ALG-V13).
+ * @returns {Array<{position: string|null, title: string, duration: string|null}>}
+ */
+function readEditableTracks() {
+  return readEditableRows()
+    .filter((track) => track.title !== "")
+    .map((track) => ({
+      position: track.position === "" ? null : track.position,
+      title: track.title,
+      duration: track.duration === "" ? null : track.duration,
+    }));
+}
+
+/**
+ * «Añadir canciones»: parses the pasted list with `addTracksFromText`
+ * and adds its songs to the editable rows (UI-V11, ALG-V13). Every
+ * line gives a position, a title and a duration.
+ * @returns {void}
+ */
+function handleTracksApply() {
+  const text = controlValue(els.editTracksText);
+  const existing = readEditableRows();
+  const parsed = addTracksFromText(text, existing);
+
+  if (parsed.length === 0) {
+    setMessage(els.editError, EDIT_TRACKS_EMPTY_MESSAGE);
+    return;
+  }
+
+  editorState.tracks = [...existing, ...parsed.map(toEditorTrack)];
+  renderEditableTracks();
+  if (els.editTracksText) els.editTracksText.value = "";
+  setMessage(els.editError, "");
+  showStatusNotice(EDIT_TRACKS_ADDED_MESSAGE);
+}
+
+/**
+ * «Añadir canción»: adds an empty row to the editable songs (UI-V11).
+ * @returns {void}
+ */
+function handleTracksAdd() {
+  editorState.tracks = [
+    ...readEditableRows(),
+    { position: "", title: "", duration: "" },
+  ];
+  renderEditableTracks();
+}
+
+/**
+ * Delegated click handler of the editable songs: the «Eliminar» button
+ * of a row removes that row (UI-V11).
+ * @param {Event} event
+ * @returns {void}
+ */
+function handleEditTracksClick(event) {
+  const target = event.target instanceof Element ? event.target : null;
+  if (!target) return;
+
+  const remove = target.closest('[data-vinyl-role="track-remove"]');
+  if (!(remove instanceof HTMLElement)) return;
+
+  const row = remove.closest('[data-vinyl-role="track-edit"]');
+  if (!(row instanceof HTMLElement)) return;
+
+  const container = els.editTracksList;
+  if (!container) return;
+
+  const rows = Array.from(
+    container.querySelectorAll('[data-vinyl-role="track-edit"]')
+  );
+  const index = rows.indexOf(row);
+  if (index === -1) return;
+
+  const next = readEditableRows();
+  next.splice(index, 1);
+  editorState.tracks = next;
+  renderEditableTracks();
+}
+
+/**
+ * `true` when the file of the cover is an image (AC-V40).
+ * @param {unknown} file
+ * @returns {boolean}
+ */
+function isImageFile(file) {
+  if (!file || typeof file !== "object") return false;
+  const type = typeof file.type === "string" ? file.type.trim().toLowerCase() : "";
+  if (type !== "") return type.startsWith("image/");
+  const name = typeof file.name === "string" ? file.name.trim().toLowerCase() : "";
+  return /\.(png|jpe?g|gif|webp|bmp|avif)$/.test(name);
+}
+
+/**
+ * Shows the cover of the editor in the live preview (AC-V40).
+ * @param {string} url
+ * @returns {void}
+ */
+function showCoverPreview(url) {
+  const preview = els.editCoverPreview;
+  if (!preview) return;
+  const source = trimmedText(url);
+  if (source === "") {
+    preview.removeAttribute("src");
+    preview.hidden = true;
+    return;
+  }
+  preview.setAttribute("src", source);
+  preview.hidden = false;
+}
+
+/**
+ * Releases the object URL of the live preview (ALG-V13).
+ * @returns {void}
+ */
+function revokeCoverPreviewUrl() {
+  const url = editorState.coverPreviewUrl;
+  if (url !== "" && typeof URL !== "undefined") {
+    try {
+      if (typeof URL.revokeObjectURL === "function") URL.revokeObjectURL(url);
+    } catch (error) {
+      // The browser may refuse to release an unknown URL: it is ignored.
+    }
+  }
+  editorState.coverPreviewUrl = "";
+}
+
+/**
+ * Chooses the cover of the editor: the preview is updated at once and
+ * the file is converted into a Data URL of at most 900 KB (AC-V40,
+ * AC-V42, ALG-V13).
+ * @param {Event} event
+ * @returns {Promise<void>}
+ */
+async function handleCoverFileChange(event) {
+  // Every pick of a file invalidates the read that is still in flight:
+  // the answer of a previous pick never overwrites the newer cover
+  // (ALG-V13, AC-V40). The token is captured after the bump.
+  editorToken += 1;
+  const token = editorToken;
+
+  const target = event && event.target ? event.target : null;
+  const files = target && target.files ? target.files : null;
+  const file = files && files.length > 0 ? files[0] : null;
+
+  setMessage(els.editCoverError, "");
+  editorState.coverDataUrl = null;
+
+  if (!file) {
+    revokeCoverPreviewUrl();
+    showCoverPreview(trimmedText(controlValue(els.editCoverUrl)));
+    return;
+  }
+
+  if (!isImageFile(file)) {
+    // A file that is not an image never becomes a cover and it never
+    // paints a broken preview: only the notice is shown (AC-V40).
+    revokeCoverPreviewUrl();
+    showCoverPreview(trimmedText(controlValue(els.editCoverUrl)));
+    setMessage(els.editCoverError, EDIT_COVER_INVALID_MESSAGE);
+    return;
+  }
+
+  // Live preview (ALG-V13, AC-V40): the object URL is shown at once.
+  let previewUrl = "";
+  if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+    try {
+      previewUrl = URL.createObjectURL(file);
+    } catch (error) {
+      previewUrl = "";
+    }
+  }
+  revokeCoverPreviewUrl();
+  editorState.coverPreviewUrl = previewUrl;
+  showCoverPreview(
+    previewUrl !== "" ? previewUrl : trimmedText(controlValue(els.editCoverUrl))
+  );
+
+  const dataUrl = await attachCoverDataUrl(file);
+
+  // The editor may have been reset, closed or reused for another vinyl
+  // while the file was being read: the answer is discarded and it
+  // never paints over the current editor (AC-V40, AC-V42).
+  if (token !== editorToken) return;
+
+  if (typeof dataUrl !== "string" || dataUrl === "") {
+    // The image still weighs more than 900 KB after being compressed
+    // (AC-V42, D-V15): no cover is saved.
+    editorState.coverDataUrl = null;
+    setMessage(els.editCoverError, EDIT_COVER_TOO_LARGE_MESSAGE);
+    return;
+  }
+
+  editorState.coverDataUrl = dataUrl;
+  setMessage(els.editCoverError, "");
+}
+
+/**
+ * Resets the state of the editor (UI-V11, T-V12).
+ * @returns {void}
+ */
+function resetEditorState() {
+  // The token invalidates the cover reads that are still in flight.
+  editorToken += 1;
+  revokeCoverPreviewUrl();
+  editorState = createEditorState();
+  renderEditableTracks();
+  showCoverPreview("");
+  setMessage(els.editCoverError, "");
+}
+
+/**
+ * Reads the collection again, so the grid of «Mi Colección» shows the
+ * vinyl that has just been written.
+ * @returns {Promise<void>}
+ */
+async function refreshLibrary() {
+  if (!listVinyls) return;
+  try {
+    const snapshot = await listVinyls();
+    handleLibrary(snapshot);
+  } catch (error) {
+    // The real-time subscription repaints the collection on its own.
+  }
+}
+
+/**
+ * Wires the editor `<dialog id="vinyl-edit">` (UI-V11, T-V12): the
+ * form, the cover file, the pasted list and the editable songs.
+ * @returns {void}
+ */
+function setupEditor() {
+  if (els.editForm) {
+    // The Spanish notices replace the native validation of the browser
+    // (`required`).
+    els.editForm.noValidate = true;
+  }
+  if (els.editCoverFile) {
+    on(els.editCoverFile, "change", (event) => {
+      void handleCoverFileChange(event);
+    });
+  }
+  if (els.editCoverUrl) {
+    on(els.editCoverUrl, "input", () => {
+      if (editorState.coverDataUrl === null) {
+        showCoverPreview(trimmedText(controlValue(els.editCoverUrl)));
+      }
+    });
+  }
+  if (els.editTracksApply) {
+    on(els.editTracksApply, "click", () => handleTracksApply());
+  }
+  if (els.editTracksAdd) {
+    on(els.editTracksAdd, "click", () => handleTracksAdd());
+  }
+  if (els.editTracksList) {
+    on(els.editTracksList, "click", handleEditTracksClick);
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -4598,6 +5807,8 @@ export function mountVinyls() {
   debouncedCollectionSearch = null;
   collectionFilters = { ...DEFAULT_COLLECTION_FILTERS };
   shelves = [];
+  collectionsState = createCollectionsState();
+  editorState = createEditorState();
   // The guard tokens are never reset: bumping them invalidates the
   // requests still in flight from a previous mount.
   invalidateCatalogRequests();
@@ -4607,6 +5818,8 @@ export function mountVinyls() {
   setupTabs();
   setupCatalog();
   setupManualAdd();
+  setupCollections();
+  setupEditor();
   setupCollectionControls();
   setupDetail();
 
@@ -4658,6 +5871,18 @@ export function unmountVinyls() {
   debouncedCollectionSearch = null;
   collectionFilters = { ...DEFAULT_COLLECTION_FILTERS };
   shelves = [];
+  collectionsState = createCollectionsState();
+  // The editor releases the object URL of its preview (T-V12).
+  resetEditorState();
+  // The editor is closed and its state is reset, so the next mount never
+  // shows the songs of another vinyl (T-V12).
+  if (
+    els.editDialog &&
+    typeof els.editDialog.close === "function" &&
+    els.editDialog.open
+  ) {
+    els.editDialog.close();
+  }
   // The detail dialog is closed and its pending load is invalidated,
   // so the answers still in flight never paint over the next mount.
   if (
