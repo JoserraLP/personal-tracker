@@ -911,8 +911,34 @@ cambio de repositorio es el export nuevo `syncSteamPlaytime`.
   `wishlist`): T-W01=#199, T-W02=#200, T-W03=#201, T-W04=#205, T-W05=#202,
   T-W06=#203, T-W07=#206, T-W08=#207, T-W09=#208, T-W10=#204, T-W11=#209,
   T-W12=#210, T-W13=#211, T-W14=#212, T-W15=#213. Las issues bloqueadas se
-  liberan cerrando su dependencia. T-W16 (auditoría final, `code-reviewer`)
-  cierra el delta sin issue propia.
+   liberan cerrando su dependencia. T-W16 (auditoría final, `code-reviewer`)
+   cierra el delta sin issue propia.
+- T-W01 (#199) completada: `js/wishlist/wishlistState.js` puro con el contrato
+   4.2 exacto (`normalizeWishlistItem` con defaults y `titleNormalized` NFD,
+   `filterWishlistItems`, `sortWishlistItems` con nulls al final y collación
+   es-ES, `computeWishlistStats`, `deriveWishlistPrintSnapshot` con `cat_other`
+   al final) + `STATUS_LABELS`/`PRIORITY_LABELS` es-ES. 1 ronda de fixes
+   (labels D-W07/UI-W02). Re-review APPROVED; `node --check` OK; UTF-8 sin BOM.
+   Cerrada; liberada #206 (T-W07).
+- T-W02 (#200) completada: funciones de categorías de
+   `js/wishlist/wishlistRepository.js` (seed idempotente DB-W01, upsert con
+   slug `^cat_[a-z0-9_]+$` y cero escrituras si falla, delete solo
+   `isSystem:false` reasignando a `cat_other`, rename `cat_juegos`→`cat_games`
+   en un `writeBatch`) con `SESSION_EXPIRED` (SEC-W03/SEC-V03). 1 ronda de
+   fixes (1 MAJOR: parámetro `uid` eliminado de la firma —contrato 4.3 vs
+   patrón SEC-V03 de la base de código— y 1 MINOR: `updatedAt` vía
+   `serverTimestamp()`). Re-review APPROVED (2 MINOR anotados para
+   T-W12/T-W08). `node --check` OK; UTF-8 sin BOM. Cerrada; liberada #205
+   (T-W04).
+- T-W03 (#201) completada: `#nav-wishlist` «Lista de deseos» y esqueleto
+   completo de `#wishlist-section` en `index.html` (39 IDs wishlist únicos,
+   2 `<dialog>` y link a `css/wishlist.css`) + cableado en `js/app.js` (rama
+   `wishlist` en `setActiveSection` con `aria-expanded` en los 6 botones,
+   `#app-empty` con texto intacto, import dinámico de `wishlistView.js` con
+   `.catch` silencioso hasta T-W08). 1 ronda de fixes (1 MAJOR: cableado
+   ausente). Probe ad-hoc en temp (toggle excluyente, 0 errores de consola) y
+   `tests/vinyls/ac-v24-nav-vinyls.test.mjs` 7/7 sin regresiones.
+   `node --check` OK; UTF-8 sin BOM. Cerrada.
 
 ## Cambio «dlc-rawg-resolve» (DLCs por título) — delta en curso
 
@@ -1050,7 +1076,7 @@ citadas por ID (`rg "API-PX01" openspec/changes/proxy-unificado/`).
 Fuente de verdad: `openspec/changes/wishlist/specs-delta.md` (namespace
 `*-W*`). Micro-tareas de 1–2 ficheros, un solo escritor por fichero,
 dependencias explícitas. Reflejo de `openspec/changes/wishlist/tasks.md`
-(T-W01..T-W15, pendientes). Specs citadas por ID
+(T-W01..T-W03 `done`; T-W04..T-W15 pendientes). Specs citadas por ID
 (`rg "REQ-W01" openspec/changes/wishlist/`).
 T-W01/T-W07 comparten `js/wishlist/wishlistState.js`, T-W02/T-W04 comparten
 `js/wishlist/wishlistRepository.js` y T-W08/T-W09 comparten
@@ -1063,9 +1089,9 @@ paralelizables T-W05, T-W06 y T-W10; T-W11 va tras T-W10 (reglas primero,
 
 | Task | Owner | Files | Spec refs | Depends | Done when (resumen BDD) | Status |
 |---|---|---|---|---|---|---|
-| T-W01 | dev-backend | `js/wishlist/wishlistState.js` | REQ-W06, REQ-W07, REQ-W12, ALG-W01, ALG-W05, DB-W03, D-W05, D-W07 | — | Módulo puro con el contrato 4.2 exacto: `normalizeWishlistItem` (defaults, nunca `undefined`/`NaN`, `titleNormalized` NFD sin tildes), `filterWishlistItems` (estado/categoría/prioridad/query), `sortWishlistItems` (4 claves, nulos al final, collación es-ES), `computeWishlistStats` (sumas por `status` sobre `price != null`) y `deriveWishlistPrintSnapshot` (agrupado por categoría, `cat_other` al final, subtotal por sección); UTF-8 sin BOM | todo |
-| T-W02 | dev-backend | `js/wishlist/wishlistRepository.js` | REQ-W01, DB-W01, SEC-W03, ALG-W06, ALG-W07, D-W02 | — | Categorías en `users/{uid}/wishlist_categories` vía `js/firebase.js` con `SESSION_EXPIRED` sin sesión (patrón SEC-V03): `listWishlistCategories`, `seedWishlistCategories` idempotente con la tabla DB-W01 (solo crea las que falten), `upsertWishlistCategory` validando `^cat_[a-z0-9_]+$` con cero escrituras si falla y rechazo de id de sistema, `deleteWishlistCategory` solo `isSystem:false` reasignando a `cat_other` y `renameLegacyGamesCategory` (`cat_juegos` → `cat_games` en un `writeBatch`) | todo |
-| T-W03 | dev-frontend | `index.html`, `js/app.js` | REQ-W10, REQ-D2 (MOD), REQ-D3 (MOD), UI-W01, AC-W14 | — | Botón `#nav-wishlist` «Lista de deseos» en `#app-nav` (patrón `nav-vinyls`: `type="button"`, `aria-expanded`, `aria-controls`) y esqueleto completo de `#wishlist-section` con todos los IDs estables de UI-W01, los 2 `<dialog>` y el `<link>` a `css/wishlist.css`; en `js/app.js` alternancia excluyente con las 5 categorías previas y `#app-empty` oculto/restaurado; UTF-8 sin BOM | todo |
+| T-W01 | dev-backend | `js/wishlist/wishlistState.js` | REQ-W06, REQ-W07, REQ-W12, ALG-W01, ALG-W05, DB-W03, D-W05, D-W07 | — | Módulo puro con el contrato 4.2 exacto: `normalizeWishlistItem` (defaults, nunca `undefined`/`NaN`, `titleNormalized` NFD sin tildes), `filterWishlistItems` (estado/categoría/prioridad/query), `sortWishlistItems` (4 claves, nulos al final, collación es-ES), `computeWishlistStats` (sumas por `status` sobre `price != null`) y `deriveWishlistPrintSnapshot` (agrupado por categoría, `cat_other` al final, subtotal por sección); UTF-8 sin BOM | done (1 ronda de fixes: exports `STATUS_LABELS`/`PRIORITY_LABELS` es-ES añadidos según D-W07/UI-W02; review APPROVED tras la 1ª ronda de fixes de T-W02/T-W03; `node --check` OK; UTF-8 sin BOM) |
+| T-W02 | dev-backend | `js/wishlist/wishlistRepository.js` | REQ-W01, DB-W01, SEC-W03, ALG-W06, ALG-W07, D-W02 | — | Categorías en `users/{uid}/wishlist_categories` vía `js/firebase.js` con `SESSION_EXPIRED` sin sesión (patrón SEC-V03): `listWishlistCategories`, `seedWishlistCategories` idempotente con la tabla DB-W01 (solo crea las que falten), `upsertWishlistCategory` validando `^cat_[a-z0-9_]+$` con cero escrituras si falla y rechazo de id de sistema, `deleteWishlistCategory` solo `isSystem:false` reasignando a `cat_other` y `renameLegacyGamesCategory` (`cat_juegos` → `cat_games` en un `writeBatch`) | done (1 ronda de fixes (1 MAJOR + 1 MINOR): parámetro `uid` eliminado de todas las funciones —contrato 4.3 vs SEC-W03/SEC-V03, rutas siempre desde sesión con `SESSION_EXPIRED`— y `updatedAt` de reasignaciones vía `serverTimestamp()` de `js/firebase.js` (DB-W01); re-review APPROVED con 2 MINOR anotados (Timestamp vs ISO en T-W12; nota de montaje fallido en T-W08); `node --check` OK; UTF-8 sin BOM) |
+| T-W03 | dev-frontend | `index.html`, `js/app.js` | REQ-W10, REQ-D2 (MOD), REQ-D3 (MOD), UI-W01, AC-W14 | — | Botón `#nav-wishlist` «Lista de deseos» en `#app-nav` (patrón `nav-vinyls`: `type="button"`, `aria-expanded`, `aria-controls`) y esqueleto completo de `#wishlist-section` con todos los IDs estables de UI-W01, los 2 `<dialog>` y el `<link>` a `css/wishlist.css`; en `js/app.js` alternancia excluyente con las 5 categorías previas y `#app-empty` oculto/restaurado; UTF-8 sin BOM | done (1 ronda de fixes (1 MAJOR): cableado completo de `#nav-wishlist` en `js/app.js` —rama `wishlist` en `setActiveSection`, `aria-expanded` en los 6 botones, `#app-empty` con texto intacto, import dinámico de `wishlistView.js` con `.catch` silencioso y reintento (el fichero no existe hasta T-W08)—; probe ad-hoc en temp: toggle excluyente, contadores mount/unmount y 0 errores de consola; 39 IDs wishlist únicos; `tests/vinyls/ac-v24-nav-vinyls.test.mjs` 7/7 sin regresiones; `node --check` OK; UTF-8 sin BOM) |
 | T-W04 | dev-backend | `js/wishlist/wishlistRepository.js` | REQ-W02, REQ-W04, REQ-W05, REQ-W11, DB-W01, DB-W03, ALG-W02, ALG-W03, D-W01, D-W03 | T-W02 | Ítems: `listWishlistItems` (lectura tolerante + `normalizeWishlistItem`), `add/update/deleteWishlistItem` con defectos de DB-W01 y `updatedAt` en cada escritura, `importPendingFromLibraries` (ALG-W02: consultas `ownershipStatus=="wishlist"`/`owned==false`, dedupe por `sourceLibrary`+`sourceId`, lotes ≤ 400) y `markWishlistItemPurchased` (ALG-W03: idempotente, `getDoc` previo, `updateDoc` solo de los campos decididos + `updatedAt`, `targetAlreadyOwned` sin escrituras) | todo |
 | T-W05 | dev-frontend | `js/wishlist/wishlistSearch.js` | REQ-W03, ALG-W04, D-W04, D-W06, Q-W01 | — | `searchWishlistCatalogs(query)` sin red propia: importa `searchVinyls`, `searchGames`/`searchRawgGames` y `searchBooks` y ejecuta `Promise.allSettled` (Q-W01: adaptar firmas solo aquí si difieren); `< 2` caracteres ⇒ `[]` sin red; mapeo a `WishlistCatalogSuggestion` (`library`, `externalId`, `title`, `subtitle`, `coverUrl`, `catalogUrl`); rechazos omitidos sin error rompiente | todo |
 | T-W06 | dev-frontend | `css/wishlist.css` | REQ-W08, REQ-W12, UI-W02, UI-W05, UI-W06, AC-W12 | — | Estilos de `#wishlist-section` (grid de tarjetas, badges de categoría/prioridad/estado, diálogos, placeholder de portada con `onerror`) y bloque `@media print` completo: ocultar `#app-nav`, topbar, controles y acciones; listado en columnas por categoría con subtotales y fecha de generación | todo |

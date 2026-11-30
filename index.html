@@ -16,6 +16,8 @@
   <link rel="stylesheet" href="./css/books.css">
   <!-- Estilos de la sección de vinilos (T-V04 los define en `css/vinyls.css`). -->
   <link rel="stylesheet" href="./css/vinyls.css">
+  <!-- Estilos de la sección de lista de deseos (T-W06 los define en `css/wishlist.css`). -->
+  <link rel="stylesheet" href="./css/wishlist.css">
 </head>
 <body>
   <main class="shell">
@@ -73,6 +75,11 @@
              `#series-section`, `#games-section` y `#books-section`, y
              mantiene `aria-expanded` al día (T-V13). -->
         <button id="nav-vinyls" class="app-nav__item" type="button" aria-expanded="false" aria-controls="vinyls-section">Vinilos</button>
+        <!-- Sexta entrada (REQ-D2 MOD, UI-W01). El botón alterna
+             `#wishlist-section` de forma excluyente con `#movies-section`,
+             `#series-section`, `#games-section`, `#books-section` y
+             `#vinyls-section`, y mantiene `aria-expanded` al día (T-W03). -->
+        <button id="nav-wishlist" class="app-nav__item" type="button" aria-expanded="false" aria-controls="wishlist-section">Lista de deseos</button>
       </nav>
 
       <div id="app-main" class="app-main">
@@ -2754,6 +2761,187 @@
               </div>
             </li>
           </template>
+        </section>
+
+        <!-- =============================================================
+             Sección de lista de deseos (UI-W01..UI-W06).
+             Esqueleto en HTML: los datos los inyecta
+             `js/wishlist/wishlistView.js` (T-W08). Todos los ids estables
+             de la tabla de UI-W01 son los que usa la vista y no deben
+             renombrarse (REQ-C2). La sección arranca oculta: la alterna
+             `#nav-wishlist` (REQ-D2 MOD, REQ-D3 MOD, T-W03).
+             ============================================================= -->
+        <section id="wishlist-section" class="wishlist-section" hidden aria-labelledby="wishlist-heading">
+          <header class="wishlist-section__header">
+            <h2 id="wishlist-heading" class="wishlist-section__title">Lista de deseos</h2>
+            <div class="wishlist-section__actions">
+              <!-- Alta manual de un pendiente (UI-W03). -->
+              <button id="wishlist-add" class="btn" type="button">Añadir</button>
+              <!-- Importación inversa de las 3 bibliotecas (REQ-W04). -->
+              <button id="wishlist-import" class="btn btn--secondary" type="button">Importar pendientes</button>
+              <!-- Categorías propias (REQ-W01, ALG-W07). -->
+              <button id="wishlist-manage-categories" class="btn btn--secondary" type="button">Gestionar categorías</button>
+              <!-- Impresión nativa (REQ-W08, UI-W05). -->
+              <button id="wishlist-print" class="btn btn--secondary" type="button">Imprimir</button>
+            </div>
+          </header>
+
+          <!-- Avisos generales de la sección. -->
+          <p id="wishlist-error" class="wishlist-message wishlist-message--error" role="alert" hidden></p>
+          <p id="wishlist-status" class="wishlist-message wishlist-message--info" role="status" hidden></p>
+
+          <!-- UI-W04: buscador integrado. El botón alterna entre el modo
+               «pendientes propios» y el modo «catálogos». -->
+          <div class="wishlist-search">
+            <div class="wishlist-field">
+              <label class="wishlist-label" for="wishlist-search">Buscar en la lista de deseos</label>
+              <input id="wishlist-search" class="wishlist-input" type="search" name="query" placeholder="Busca por título o descripción" autocomplete="off">
+            </div>
+            <div class="wishlist-field wishlist-field--actions">
+              <button id="wishlist-search-mode" class="btn btn--secondary" type="button" aria-pressed="false">Buscar en catálogos</button>
+            </div>
+          </div>
+
+          <!-- Resultados de la búsqueda en los catálogos (UI-W04). -->
+          <div id="wishlist-catalog-results" class="wishlist-catalog-results" hidden>
+            <h3 class="wishlist-section__subtitle">Resultados en los catálogos</h3>
+            <div id="wishlist-catalog-list" class="wishlist-catalog-list"></div>
+          </div>
+
+          <!-- UI-W06: filtros combinables y orden (REQ-W06, ALG-W05). -->
+          <div class="wishlist-filters" role="group" aria-label="Filtros de la lista de deseos">
+            <div class="wishlist-field">
+              <label class="wishlist-label" for="wishlist-filter-status">Estado</label>
+              <!-- «all» = sin filtro de estado (ALG-W05). -->
+              <select id="wishlist-filter-status" class="wishlist-input" name="status">
+                <option value="all" selected>Todos</option>
+                <option value="pending">Pendientes</option>
+                <option value="purchased">Comprados</option>
+              </select>
+            </div>
+            <div class="wishlist-field">
+              <label class="wishlist-label" for="wishlist-filter-category">Categoría</label>
+              <!-- «Todas» + las categorías del usuario (DB-W01). -->
+              <select id="wishlist-filter-category" class="wishlist-input" name="categoryId">
+                <option value="all" selected>Todas</option>
+              </select>
+            </div>
+            <div class="wishlist-field">
+              <label class="wishlist-label" for="wishlist-filter-priority">Prioridad</label>
+              <!-- «all» = sin filtro de prioridad (ALG-W05, D-W07). -->
+              <select id="wishlist-filter-priority" class="wishlist-input" name="priority">
+                <option value="all" selected>Todas</option>
+                <option value="high">Alta</option>
+                <option value="normal">Normal</option>
+                <option value="low">Baja</option>
+              </select>
+            </div>
+            <div class="wishlist-field">
+              <label class="wishlist-label" for="wishlist-sort">Ordenar por</label>
+              <!-- Las 4 claves de ALG-W05, con «Fecha de añadido» por defecto. -->
+              <select id="wishlist-sort" class="wishlist-input" name="sort">
+                <option value="addedAt" selected>Fecha de añadido</option>
+                <option value="price">Precio</option>
+                <option value="priority">Prioridad</option>
+                <option value="title">Título (A-Z)</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- UI-W06 / REQ-W07: resumen económico en euros (es-ES). -->
+          <p id="wishlist-summary" class="wishlist-summary">0 pendientes · 0,00 € pendientes · 0 comprados · 0,00 € en total</p>
+
+          <!-- UI-W02: listado de tarjetas de pendientes. -->
+          <div id="wishlist-list" class="wishlist-list"></div>
+          <p id="wishlist-empty" class="wishlist-empty" hidden>Tu lista de deseos está vacía. Añade un artículo o importa los pendientes de tus bibliotecas.</p>
+
+          <!-- =============================================================
+               UI-W03: alta y edición de un pendiente en un `<dialog>`
+               nativo. El diálogo gestiona ESC y la capa modal; el foco
+               inicial va al título (`#wishlist-item-dialog-title`,
+               `tabindex="-1"`).
+               ============================================================= -->
+          <dialog id="wishlist-item-dialog" class="wishlist-dialog" aria-labelledby="wishlist-item-dialog-title">
+            <form id="wishlist-item-form" class="wishlist-form" novalidate>
+              <h2 id="wishlist-item-dialog-title" class="wishlist-dialog__title" tabindex="-1">Añadir a la lista de deseos</h2>
+
+              <div class="wishlist-field">
+                <label class="wishlist-label" for="wishlist-item-title">Título (obligatorio)</label>
+                <input id="wishlist-item-title" class="wishlist-input" type="text" name="title" maxlength="200" required>
+              </div>
+              <div class="wishlist-field">
+                <label class="wishlist-label" for="wishlist-item-price">Precio (€)</label>
+                <input id="wishlist-item-price" class="wishlist-input" type="number" name="price" min="0" step="0.01" inputmode="decimal" placeholder="0,00">
+              </div>
+              <div class="wishlist-field">
+                <label class="wishlist-label" for="wishlist-item-url">URL</label>
+                <input id="wishlist-item-url" class="wishlist-input" type="url" name="url" maxlength="1000" placeholder="https://…">
+              </div>
+              <div class="wishlist-field">
+                <label class="wishlist-label" for="wishlist-item-category">Categoría</label>
+                <!-- Se rellena con las categorías del usuario (DB-W01). -->
+                <select id="wishlist-item-category" class="wishlist-input" name="categoryId"></select>
+              </div>
+              <div class="wishlist-field">
+                <label class="wishlist-label" for="wishlist-item-priority">Prioridad</label>
+                <select id="wishlist-item-priority" class="wishlist-input" name="priority">
+                  <option value="low">Baja</option>
+                  <option value="normal" selected>Normal</option>
+                  <option value="high">Alta</option>
+                </select>
+              </div>
+              <div class="wishlist-field">
+                <label class="wishlist-label" for="wishlist-item-description">Descripción</label>
+                <textarea id="wishlist-item-description" class="wishlist-input" name="description" rows="3" maxlength="1000"></textarea>
+              </div>
+
+              <p id="wishlist-item-error" class="wishlist-message wishlist-message--error" role="alert" hidden></p>
+
+              <div class="wishlist-dialog__actions">
+                <button id="wishlist-item-cancel" class="btn btn--secondary" type="button">Cancelar</button>
+                <button id="wishlist-item-submit" class="btn" type="submit">Guardar</button>
+              </div>
+            </form>
+          </dialog>
+
+          <!-- =============================================================
+               UI-W03 / REQ-W01: alta y borrado de categorías en un
+               `<dialog>` nativo. El identificador sigue el patrón
+               `^cat_[a-z0-9_]+$` (ALG-W07).
+               ============================================================= -->
+          <dialog id="wishlist-category-dialog" class="wishlist-dialog" aria-labelledby="wishlist-category-dialog-title">
+            <form id="wishlist-category-form" class="wishlist-form" novalidate>
+              <h2 id="wishlist-category-dialog-title" class="wishlist-dialog__title" tabindex="-1">Gestionar categorías</h2>
+
+              <div class="wishlist-field">
+                <label class="wishlist-label" for="wishlist-category-id">Identificador</label>
+                <input id="wishlist-category-id" class="wishlist-input" type="text" name="id" pattern="cat_[a-z0-9_]+" placeholder="cat_fotografia" autocomplete="off">
+                <p class="wishlist-hint">Empieza por «cat_» y usa solo minúsculas, números y guiones bajos.</p>
+              </div>
+              <div class="wishlist-field">
+                <label class="wishlist-label" for="wishlist-category-name">Nombre (obligatorio)</label>
+                <input id="wishlist-category-name" class="wishlist-input" type="text" name="nameEs" maxlength="60" required>
+              </div>
+              <div class="wishlist-field">
+                <label class="wishlist-label" for="wishlist-category-color">Color</label>
+                <input id="wishlist-category-color" class="wishlist-input" type="text" name="color" pattern="#[0-9a-fA-F]{6}" placeholder="#8a7f6a" autocomplete="off">
+              </div>
+              <div class="wishlist-field">
+                <label class="wishlist-label" for="wishlist-category-icon">Icono</label>
+                <input id="wishlist-category-icon" class="wishlist-input" type="text" name="icon" maxlength="8" placeholder="🎁" autocomplete="off">
+              </div>
+
+              <p id="wishlist-category-error" class="wishlist-message wishlist-message--error" role="alert" hidden></p>
+
+              <div class="wishlist-dialog__actions">
+                <button id="wishlist-category-cancel" class="btn btn--secondary" type="button">Cancelar</button>
+                <button id="wishlist-category-submit" class="btn" type="submit">Guardar categoría</button>
+              </div>
+            </form>
+
+            <!-- Categorías existentes: solo se pueden borrar las personalizadas. -->
+            <ul id="wishlist-category-list" class="wishlist-category-list"></ul>
+          </dialog>
         </section>
       </div>
     </section>

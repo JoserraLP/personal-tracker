@@ -8,12 +8,13 @@
 //   2. Barra superior con los datos del usuario autenticado.
 //   3. Área principal con el estado vacío inicial.
 //   4. Navegación por categorías: las entradas «Películas»,
-//      «Series», «Videojuegos», «Libros» y «Vinilos» alternan su
-//      sección (`#movies-section`, `#series-section`,
-//      `#games-section`, `#books-section` y `#vinyls-section`) de
-//      forma **excluyente**, mantienen sincronizado `aria-expanded`
+//      «Series», «Videojuegos», «Libros», «Vinilos» y «Lista de
+//      deseos» alternan su sección (`#movies-section`,
+//      `#series-section`, `#games-section`, `#books-section`,
+//      `#vinyls-section` y `#wishlist-section`) de forma
+//      **excluyente**, mantienen sincronizado `aria-expanded`
 //      y el estado vacío `#app-empty` (UI-M01, UI-S01, UI-G01, UI-B01,
-//      UI-V01, REQ-D2 MOD, REQ-D3 MOD).
+//      UI-V01, UI-W01, REQ-D2 MOD, REQ-D3 MOD).
 //
 // Convenciones:
 //   - Módulos ESM sin build step (specs/00-overview.md §3, REQ-C1).
@@ -27,6 +28,11 @@
 //     `js/books/booksView.js` la de libros y
 //     `js/vinyls/vinylsView.js` la de vinilos: este módulo solo las
 //     monta y las desmonta al alternar la visibilidad.
+//   - La sección de lista de deseos (`js/wishlist/wishlistView.js`,
+//     T-W08) se carga en diferido con `import()` dinámico: su
+//     módulo todavía no existe y el shell no debe depender de él. La
+//     sección se abre con su esqueleto de HTML y la vista se monta en
+//     cuanto el módulo llega (REQ-W10, AC-W14).
 // =============================================================
 
 import { login, logout, watchAuthState } from "./firebase.js";
@@ -112,6 +118,23 @@ const navVinyls = document.getElementById("nav-vinyls");
 const vinylsSection = document.getElementById("vinyls-section");
 
 /**
+ * Entrada de navegación de la sección de lista de deseos (UI-W01,
+ * REQ-W10, REQ-D2 MOD). Es un `button` con `aria-expanded` que este
+ * módulo mantiene al día.
+ */
+const navWishlist = document.getElementById("nav-wishlist");
+
+/** Contenedor de la sección de lista de deseos (UI-W01). */
+const wishlistSection = document.getElementById("wishlist-section");
+
+/**
+ * Aviso general de la sección de lista de deseos (`role="alert"`).
+ * Lo usa este módulo para informar de que la vista aún no está
+ * disponible y la vista de lista de deseos para sus propios avisos.
+ */
+const wishlistError = document.getElementById("wishlist-error");
+
+/**
  * True tras rechazar un correo: la vista `denied` persiste aunque
  * el `logout()` automático dispare `watchAuthState` con null.
  * @type {boolean}
@@ -157,6 +180,36 @@ let booksMounted = false;
  * @type {boolean}
  */
 let vinylsMounted = false;
+
+/**
+ * Funciones de la vista de lista de deseos. Se rellenan en diferido:
+ * `js/wishlist/wishlistView.js` todavía no existe (T-W08) y el shell
+ * no puede depender de un módulo ausente (REQ-W10, AC-W14).
+ * @type {null | { mountWishlist: () => void, unmountWishlist: () => void }}
+ */
+let wishlistView = null;
+
+/**
+ * Carga en curso de `js/wishlist/wishlistView.js`, para no lanzar
+ * varias cargas a la vez.
+ * @type {null | Promise<boolean>}
+ */
+let wishlistViewLoading = null;
+
+/**
+ * True mientras la sección de lista de deseos está abierta. La
+ * visibilidad no depende del montaje: la vista se carga en diferido
+ * (T-W08) y la sección se abre con su esqueleto de HTML.
+ * @type {boolean}
+ */
+let wishlistActive = false;
+
+/**
+ * True mientras la vista de lista de deseos está montada. El montaje
+ * y el desmontaje van ligados a la visibilidad (UI-W01, AC-W14).
+ * @type {boolean}
+ */
+let wishlistMounted = false;
 
 // -------------------------------------------------------------
 // Máquina de estados
@@ -212,13 +265,18 @@ function renderAllowed(user) {
 
 // -------------------------------------------------------------
 // Secciones de categoría (UI-M01, UI-S01, UI-G01, UI-B01, UI-V01,
-// REQ-D2 MOD, REQ-D3 MOD)
+// UI-W01, REQ-D2 MOD, REQ-D3 MOD)
 // -------------------------------------------------------------
+
+/**
+ * Identificador de una sección de categoría del shell.
+ * @typedef {"movies" | "series" | "games" | "books" | "vinyls" | "wishlist"} SectionKind
+ */
 
 /**
  * Etiqueta en español de cada sección de categoría, para los avisos
  * de consola (REQ-C3).
- * @type {Readonly<Record<"movies" | "series" | "games" | "books" | "vinyls", string>>}
+ * @type {Readonly<Record<SectionKind, string>>}
  */
 const SECTION_LABELS = Object.freeze({
   movies: "películas",
@@ -226,6 +284,7 @@ const SECTION_LABELS = Object.freeze({
   games: "videojuegos",
   books: "libros",
   vinyls: "vinilos",
+  wishlist: "lista de deseos",
 });
 
 /**
@@ -234,12 +293,84 @@ const SECTION_LABELS = Object.freeze({
  *
  * Una sección montada siempre está visible: el montaje y el
  * desmontaje van ligados a la visibilidad, así que basta con mirar
- * los indicadores de montaje.
+ * los indicadores de montaje. La lista de deseos es la excepción:
+ * su vista se carga en diferido (T-W08) y la sección se abre con su
+ * esqueleto de HTML, de modo que manda `wishlistActive`.
  *
  * @returns {boolean}
  */
 function isAnySectionVisible() {
-  return moviesMounted || seriesMounted || gamesMounted || booksMounted || vinylsMounted;
+  return (
+    moviesMounted ||
+    seriesMounted ||
+    gamesMounted ||
+    booksMounted ||
+    vinylsMounted ||
+    wishlistActive
+  );
+}
+
+/**
+ * Carga en diferido la vista de lista de deseos.
+ *
+ * `js/wishlist/wishlistView.js` todavía no existe (T-W08), así que la
+ * carga se hace con `import()` dinámico y su fallo se captura: el
+ * shell sigue funcionando y no se ensucia la consola (REQ-W10,
+ * AC-W14). El error se comunica al usuario con un aviso dentro de
+ * la sección (`#wishlist-error`).
+ *
+ * @returns {Promise<boolean>} True si la vista queda disponible.
+ */
+function loadWishlistView() {
+  if (wishlistView) return Promise.resolve(true);
+  if (!wishlistViewLoading) {
+    wishlistViewLoading = import("./wishlist/wishlistView.js")
+      .then((module) => {
+        wishlistView = module;
+        return true;
+      })
+      .catch(() => {
+        // El módulo todavía no existe: se reintenta en la siguiente
+        // pulsación y el shell no se rompe.
+        wishlistViewLoading = null;
+        return false;
+      });
+  }
+  return wishlistViewLoading;
+}
+
+/**
+ * Monta la vista de lista de deseos. Solo se llama cuando su módulo
+ * ya está cargado (`wishlistView`).
+ * @returns {void}
+ */
+function mountWishlistView() {
+  if (!wishlistView || typeof wishlistView.mountWishlist !== "function") {
+    throw new Error("La vista de lista de deseos no está cargada.");
+  }
+  wishlistView.mountWishlist();
+}
+
+/**
+ * Desmonta la vista de lista de deseos para cancelar sus
+ * suscripciones a Firestore y sus temporizadores.
+ * @returns {void}
+ */
+function unmountWishlistView() {
+  if (!wishlistView || typeof wishlistView.unmountWishlist !== "function") return;
+  wishlistView.unmountWishlist();
+}
+
+/**
+ * Muestra u oculta el aviso general de la sección de lista de deseos
+ * (`#wishlist-error`, `role="alert"`). "" lo oculta.
+ * @param {string} message Texto del aviso; "" lo oculta.
+ * @returns {void}
+ */
+function showWishlistNotice(message) {
+  if (!wishlistError) return;
+  wishlistError.textContent = message;
+  wishlistError.hidden = !message;
 }
 
 /**
@@ -248,7 +379,7 @@ function isAnySectionVisible() {
  * Un fallo de montaje no debe romper el shell: se avisa por consola
  * y la sección sigue oculta (con `#app-empty` a la vista).
  *
- * @param {"movies" | "series" | "games" | "books" | "vinyls"} kind Sección a montar.
+ * @param {SectionKind} kind Sección a montar.
  * @returns {boolean} True si la vista ha quedado montada.
  */
 function mountSection(kind) {
@@ -261,8 +392,10 @@ function mountSection(kind) {
       mountGames();
     } else if (kind === "books") {
       mountBooks();
-    } else {
+    } else if (kind === "vinyls") {
       mountVinyls();
+    } else {
+      mountWishlistView();
     }
     return true;
   } catch (error) {
@@ -275,7 +408,7 @@ function mountSection(kind) {
  * Desmonta la vista de una sección de categoría para cancelar sus
  * suscripciones a Firestore y sus temporizadores.
  *
- * @param {"movies" | "series" | "games" | "books" | "vinyls"} kind Sección a desmontar.
+ * @param {SectionKind} kind Sección a desmontar.
  * @returns {void}
  */
 function unmountSection(kind) {
@@ -288,8 +421,10 @@ function unmountSection(kind) {
       unmountGames();
     } else if (kind === "books") {
       unmountBooks();
-    } else {
+    } else if (kind === "vinyls") {
       unmountVinyls();
+    } else {
+      unmountWishlistView();
     }
   } catch (error) {
     console.warn(`No se pudo desmontar la sección de ${SECTION_LABELS[kind]}.`, error);
@@ -303,12 +438,14 @@ function unmountSection(kind) {
  * estado vacío `#app-empty` (REQ-D3 MOD).
  *
  * Al mostrarse se monta la vista (`mountMovies` / `mountSeries` /
- * `mountGames` / `mountBooks` / `mountVinyls`) y al ocultarse se
- * desmonta (`unmountMovies` / `unmountSeries` / `unmountGames` /
- * `unmountBooks` / `unmountVinyls`).
+ * `mountGames` / `mountBooks` / `mountVinyls` / `mountWishlist`) y al
+ * ocultarse se desmonta (`unmountMovies` / `unmountSeries` /
+ * `unmountGames` / `unmountBooks` / `unmountVinyls` /
+ * `unmountWishlist`). La vista de lista de deseos se carga en
+ * diferido, así que su montaje puede completarse después de abrir la
+ * sección (T-W08).
  *
- * @param {"movies" | "series" | "games" | "books" | "vinyls" | null} kind Sección a
- *   mostrar; `null` pliega todas.
+ * @param {SectionKind | null} kind Sección a mostrar; `null` pliega todas.
  * @returns {void}
  */
 function setActiveSection(kind) {
@@ -317,6 +454,7 @@ function setActiveSection(kind) {
   const gamesWanted = kind === "games";
   const booksWanted = kind === "books";
   const vinylsWanted = kind === "vinyls";
+  const wishlistWanted = kind === "wishlist";
 
   // --- Montaje y desmontaje -------------------------------------
   if (moviesWanted) {
@@ -354,6 +492,38 @@ function setActiveSection(kind) {
     vinylsMounted = false;
   }
 
+  // La vista de lista de deseos se carga en diferido: mientras su
+  // módulo (`js/wishlist/wishlistView.js`, T-W08) no esté
+  // disponible, la sección se abre igualmente con su esqueleto de
+  // HTML y el montaje ocurre en cuanto el módulo llega (UI-W01,
+  // AC-W14).
+  if (wishlistWanted) {
+    wishlistActive = true;
+    if (!wishlistMounted) {
+      if (wishlistView) {
+        wishlistMounted = mountSection("wishlist");
+      } else {
+        void loadWishlistView().then((available) => {
+          if (!available) {
+            showWishlistNotice(
+              "La lista de deseos todavía no está disponible.",
+            );
+            return;
+          }
+          if (!wishlistActive || wishlistMounted) return;
+          wishlistMounted = mountSection("wishlist");
+          if (wishlistMounted) showWishlistNotice("");
+        });
+      }
+    }
+  } else {
+    wishlistActive = false;
+    if (wishlistMounted) {
+      unmountSection("wishlist");
+      wishlistMounted = false;
+    }
+  }
+
   // --- Visibilidad y `aria-expanded` ----------------------------
   // La sección solo queda visible si su vista está montada.
   const moviesShown = moviesWanted && moviesMounted;
@@ -361,6 +531,9 @@ function setActiveSection(kind) {
   const gamesShown = gamesWanted && gamesMounted;
   const booksShown = booksWanted && booksMounted;
   const vinylsShown = vinylsWanted && vinylsMounted;
+  // La lista de deseos se muestra en cuanto se abre: su vista puede
+  // cargarse en diferido (T-W08).
+  const wishlistShown = wishlistWanted;
 
   if (moviesSection) moviesSection.hidden = !moviesShown;
   if (navMovies) navMovies.setAttribute("aria-expanded", moviesShown ? "true" : "false");
@@ -377,13 +550,23 @@ function setActiveSection(kind) {
   if (vinylsSection) vinylsSection.hidden = !vinylsShown;
   if (navVinyls) navVinyls.setAttribute("aria-expanded", vinylsShown ? "true" : "false");
 
+  if (wishlistSection) wishlistSection.hidden = !wishlistShown;
+  if (navWishlist) {
+    navWishlist.setAttribute("aria-expanded", wishlistShown ? "true" : "false");
+  }
+
   // REQ-D3 (MOD): `#app-empty` se oculta mientras `#movies-section`,
-  // `#series-section`, `#games-section`, `#books-section` o
-  // `#vinyls-section` estén visibles y vuelve al plegarlas. Su texto
-  // no cambia.
+  // `#series-section`, `#games-section`, `#books-section`,
+  // `#vinyls-section` o `#wishlist-section` estén visibles y vuelve
+  // al plegarlas. Su texto no cambia.
   if (appEmpty) {
     appEmpty.hidden =
-      moviesShown || seriesShown || gamesShown || booksShown || vinylsShown;
+      moviesShown ||
+      seriesShown ||
+      gamesShown ||
+      booksShown ||
+      vinylsShown ||
+      wishlistShown;
   }
 }
 
@@ -467,6 +650,15 @@ navVinyls?.addEventListener("click", () => {
   setActiveSection(isHidden ? "vinyls" : null);
 });
 
+// «Lista de deseos»: alterna la visibilidad de `#wishlist-section`
+// de forma excluyente con `#movies-section`, `#series-section`,
+// `#games-section`, `#books-section` y `#vinyls-section` (UI-W01,
+// REQ-W10, REQ-D2 MOD, REQ-D3 MOD, AC-W14).
+navWishlist?.addEventListener("click", () => {
+  const isHidden = wishlistSection ? wishlistSection.hidden : !wishlistActive;
+  setActiveSection(isHidden ? "wishlist" : null);
+});
+
 // -------------------------------------------------------------
 // Observador de sesión
 // -------------------------------------------------------------
@@ -495,6 +687,11 @@ watchAuthState(async (user) => {
   // Cada sesión empieza con el estado vacío y las secciones de
   // categoría plegadas.
   resetSections();
+  // La vista de lista de deseos se carga en diferido: se adelanta la
+  // carga al iniciar la sesión para que la primera pulsación la
+  // encuentre lista. Si su módulo todavía no existe (T-W08), el
+  // fallo se ignora sin romper el shell ni la consola (AC-W14).
+  void loadWishlistView();
   renderAllowed(user);
   show("allowed");
 });
