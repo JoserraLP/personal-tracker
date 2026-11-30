@@ -40,7 +40,12 @@
 // Scope of the next tasks of the chain (inert stubs, see the
 // `TODO(T-Vxx)` markers):
 //   - T-V10 (UI-V07, UI-V08, ALG-V08): the «Notas del Vinilo» block.
-//   - T-V11 (UI-V09, ALG-V13): the tracklist of the detail.
+//   - T-V11 (UI-V09, ALG-V13, DB-V01, REQ-V09): the «Tracklist» block of
+//     the detail: the counter («N pistas»), the rows (position, title
+//     and duration), the star of the favorite (`aria-pressed`) that
+//     toggles `isFavoriteTrack` of the entry immediately (AC-V19) and
+//     the «Editar canciones» button (the rows of the editor belong to
+//     T-V12).
 //   - T-V12 (UI-V10, UI-V11, ALG-V09, ALG-V13): «Mis Estanterías» and
 //     the full editor `<dialog id="vinyl-edit">` (the manual add of
 //     T-V07 only writes the basic metadata).
@@ -398,6 +403,35 @@ const NOTES_UNAVAILABLE_MESSAGE =
 /** Label of the retry button of a failed notes load (UI-V07). */
 const NOTES_RETRY_LABEL = "Reintentar";
 
+/* ------------------------------------------------------------------ */
+/* Tracklist block (UI-V09, ALG-V13, T-V11)                             */
+/* ------------------------------------------------------------------ */
+
+/** Empty state of a vinyl without tracklist (UI-V09). */
+const TRACKLIST_EMPTY_MESSAGE =
+  "Sin tracklist importado. Edítalo desde el editor.";
+
+/**
+ * Empty state of a release of the catalog without tracklist (UI-V09):
+ * the copy never mentions the editor, because a release that is not
+ * in the collection yet has no editor to open.
+ */
+const TRACKLIST_EMPTY_CATALOG_MESSAGE = "Sin tracklist importado.";
+
+/** Error shown when the favorite of a track cannot be persisted (AC-V19). */
+const TRACKLIST_WRITE_ERROR_MESSAGE =
+  "No se pudo actualizar la pista favorita.";
+
+/** Error shown when the repository cannot write the tracklist (T-V06). */
+const TRACKLIST_UNAVAILABLE_MESSAGE =
+  "Las canciones no están disponibles todavía.";
+
+/** Accessible name of the star of a track that is not a favorite. */
+const TRACK_FAVORITE_LABEL = "Marcar la pista como favorita";
+
+/** Accessible name of the star of a track that is already a favorite. */
+const TRACK_UNFAVORITE_LABEL = "Quitar la pista de favoritas";
+
 /**
  * Options of the Goldmine scale (UI-V12, AC-V13): «Sin especificar»
  * (`""`) plus M, NM, VG+, VG, G+, G, F and P with their Spanish
@@ -506,6 +540,9 @@ const toggleNotePin = resolveRepositoryFunction(["toggleNotePin"]);
 
 /** Immediate deletion of a note (ALG-V08, AC-V21). */
 const deleteNote = resolveRepositoryFunction(["deleteNote"]);
+
+/** Immediate favorite toggle of a track (ALG-V13, AC-V19). */
+const toggleTrackFavorite = resolveRepositoryFunction(["toggleTrackFavorite"]);
 
 /** Full editor write of a vinyl (UI-V11). */
 const updateVinyl = resolveRepositoryFunction(["updateVinyl"]);
@@ -666,6 +703,31 @@ let notesBusy = new Set();
 
 /** `true` while the retry of a failed notes load is in flight. */
 let notesRetryBusy = false;
+
+/**
+ * State of the tracklist block of the detail (UI-V09, T-V11). The
+ * tracklist lives embedded in the document of the vinyl (DB-V01,
+ * REQ-V09), so it is never read with an extra query.
+ * @returns {{
+ *   vinylId: string,
+ *   tracks: Array<Record<string, unknown>>
+ * }}
+ */
+function createTracklistState() {
+  return {
+    vinylId: "",
+    tracks: [],
+  };
+}
+
+/** @type {ReturnType<typeof createTracklistState>} */
+let tracklistState = createTracklistState();
+
+/** Cleanups of the listeners owned by the track rows (UI-V09). */
+let tracklistScope = [];
+
+/** Tracks with a write in flight (their star is disabled). */
+let trackBusy = new Set();
 
 /**
  * Id of the vinyl edited in the `#vinyl-edit` dialog (UI-V11). It is
@@ -1001,6 +1063,14 @@ function cacheElements() {
   els.noteError = byId("vinyls-note-error");
   els.noteSubmit = byId("vinyls-note-submit");
   els.noteTemplate = byId("vinyl-note-row-template");
+
+  // Detail dialog (UI-V09, T-V11): the tracklist block.
+  els.detailTracklist = byId("vinyl-detail-tracklist");
+  els.detailTracklistCount = byId("vinyl-detail-tracklist-count");
+  els.detailTracklistEmpty = byId("vinyl-detail-tracklist-empty");
+  els.detailTracklistList = byId("vinyl-detail-tracklist-list");
+  els.detailTracklistEdit = byId("vinyl-detail-tracklist-edit");
+  els.trackTemplate = byId("vinyl-track-row-template");
 
   // The retry button of a failed notes load is created by the view
   // (the stable ids of `index.html` are never invented here).
@@ -2832,6 +2902,8 @@ function closeDetailDialog() {
   // The notes of the closed vinyl are cleared, so the next detail never
   // shows the notes of another vinyl.
   resetNotes();
+  // The tracklist of the closed vinyl is cleared too (AC-V19).
+  resetTracklist();
   if (
     els.detailDialog &&
     typeof els.detailDialog.close === "function" &&
@@ -2887,11 +2959,16 @@ async function openDetail(vinylId, source, trigger) {
     // A release of the catalog that is not in the collection yet: only
     // the metadata of the release is shown.
     resetNotes();
+    resetTracklist();
     // The notes belong to a vinyl of the collection, so the block is
     // hidden in the catalog preview (UI-V07).
     setVisible(els.detailNotes, false);
+    setVisible(els.detailTracklist, true);
     renderDetailMetadata(detail.source || {});
     renderDetailTracking({});
+    // The tracklist of the release is shown, but its star cannot be
+    // written: there is no document yet (UI-V09).
+    renderTracklist(detail.source || {});
     setDetailTrackingEnabled(false);
     showDetailNotice(DETAIL_NOT_IN_COLLECTION_MESSAGE);
     focusDetail();
@@ -2915,7 +2992,9 @@ async function openDetail(vinylId, source, trigger) {
   const vinyl = result && isPlainObject(result.vinyl) ? result.vinyl : null;
   if (!vinyl) {
     resetNotes();
+    resetTracklist();
     setVisible(els.detailNotes, false);
+    setVisible(els.detailTracklist, false);
     renderDetailErrorState();
     focusDetail();
     return;
@@ -2925,6 +3004,13 @@ async function openDetail(vinylId, source, trigger) {
   renderDetailMetadata(vinyl);
   renderDetailTracking(vinyl);
   setDetailTrackingEnabled(true);
+
+  // The tracklist comes from the document of the vinyl (DB-V01,
+  // REQ-V09): no extra query is needed.
+  setVisible(els.detailTracklist, true);
+  resetTracklist();
+  tracklistState.vinylId = id;
+  renderTracklist(vinyl);
 
   // The notes are loaded lazily: the query only runs when the detail
   // of a vinyl of the collection is opened (ALG-V08, AC-V39).
@@ -3461,6 +3547,13 @@ function setupDetail() {
         setNoteError("");
       }
     });
+  }
+
+  // The tracklist block (UI-V09, ALG-V13, AC-V19): «Editar canciones»
+  // opens the editor of the vinyl (the rows of the editor belong to
+  // T-V12) and the star of every row writes immediately.
+  if (els.detailTracklistEdit) {
+    on(els.detailTracklistEdit, "click", () => handleTracklistEdit());
   }
 }
 
@@ -4169,20 +4262,283 @@ async function handleNoteDelete(noteId) {
 }
 
 /* ------------------------------------------------------------------ */
-/* TODO(T-V11) — Tracklist (UI-V09, ALG-V13)                           */
+/* Tracklist block (UI-V09, ALG-V13, DB-V01, REQ-V09, T-V11)            */
 /* ------------------------------------------------------------------ */
 
 /**
- * Paints the tracklist of the detail dialog.
- *
- * TODO(T-V11): the counter, the rows (position, title and duration)
- * and the favorite star are implemented by the next task of the
- * chain. The stub is inert on purpose.
- * @param {VinylDocument} vinyl
+ * Counter of the tracklist («1 pista» / «N pistas», UI-V09).
+ * @param {number} count
+ * @returns {string}
+ */
+function formatTrackCount(count) {
+  const total = Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
+  return total === 1 ? "1 pista" : `${total} pistas`;
+}
+
+/**
+ * `true` when the track is a favorite (ALG-V13, AC-V19).
+ * @param {unknown} track
+ * @returns {boolean}
+ */
+function trackIsFavorite(track) {
+  const source = isPlainObject(track) ? track : {};
+  return source.isFavoriteTrack === true;
+}
+
+/**
+ * Tracklist of a document, normalized (DB-V01, ALG-V13): only the
+ * four fields of the model are kept and the invalid entries are
+ * discarded.
+ * @param {unknown} value
+ * @returns {Array<Record<string, unknown>>}
+ */
+function normalizeTrackEntries(value) {
+  if (!Array.isArray(value)) return [];
+  const result = [];
+  for (const entry of value) {
+    if (!isPlainObject(entry)) continue;
+    result.push({
+      position: trimmedText(entry.position),
+      title: trimmedText(entry.title),
+      duration: trimmedText(entry.duration),
+      isFavoriteTrack: entry.isFavoriteTrack === true,
+    });
+  }
+  return result;
+}
+
+/**
+ * Disposes the listeners owned by the track rows, so a repaint never
+ * accumulates listeners.
+ * @returns {void}
+ */
+function disposeTracklistScope() {
+  disposeScope(tracklistScope);
+  tracklistScope = [];
+}
+
+/**
+ * Creates the row of a track from the template (UI-V09): the position,
+ * the title, the duration and the star of the favorite (`aria-pressed`
+ * and `data-favorite`).
+ * @param {unknown} track
+ * @param {number} index
+ * @returns {HTMLElement|null}
+ */
+function createTrackRow(track, index) {
+  const template = els.trackTemplate;
+  if (!template || !template.content) return null;
+  const root = template.content.firstElementChild;
+  if (!root) return null;
+
+  const source = isPlainObject(track) ? track : {};
+  const favorite = trackIsFavorite(source);
+  const row = root.cloneNode(true);
+  // Every instance gets its own ids (p. ej. `track-row-title-0`).
+  uniquifyIds(row, String(index));
+  // `uniquifyIds` only walks the descendants of the clone, so the row
+  // itself keeps the id of the template: it is renamed here to avoid
+  // a duplicated `id` in the live DOM.
+  row.id = `vinyl-track-row-${index}`;
+
+  const positionNode = findRole(row, "position");
+  if (positionNode) positionNode.textContent = trimmedText(source.position);
+
+  const titleNode = findRole(row, "title");
+  if (titleNode) {
+    titleNode.textContent = trimmedText(source.title);
+    titleNode.setAttribute("data-favorite", favorite ? "true" : "false");
+  }
+
+  const durationNode = findRole(row, "duration");
+  if (durationNode) durationNode.textContent = trimmedText(source.duration);
+
+  const favoriteNode = findRole(row, "favorite");
+  if (favoriteNode) {
+    favoriteNode.setAttribute("aria-pressed", favorite ? "true" : "false");
+    favoriteNode.setAttribute(
+      "aria-label",
+      favorite ? TRACK_UNFAVORITE_LABEL : TRACK_FAVORITE_LABEL
+    );
+    // A track with a write in flight keeps its star disabled and marked
+    // as busy (AC-V19).
+    const busy = trackBusy.has(index);
+    // The star is only operative for a vinyl of the collection: the
+    // preview of the catalog has no document to write.
+    favoriteNode.disabled = busy || tracklistState.vinylId === "";
+    favoriteNode.setAttribute("aria-busy", busy ? "true" : "false");
+    on(
+      favoriteNode,
+      "click",
+      () => {
+        void handleTrackFavoriteToggle(index);
+      },
+      tracklistScope
+    );
+  }
+
+  // The row is marked as favorite for the stylesheet (UI-V09).
+  row.setAttribute("data-favorite", favorite ? "true" : "false");
+  row.setAttribute("data-track-index", String(index));
+
+  return row;
+}
+
+/**
+ * Paints the tracklist of the detail dialog (UI-V09, ALG-V13): the
+ * counter («N pistas»), the rows (position, title and duration) and
+ * the star of the favorite. The tracklist comes from the document of
+ * the vinyl (DB-V01) and the state is always read from
+ * `tracklistState`, so the paint never depends on the vinyl passed by
+ * the caller.
+ * @param {Record<string, unknown>|null} [vinyl]
  * @returns {void}
  */
 function renderTracklist(vinyl) {
-  // TODO(T-V11): implement the tracklist block.
+  const source = isPlainObject(vinyl) ? vinyl : null;
+  if (source) {
+    // The tracklist comes from the document (DB-V01, REQ-V09). The id
+    // of the vinyl is never read from here: the block only knows the
+    // document that `openDetail` opened, so the answers still in
+    // flight are always discarded (AC-V19).
+    tracklistState.tracks = normalizeTrackEntries(source.tracklist);
+  }
+
+  const tracks = tracklistState.tracks;
+
+  // The counter («N pistas»).
+  setText(els.detailTracklistCount, formatTrackCount(tracks.length));
+
+  // The listeners of the previous rows are disposed before the new
+  // ones are created, so a repaint never accumulates listeners.
+  disposeTracklistScope();
+  clearNode(els.detailTracklistList);
+
+  for (let index = 0; index < tracks.length; index += 1) {
+    const row = createTrackRow(tracks[index], index);
+    if (row && els.detailTracklistList) els.detailTracklistList.appendChild(row);
+  }
+
+  // Without tracklist the rows are hidden and the Spanish message is
+  // shown (UI-V09). A release of the catalog has no editor to open, so
+  // its message never mentions it.
+  setVisible(els.detailTracklistList, tracks.length > 0);
+  setText(
+    els.detailTracklistEmpty,
+    tracklistState.vinylId === ""
+      ? TRACKLIST_EMPTY_CATALOG_MESSAGE
+      : TRACKLIST_EMPTY_MESSAGE
+  );
+  setVisible(els.detailTracklistEmpty, tracks.length === 0);
+
+  // «Editar canciones» only opens a vinyl of the collection.
+  setVisible(els.detailTracklistEdit, tracklistState.vinylId !== "");
+}
+
+/**
+ * Resets the tracklist block: the detail is closed or another vinyl
+ * is opened.
+ * @returns {void}
+ */
+function resetTracklist() {
+  tracklistState = createTracklistState();
+  trackBusy = new Set();
+  disposeTracklistScope();
+  clearNode(els.detailTracklistList);
+  setText(els.detailTracklistCount, formatTrackCount(0));
+  setVisible(els.detailTracklistList, false);
+  setText(els.detailTracklistEmpty, TRACKLIST_EMPTY_CATALOG_MESSAGE);
+  setVisible(els.detailTracklistEmpty, true);
+  setVisible(els.detailTracklistEdit, false);
+}
+
+/**
+ * Replaces the favorite of a track in the state of the block
+ * (optimistic UI, ALG-V13).
+ * @param {number} index
+ * @param {boolean} isFavorite
+ * @returns {void}
+ */
+function setTrackFavorite(index, isFavorite) {
+  tracklistState.tracks = tracklistState.tracks.map((entry, position) =>
+    position === index ? { ...entry, isFavoriteTrack: isFavorite } : entry
+  );
+}
+
+/**
+ * Toggles the favorite of a track (ALG-V13, AC-V19): the write is
+ * immediate (never the «Guardar» block) and the star is painted
+ * optimistically. A failure restores the previous value and shows a
+ * Spanish message.
+ * @param {number} index
+ * @returns {Promise<void>}
+ */
+async function handleTrackFavoriteToggle(index) {
+  const position =
+    typeof index === "number" && Number.isInteger(index) && index >= 0
+      ? index
+      : -1;
+  if (position < 0) return;
+
+  const vinylId = trimmedText(tracklistState.vinylId);
+  if (vinylId === "") return;
+
+  const track = tracklistState.tracks[position];
+  if (!isPlainObject(track)) return;
+
+  if (!toggleTrackFavorite) {
+    showDetailError(TRACKLIST_UNAVAILABLE_MESSAGE);
+    return;
+  }
+
+  const previous = trackIsFavorite(track);
+  const next = !previous;
+
+  // Optimistic UI: the star is painted before the answer arrives.
+  setTrackFavorite(position, next);
+  trackBusy.add(position);
+  renderTracklist();
+
+  let result = null;
+  try {
+    result = await toggleTrackFavorite(vinylId, position, next);
+  } catch (error) {
+    // The detail may have changed while the write was in flight: the
+    // failure of the old vinyl never paints over the new one (AC-V19).
+    if (trimmedText(tracklistState.vinylId) !== vinylId) return;
+    trackBusy.delete(position);
+    // Fallback: the star returns to the value it had.
+    setTrackFavorite(position, previous);
+    renderTracklist();
+    showDetailError(TRACKLIST_WRITE_ERROR_MESSAGE);
+    return;
+  }
+
+  // The detail may have changed while the write was in flight: the
+  // answer belongs to another vinyl and is discarded. The rows of the
+  // stale vinyl are never unlocked (they belong to another document).
+  if (trimmedText(tracklistState.vinylId) !== vinylId) return;
+
+  // The repository returns the new state of the star. When it does
+  // not, the optimistic value is kept (AC-V19).
+  const stored =
+    isPlainObject(result) && typeof result.isFavoriteTrack === "boolean"
+      ? result.isFavoriteTrack
+      : next;
+  setTrackFavorite(position, stored);
+  trackBusy.delete(position);
+  renderTracklist();
+  showDetailError("");
+}
+
+/**
+ * Opens the editor of the vinyl from the tracklist block (UI-V09,
+ * UI-V11). The rows of the editor belong to T-V12: the button only
+ * invokes the editor of the detail.
+ * @returns {void}
+ */
+function handleTracklistEdit() {
+  handleDetailEdit();
 }
 
 /* ------------------------------------------------------------------ */
@@ -4317,6 +4673,8 @@ export function unmountVinyls() {
   // The notes of the detail are reset, so the next mount never shows
   // the notes of another vinyl.
   resetNotes();
+  // The tracklist of the detail is reset too (AC-V19).
+  resetTracklist();
   // The retry button of the notes is created again by the next mount.
   els.detailNotesRetry = null;
   // The guard tokens are bumped, so the answers still in flight never

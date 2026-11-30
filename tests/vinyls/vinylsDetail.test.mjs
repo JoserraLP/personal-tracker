@@ -157,7 +157,30 @@ const FN_NAMES = [
   "handleNoteSubmit",
   "handleNotePinToggle",
   "handleNoteDelete",
+  // T-V11 — bloque «Tracklist» (UI-V09, ALG-V13): cierre transitivo de
+  // openDetail / closeDetailDialog / setupDetail y del editor.
+  "createTracklistState",
+  "formatTrackCount",
+  "trackIsFavorite",
+  "normalizeTrackEntries",
+  "disposeTracklistScope",
+  "createTrackRow",
+  "renderTracklist",
+  "resetTracklist",
+  "setTrackFavorite",
+  "handleTrackFavoriteToggle",
+  "handleTracklistEdit",
+  "handleDetailEdit",
+  "openManualEditor",
+  "resetManualForm",
+  "fillEditorFields",
 ];
+
+/**
+ * The names never repeat: a duplicate would extract the same source
+ * twice and would expose the same function twice in the sandbox.
+ */
+const FN_NAMES_UNIQUE = Array.from(new Set(FN_NAMES));
 
 const CONST_NAMES = [
   "EMPTY_VALUE",
@@ -195,6 +218,13 @@ const CONST_NAMES = [
   "NOTE_DELETE_ERROR_MESSAGE",
   "NOTES_UNAVAILABLE_MESSAGE",
   "NOTES_RETRY_LABEL",
+  // T-V11 — textos del bloque «Tracklist».
+  "TRACKLIST_EMPTY_MESSAGE",
+  "TRACKLIST_EMPTY_CATALOG_MESSAGE",
+  "TRACKLIST_WRITE_ERROR_MESSAGE",
+  "TRACKLIST_UNAVAILABLE_MESSAGE",
+  "TRACK_FAVORITE_LABEL",
+  "TRACK_UNFAVORITE_LABEL",
 ];
 
 /* ------------------------------------------------------------------ */
@@ -342,6 +372,51 @@ const fakeDocument = {
   createElement: (tag) => makeNode(tag),
 };
 
+/**
+ * Doble de `<template id="vinyl-track-row-template">` (UI-V09): cada
+ * `cloneNode` devuelve una fila nueva con sus cuatro papeles
+ * (`position`, `title`, `duration` y `favorite`), de modo que la vista
+ * puede pintar filas dentro del sandbox.
+ * @returns {object}
+ */
+function makeTrackTemplate() {
+  const build = () => {
+    const row = makeNode("li");
+    row.id = "vinyl-track-row";
+    row.setAttribute("data-vinyl-role", "track");
+
+    const parts = [];
+    for (const [role, tag, id] of [
+      ["position", "span", "track-row-position"],
+      ["title", "span", "track-row-title"],
+      ["duration", "span", "track-row-duration"],
+      ["favorite", "button", "track-row-favorite"],
+    ]) {
+      const child = makeNode(tag);
+      child.id = id;
+      child.setAttribute("data-vinyl-role", role);
+      row.appendChild(child);
+      parts.push(child);
+    }
+
+    // `findRole` busca por el atributo `data-vinyl-role`.
+    row.querySelector = (selector) => {
+      const match = /^\[data-vinyl-role="([^"]+)"\]$/.exec(selector);
+      if (!match) return null;
+      return findByRole(row, match[1]);
+    };
+    // `uniquifyIds` renombra los ids de la fila clonada.
+    row.querySelectorAll = (selector) => (selector === "[id]" ? parts : []);
+    row.cloneNode = () => build();
+
+    return row;
+  };
+
+  const template = makeNode("template");
+  template.content = { firstElementChild: build() };
+  return template;
+}
+
 /* ------------------------------------------------------------------ */
 /* Fixtures y sandbox                                                   */
 /* ------------------------------------------------------------------ */
@@ -433,6 +508,13 @@ const EL_TAGS = {
   noteContent: "textarea",
   noteSubmit: "button",
   noteError: "p",
+  // T-V11 — bloque «Tracklist» (UI-V09).
+  detailTracklist: "section",
+  detailTracklistCount: "p",
+  detailTracklistEmpty: "p",
+  detailTracklistList: "ul",
+  detailTracklistEdit: "button",
+  trackTemplate: "template",
 };
 
 /**
@@ -447,6 +529,9 @@ function buildSandbox(options = {}) {
   const els = {};
   for (const [key, tag] of Object.entries(EL_TAGS)) els[key] = makeNode(tag);
   els.detailDialog = makeDialog();
+  // La plantilla real de la pista (UI-V09) con `cloneNode`, para que
+  // `createTrackRow` pueda pintar filas en el sandbox.
+  els.trackTemplate = makeTrackTemplate();
   if (options.omitDetailStatus) els.detailStatus = null;
 
   // El filtro real es un <select> con «Todas»/«Fijadas» y las
@@ -488,6 +573,7 @@ function buildSandbox(options = {}) {
     addNote: [],
     toggleNotePin: [],
     deleteNote: [],
+    toggleTrackFavorite: [],
   };
 
   const detailResult =
@@ -548,12 +634,22 @@ function buildSandbox(options = {}) {
       if (options.deleteNote) return options.deleteNote(vinylId, noteId);
       return undefined;
     },
+    // Bloque «Tracklist» (T-V11): doble del repositorio.
+    toggleTrackFavorite: async (vinylId, index, isFavorite) => {
+      calls.toggleTrackFavorite.push([vinylId, index, isFavorite]);
+      if (options.toggleTrackFavorite) {
+        return options.toggleTrackFavorite(vinylId, index, isFavorite);
+      }
+      return options.toggleTrackFavoriteResult !== undefined
+        ? options.toggleTrackFavoriteResult
+        : { vinylId, index, isFavoriteTrack: isFavorite };
+    },
     ...options.stubs,
   };
 
   const body = [
     ...CONST_NAMES.map(extractConst),
-    ...FN_NAMES.map(extractFunction),
+    ...FN_NAMES_UNIQUE.map(extractFunction),
     "let detail = createDetailState();",
     "let detailTrigger = null;",
     "let detailLoadToken = 0;",
@@ -564,6 +660,11 @@ function buildSandbox(options = {}) {
     "let noteButtons = new Map();",
     "let notesBusy = new Set();",
     "let notesRetryBusy = false;",
+    // Estado del bloque «Tracklist» (mismos nombres que en la vista).
+    "let tracklistState = createTracklistState();",
+    "let tracklistScope = [];",
+    "let trackBusy = new Set();",
+    "let editingVinylId = \"\";",
     "let cleanups = [];",
     "return {",
     "  getDetail: () => detail,",
@@ -571,7 +672,10 @@ function buildSandbox(options = {}) {
     "  getTrigger: () => detailTrigger,",
     "  getCleanups: () => cleanups,",
     "  getNotesState: () => notesState,",
-    `  fns: { ${FN_NAMES.join(", ")} },`,
+    "  getTracklistState: () => tracklistState,",
+    "  getTrackBusy: () => trackBusy,",
+    "  getEditingVinylId: () => editingVinylId,",
+    `  fns: { ${FN_NAMES_UNIQUE.join(", ")} },`,
     "};",
   ].join("\n");
 
@@ -592,6 +696,7 @@ function buildSandbox(options = {}) {
     "addNote",
     "toggleNotePin",
     "deleteNote",
+    "toggleTrackFavorite",
     "parsePrice",
     "parseUserRating",
     "VINYL_FORMAT_LABELS",
@@ -619,6 +724,7 @@ function buildSandbox(options = {}) {
     stubs.addNote,
     stubs.toggleNotePin,
     stubs.deleteNote,
+    stubs.toggleTrackFavorite,
     parsePrice,
     parseUserRating,
     VINYL_FORMAT_LABELS,
@@ -1355,4 +1461,271 @@ test("AC-V39 · 0 consultas de notas al montar y 1 por apertura de la ficha", as
 
   await openDetail(sb);
   assert.equal(sb.calls.loadNotes.length, 2, "una sola consulta por apertura");
+});
+
+/* ------------------------------------------------------------------ */
+/* UI-V09 — bloque «Tracklist» de la ficha                             */
+/* ------------------------------------------------------------------ */
+
+test("UI-V09 · el bloque «Tracklist» cuenta «N pistas» y avisa en español cuando está vacío", async () => {
+  const sb = buildSandbox({
+    detailResult: {
+      vinyl: vinylFixture({ tracklist: [] }),
+      fromCache: true,
+      refreshed: true,
+    },
+  });
+  await openDetail(sb);
+
+  assert.equal(sb.els.detailTracklistCount.textContent, "0 pistas");
+  assert.equal(sb.els.detailTracklistEmpty.hidden, false, "el aviso es visible");
+  assert.equal(
+    sb.els.detailTracklistEmpty.textContent,
+    "Sin tracklist importado. Edítalo desde el editor."
+  );
+  assert.equal(sb.els.detailTracklistList.hidden, true, "sin filas");
+
+  // Con pistas: el contador en singular y el aviso oculto.
+  const withTracks = buildSandbox();
+  await openDetail(withTracks);
+  assert.equal(withTracks.els.detailTracklistCount.textContent, "1 pista");
+  assert.equal(withTracks.els.detailTracklistEmpty.hidden, true);
+  assert.equal(withTracks.els.detailTracklistList.hidden, false);
+
+  // El tracklist viene del documento del vinilo (DB-V01, REQ-V09).
+  const tracks = withTracks.getTracklistState().tracks;
+  assert.equal(tracks.length, 1);
+  assert.equal(tracks[0].position, "A1");
+  assert.equal(tracks[0].title, "Shine On You Crazy Diamond");
+  assert.equal(tracks[0].duration, "13:30");
+  assert.equal(tracks[0].isFavoriteTrack, false);
+
+  // El contador plural.
+  const many = buildSandbox({
+    detailResult: {
+      vinyl: vinylFixture({
+        tracklist: [
+          { position: "A1", title: "Uno", duration: "3:00" },
+          { position: "A2", title: "Dos", duration: "4:00" },
+          { position: "B1", title: "Tres", duration: "5:00", isFavoriteTrack: true },
+        ],
+      }),
+      fromCache: true,
+      refreshed: true,
+    },
+  });
+  await openDetail(many);
+  assert.equal(many.els.detailTracklistCount.textContent, "3 pistas");
+  assert.equal(many.getTracklistState().tracks[2].isFavoriteTrack, true);
+
+  // La fila pintada (UI-V09): posición, título, duración y la estrella
+  // con `aria-pressed` según el documento.
+  const rows = many.els.detailTracklistList.children;
+  assert.equal(rows.length, 3, "las tres filas se pintan");
+  const first = rows[0];
+  assert.equal(findByRole(first, "position").textContent, "A1");
+  assert.equal(findByRole(first, "title").textContent, "Uno");
+  assert.equal(findByRole(first, "duration").textContent, "3:00");
+  assert.equal(
+    findByRole(first, "favorite").getAttribute("aria-pressed"),
+    "false",
+    "la estrella refleja el documento"
+  );
+  assert.equal(
+    findByRole(rows[2], "favorite").getAttribute("aria-pressed"),
+    "true",
+    "la pista favorita se marca al reabrir"
+  );
+  assert.equal(
+    findByRole(first, "favorite").getAttribute("aria-busy"),
+    "false",
+    "sin escritura en vuelo"
+  );
+});
+
+test("UI-V09 · la vista previa del catálogo muestra el aviso sin mencionar el editor", async () => {
+  const sb = buildSandbox();
+  // Un release del catálogo: no hay documento que escribir, así que el
+  // aviso nunca habla del editor.
+  await sb.fns.openDetail("", { title: "Release", tracklist: [] }, sb.trigger);
+
+  assert.equal(sb.els.detailTracklistEmpty.hidden, false, "el aviso es visible");
+  assert.equal(
+    sb.els.detailTracklistEmpty.textContent,
+    "Sin tracklist importado."
+  );
+  assert.ok(
+    !sb.els.detailTracklistEmpty.textContent.includes("editor"),
+    "el aviso del catálogo no menciona el editor"
+  );
+  assert.equal(
+    sb.els.detailTracklistEdit.hidden,
+    true,
+    "sin «Editar canciones» sin documento"
+  );
+  assert.equal(sb.els.detailTracklistCount.textContent, "0 pistas");
+});
+
+test("UI-V09 · la plantilla de la pista trae posición, título, duración y la estrella con aria-pressed", () => {
+  const start = htmlSrc.indexOf('<template id="vinyl-track-row-template">');
+  assert.notEqual(start, -1, "falta la plantilla de la pista");
+  const template = htmlSrc.slice(start, htmlSrc.indexOf("</template>", start));
+
+  for (const id of [
+    "vinyl-track-row",
+    "track-row-position",
+    "track-row-title",
+    "track-row-duration",
+    "track-row-favorite",
+  ]) {
+    assert.ok(template.includes(`id="${id}"`), `falta el id ${id}`);
+  }
+  for (const role of ["position", "title", "duration", "favorite"]) {
+    assert.ok(
+      template.includes(`data-vinyl-role="${role}"`),
+      `falta el rol ${role}`
+    );
+  }
+  assert.match(
+    template,
+    /id="track-row-favorite"[^>]*aria-pressed="false"/,
+    "la estrella arranca sin pulsar"
+  );
+
+  // El bloque de la ficha y sus ids estables.
+  assert.ok(htmlSrc.includes('id="vinyl-detail-tracklist"'));
+  assert.ok(htmlSrc.includes('id="vinyl-detail-tracklist-heading"'));
+  assert.ok(htmlSrc.includes('id="vinyl-detail-tracklist-count"'));
+  assert.ok(htmlSrc.includes('id="vinyl-detail-tracklist-empty"'));
+  assert.ok(htmlSrc.includes('id="vinyl-detail-tracklist-edit"'));
+  assert.match(
+    htmlSrc,
+    /id="vinyl-detail-tracklist-edit"[^>]*>Editar canciones</,
+    "el botón abre el editor"
+  );
+});
+
+test("AC-V19 · la estrella alterna isFavoriteTrack de inmediato, sin «Guardar»", async () => {
+  const sb = buildSandbox();
+  await openDetail(sb);
+
+  await sb.fns.handleTrackFavoriteToggle(0);
+
+  // La escritura es inmediata, fuera del bloque «Guardar».
+  assert.deepEqual(sb.calls.toggleTrackFavorite, [["v1", 0, true]]);
+  assert.equal(sb.calls.updatePersonal.length, 0, "sin «Guardar»");
+  assert.equal(sb.getDetail().dirty, false, "no ensucia la ficha");
+  assert.equal(
+    sb.getTracklistState().tracks[0].isFavoriteTrack,
+    true,
+    "la pista queda como favorita"
+  );
+  assert.equal(sb.getTrackBusy().has(0), false, "la escritura ya no está en vuelo");
+
+  // Un segundo clic la devuelve.
+  await sb.fns.handleTrackFavoriteToggle(0);
+  assert.deepEqual(sb.calls.toggleTrackFavorite, [
+    ["v1", 0, true],
+    ["v1", 0, false],
+  ]);
+  assert.equal(sb.getTracklistState().tracks[0].isFavoriteTrack, false);
+});
+
+test("AC-V19 · la estrella se pinta al instante (optimista) y un fallo la devuelve con un aviso en español", async () => {
+  let release = null;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const sb = buildSandbox({
+    toggleTrackFavorite: async (vinylId, index, isFavorite) => {
+      await gate;
+      return { vinylId, index, isFavoriteTrack: isFavorite };
+    },
+  });
+  await openDetail(sb);
+
+  const pending = sb.fns.handleTrackFavoriteToggle(0);
+  // Optimista: el estado ya está alternado antes de la respuesta.
+  assert.equal(sb.getTracklistState().tracks[0].isFavoriteTrack, true);
+  assert.equal(sb.getTrackBusy().has(0), true, "la escritura en vuelo marca la pista");
+
+  // La estrella pintada refleja el estado y se marca como ocupada.
+  const star = findByRole(sb.els.detailTracklistList.children[0], "favorite");
+  assert.equal(star.getAttribute("aria-pressed"), "true");
+  assert.equal(star.getAttribute("aria-busy"), "true", "la estrella está ocupada");
+  assert.equal(star.disabled, true, "la estrella está desactivada");
+
+  release();
+  await pending;
+  assert.equal(sb.getTrackBusy().has(0), false);
+  assert.equal(sb.els.detailError.hidden, true, "sin error tras la escritura");
+  const settled = findByRole(sb.els.detailTracklistList.children[0], "favorite");
+  assert.equal(settled.getAttribute("aria-busy"), "false", "la estrella se libera");
+  assert.equal(settled.disabled, false);
+
+  // Un fallo devuelve la estrella a su valor y avisa en español.
+  const failing = buildSandbox({
+    toggleTrackFavorite: async () => {
+      throw new Error("boom");
+    },
+  });
+  await openDetail(failing);
+  await failing.fns.handleTrackFavoriteToggle(0);
+
+  assert.equal(
+    failing.getTracklistState().tracks[0].isFavoriteTrack,
+    false,
+    "vuelve al valor anterior"
+  );
+  assert.equal(failing.els.detailError.hidden, false, "el aviso es visible");
+  assert.equal(
+    failing.els.detailError.textContent,
+    "No se pudo actualizar la pista favorita."
+  );
+  assert.equal(failing.getTrackBusy().has(0), false);
+});
+
+test("AC-V19 · una respuesta tardía de otro vinilo no repinta el tracklist actual", async () => {
+  let release = null;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const sb = buildSandbox({
+    toggleTrackFavorite: async (vinylId, index, isFavorite) => {
+      await gate;
+      return { vinylId, index, isFavoriteTrack: isFavorite };
+    },
+  });
+  await openDetail(sb);
+
+  const pending = sb.fns.handleTrackFavoriteToggle(0);
+  // Se abre otro vinilo: la respuesta vieja se descarta.
+  await openDetail(sb, "v2");
+  release();
+  await pending;
+
+  assert.equal(sb.getTracklistState().vinylId, "v2");
+  assert.equal(
+    sb.getTracklistState().tracks[0].isFavoriteTrack,
+    false,
+    "el tracklist del vinilo actual no se toca"
+  );
+});
+
+test("UI-V09 · «Editar canciones» abre el editor con el vinilo de la ficha", async () => {
+  const sb = buildSandbox();
+  sb.fns.setupDetail();
+  await openDetail(sb);
+
+  assert.equal(
+    sb.els.detailTracklistEdit.listeners.click.length,
+    1,
+    "el botón está cableado"
+  );
+  sb.els.detailTracklistEdit.dispatch("click");
+  assert.equal(
+    sb.getEditingVinylId(),
+    "v1",
+    "el editor se abre con el vinilo de la ficha"
+  );
 });
