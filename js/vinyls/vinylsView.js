@@ -1,5 +1,5 @@
 // =============================================================
-// Vinyls section view (T-V07).
+// Vinyls section view (T-V07, T-V08).
 //
 // Scope of this task:
 //   - UI-V02: statistics bar of the section (`vinyls-stats`), always
@@ -20,11 +20,17 @@
 //     instant search.
 //   - REQ-V01..V03: double catalog integration, catalog and complete
 //     metadata.
+//   - T-V08 (UI-V05, ALG-V01, ALG-V02, REQ-V14, REQ-V15): «Mi
+//     Colección» with its instant search (artist, title, label,
+//     catalog number, barcode without dashes and the titles of the
+//     tracklist), the combinable filters (status with «favorites»,
+//     format, decade and shelf), the «Limpiar filtros» button, the
+//     seven sort keys (default «Fecha de añadido»), the counter
+//     («1 vinilo» / «N vinilos») and the cards of the collection
+//     with their favorite toggle (`aria-pressed`).
 //
 // Scope of the next tasks of the chain (inert stubs, see the
 // `TODO(T-Vxx)` markers):
-//   - T-V08 (UI-V05, ALG-V01, ALG-V02): «Mi Colección» with its
-//     search, combinable filters, sorting, counter and cards.
 //   - T-V09 (UI-V06, ALG-V06, ALG-V12): the detail dialog
 //     `<dialog id="vinyl-detail">`.
 //   - T-V10 (UI-V07, UI-V08, ALG-V08): the «Notas del Vinilo» block.
@@ -41,12 +47,16 @@
 import { isDiscogsConfigured, searchVinyls } from "./vinylsApiClient.js";
 
 import {
+  DECADE_OPTIONS,
   OWNERSHIP_LABELS,
+  SORT_OPTIONS,
   VINYL_FORMAT_LABELS,
   computeVinylsStats,
+  filterVinyls,
   findDuplicateVinyl,
   parseReleaseYear,
   parseRpm,
+  sortVinyls,
 } from "./vinylsState.js";
 
 import * as vinylsRepository from "./vinylsRepository.js";
@@ -81,12 +91,20 @@ import * as vinylsRepository from "./vinylsRepository.js";
  * @property {string|null} [ownershipStatus]
  * @property {number|null} [purchasePrice]
  * @property {number|null} [estimatedValue]
+ * @property {number|null} [userRating]
+ * @property {number|null} [releaseYear]
+ * @property {string|null} [decadeId]
+ * @property {string|null} [label]
+ * @property {string|null} [catalogNumber]
  * @property {string|null} [vinylFormat]
  * @property {string|null} [barcode]
  * @property {string|null} [discogsReleaseId]
  * @property {string|null} [mbid]
  * @property {string|null} [coverUrl]
  * @property {boolean} [isFavorite]
+ * @property {string[]} [collectionIds]
+ * @property {Array<{title?: string}>} [tracklist]
+ * @property {unknown} [addedAt]
  */
 
 /* ------------------------------------------------------------------ */
@@ -104,6 +122,61 @@ const BARCODE_MIN_DIGITS = 8;
 
 /** Maximum number of digits of a barcode (ALG-V03). */
 const BARCODE_MAX_DIGITS = 14;
+
+/** Debounce of the instant search of the collection (UI-V05). */
+const COLLECTION_DEBOUNCE_MS = 300;
+
+/** Default sort key of «Mi Colección» (UI-V05, ALG-V02, AC-V28). */
+const DEFAULT_SORT_KEY = "addedAt";
+
+/** Value of the filters that do not restrict the result (UI-V05). */
+const ALL_FILTERS_VALUE = "all";
+
+/** Label of the option that disables a filter (UI-V05). */
+const ALL_FILTERS_LABEL = "Todas";
+
+/**
+ * Options of the status filter (UI-V05): «Todos», the four states of
+ * possession and the «favorites» pseudo-filter of ALG-V02.
+ */
+const STATUS_FILTER_OPTIONS = Object.freeze([
+  Object.freeze({ value: ALL_FILTERS_VALUE, label: "Todos" }),
+  Object.freeze({ value: "owned", label: OWNERSHIP_LABELS.owned }),
+  Object.freeze({ value: "wishlist", label: OWNERSHIP_LABELS.wishlist }),
+  Object.freeze({ value: "ordered", label: OWNERSHIP_LABELS.ordered }),
+  Object.freeze({ value: "sold", label: OWNERSHIP_LABELS.sold }),
+  Object.freeze({ value: "favorites", label: "Favoritos" }),
+]);
+
+/**
+ * Label of the favorite button of a card that is not a favorite. */
+const FAVORITE_LABEL = "Favorito";
+
+/** Label of the favorite button of a card that is a favorite. */
+const UNFAVORITE_LABEL = "Quitar favorito";
+
+/** Error shown when the favorite of a card cannot be persisted. */
+const FAVORITE_ERROR_MESSAGE =
+  "No se pudo actualizar el favorito del vinilo.";
+
+/** Notice shown after a vinyl becomes a favorite. */
+const FAVORITE_ADDED_MESSAGE = "Vinilo marcado como favorito.";
+
+/** Notice shown after a vinyl stops being a favorite. */
+const FAVORITE_REMOVED_MESSAGE = "Favorito del vinilo eliminado.";
+
+/**
+ * Default filters of «Mi Colección» (UI-V05). «all» disables a filter
+ * and `addedAt` is the default order of ALG-V02.
+ */
+const DEFAULT_COLLECTION_FILTERS = Object.freeze({
+  query: "",
+  status: ALL_FILTERS_VALUE,
+  vinylFormat: ALL_FILTERS_VALUE,
+  decadeId: ALL_FILTERS_VALUE,
+  collection: ALL_FILTERS_VALUE,
+  sort: DEFAULT_SORT_KEY,
+});
 
 /** Tabs of the section (UI-V01). */
 const TABS = Object.freeze([
@@ -236,6 +309,20 @@ const listVinyls = resolveRepositoryFunction([
   "fetchLibrarySnapshot",
 ]);
 
+/** Immediate favorite write of a card of the collection (ALG-V12). */
+const setFavorite = resolveRepositoryFunction(["setFavorite"]);
+
+/** Real-time subscription to the shelves (DB-V03, UI-V05). */
+const subscribeCollections = resolveRepositoryFunction([
+  "subscribeCollections",
+]);
+
+/** One-shot read of the shelves (used when there is no subscription). */
+const listCollections = resolveRepositoryFunction([
+  "listCollections",
+  "fetchCollections",
+]);
+
 /* ------------------------------------------------------------------ */
 /* State                                                               */
 /* ------------------------------------------------------------------ */
@@ -286,6 +373,33 @@ let debouncedCatalogSearch = null;
  * @type {((value: string) => void) & { cancel: () => void }|null}
  */
 let debouncedBarcodeSearch = null;
+
+/**
+ * Debounced instant search of «Mi Colección» (UI-V05, ALG-V01): the
+ * same 300 ms of the catalog, so a fast typing never repaints the
+ * grid on every keystroke.
+ * @type {((value: string) => void) & { cancel: () => void }|null}
+ */
+let debouncedCollectionSearch = null;
+
+/**
+ * Filters and order of «Mi Colección» (UI-V05, ALG-V01, ALG-V02).
+ * @type {{query: string, status: string, vinylFormat: string, decadeId: string, collection: string, sort: string}}
+ */
+let collectionFilters = { ...DEFAULT_COLLECTION_FILTERS };
+
+/**
+ * Shelves of the user (DB-V03): they fill the shelf filter of
+ * «Mi Colección» (UI-V05).
+ * @type {Array<{id?: string, collectionId?: string, name?: string}>}
+ */
+let shelves = [];
+
+/** Guard token of the collection requests (never reset). */
+let collectionToken = 0;
+
+/** Guard token of the shelves requests (never reset). */
+let shelvesToken = 0;
 
 /* ------------------------------------------------------------------ */
 /* DOM helpers                                                         */
@@ -342,7 +456,10 @@ function clearNode(container) {
 
 /**
  * Removes the cards of a container and disposes the listeners they
- * own, so a re-render never accumulates listeners.
+ * own, so a re-render never accumulates listeners. The registry of the
+ * «Añadir» buttons is only pruned for the removed cards, so clearing
+ * the grid of the collection never touches the buttons of the
+ * catalog (T-V08).
  * @param {HTMLElement|null} container
  */
 function clearCards(container) {
@@ -353,7 +470,18 @@ function clearCards(container) {
     if (scope) disposeScope(scope);
     cardScopes.delete(card);
   }
+  for (const button of catalogItems.keys()) {
+    if (button && container.contains(button)) catalogItems.delete(button);
+  }
   clearNode(container);
+}
+
+/**
+ * Removes the cards of the catalog and empties the registry of its
+ * «Añadir» buttons.
+ */
+function clearCatalogCards() {
+  clearCards(els.catalogGrid);
   catalogItems.clear();
 }
 
@@ -700,7 +828,7 @@ function activateTab(key) {
     setVisible(panel, selected);
   }
 
-  // TODO(T-V08): the collection panel paints its cards here.
+  // The collection panel paints its own cards (T-V08).
   if (key === "collection") renderCollection();
 }
 
@@ -847,6 +975,73 @@ function ownershipLabel(status) {
 }
 
 /**
+ * Node that shows the label of the favorite button: the template
+ * nests it inside the button, so the button is only the fallback.
+ * @param {HTMLElement|null} button
+ * @returns {HTMLElement|null}
+ */
+function favoriteLabelElement(button) {
+  if (!button) return null;
+  const byRole = findRole(button, "favorite-label");
+  if (byRole) return byRole;
+  const byClass = button.querySelector(".favorite-label");
+  return byClass || button;
+}
+
+/**
+ * Writes the favorite state of a card: the `aria-pressed` of the
+ * button and its label (AC-V18).
+ * @param {HTMLElement|null} button
+ * @param {boolean} isFavorite
+ */
+function applyFavoriteState(button, isFavorite) {
+  if (!button) return;
+  button.setAttribute("aria-pressed", isFavorite ? "true" : "false");
+  setText(
+    favoriteLabelElement(button),
+    isFavorite ? UNFAVORITE_LABEL : FAVORITE_LABEL
+  );
+}
+
+/**
+ * Toggles the favorite of a card of the collection (AC-V18,
+ * ALG-V12). The write is immediate; a failure shows the Spanish
+ * error and keeps the previous state of the button.
+ * @param {VinylDocument} item
+ * @param {HTMLElement} button
+ * @returns {Promise<void>}
+ */
+async function handleFavoriteToggle(item, button) {
+  if (!setFavorite) {
+    setMessage(els.collectionError, REPOSITORY_UNAVAILABLE_MESSAGE);
+    return;
+  }
+
+  const source = isPlainObject(item) ? item : {};
+  const id = trimmedText(source.id);
+  const next = source.isFavorite !== true;
+
+  button.disabled = true;
+  try {
+    await setFavorite(id === "" ? source : id, next);
+    source.isFavorite = next;
+    // The local snapshot is updated too, so a re-render keeps the
+    // new state when there is no real-time subscription.
+    if (id !== "") {
+      for (const entry of library) {
+        if (trimmedText(entry.id) === id) entry.isFavorite = next;
+      }
+    }
+    applyFavoriteState(button, next);
+    showStatusNotice(next ? FAVORITE_ADDED_MESSAGE : FAVORITE_REMOVED_MESSAGE);
+  } catch (error) {
+    setMessage(els.collectionError, FAVORITE_ERROR_MESSAGE);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+/**
  * Creates a vinyl card for the catalog or the collection.
  * @param {VinylCatalogItem|VinylDocument} item
  * @param {"catalog"|"collection"} mode
@@ -936,12 +1131,14 @@ function createVinylCard(item, mode) {
   }
 
   // Add button (catalog only): the release that is already in the
-  // collection shows a disabled «En colección» button (AC-V38).
+  // collection shows a disabled «En colección» button (AC-V38). The
+  // registry of the buttons belongs to the catalog, so the cards of
+  // the collection never write on it (T-V08).
   if (addElement) {
     const inCollection = isInCollection(source);
     addElement.disabled = inCollection;
     setText(addElement, inCollection ? IN_COLLECTION_LABEL : ADD_LABEL);
-    catalogItems.set(addElement, source);
+    if (mode === "catalog") catalogItems.set(addElement, source);
     on(
       addElement,
       "click",
@@ -952,9 +1149,23 @@ function createVinylCard(item, mode) {
     );
   }
 
-  // Favorite toggle (collection only, AC-V18): implemented by T-V08.
+  // Favorite toggle (collection only, AC-V18): the button is a
+  // toggle with `aria-pressed` and its label announces the next
+  // action («Favorito» / «Quitar favorito»).
   if (favoriteElement) {
+    const isFavorite = source.isFavorite === true;
     setVisible(favoriteElement, mode === "collection");
+    applyFavoriteState(favoriteElement, isFavorite);
+    if (mode === "collection") {
+      on(
+        favoriteElement,
+        "click",
+        () => {
+          void handleFavoriteToggle(source, favoriteElement);
+        },
+        scope
+      );
+    }
   }
 
   // Opening the detail dialog is implemented by T-V09.
@@ -1080,7 +1291,7 @@ function renderPlaceholder(grid, text) {
  */
 function renderCatalogItems(items, label) {
   if (!els.catalogGrid) return;
-  clearCards(els.catalogGrid);
+  clearCatalogCards();
 
   const list = Array.isArray(items) ? items : [];
   if (list.length === 0) {
@@ -1120,7 +1331,7 @@ async function performCatalogSearch(query) {
     setVisible(els.catalogResults, false);
     setMessage(els.catalogError, "");
     setMessage(els.catalogEmpty, "");
-    clearCards(els.catalogGrid);
+    clearCatalogCards();
     return;
   }
 
@@ -1134,7 +1345,7 @@ async function performCatalogSearch(query) {
     renderCatalogItems(items, trimmed);
   } catch (error) {
     if (token !== searchToken) return;
-    clearCards(els.catalogGrid);
+    clearCatalogCards();
     setVisible(els.catalogGrid, false);
     setMessage(els.catalogEmpty, "");
     showCatalogError(error);
@@ -1345,7 +1556,7 @@ function handleLibrary(snapshot) {
   }
   renderStats(computeVinylsStats(library));
   refreshCatalogAddButtons();
-  // TODO(T-V08): the collection panel paints its cards here.
+  // The collection panel paints its own cards (T-V08).
   renderCollection();
 }
 
@@ -1422,20 +1633,303 @@ function subscribeToLibrary() {
 }
 
 /* ------------------------------------------------------------------ */
-/* TODO(T-V08) — «Mi Colección» (UI-V05, ALG-V01, ALG-V02)             */
+/* Collection panel (UI-V05, ALG-V01, ALG-V02)                            */
 /* ------------------------------------------------------------------ */
 
+/** Empty state of «Mi Colección» while the snapshot is not loaded. */
+const COLLECTION_LOADING_MESSAGE = "Cargando tu colección…";
+
+/** Empty state of «Mi Colección» when the collection has no vinyls. */
+const COLLECTION_NO_ITEMS_MESSAGE =
+  "Tu colección está vacía. Explora el catálogo o añade un disco manualmente.";
+
+/** Empty state of «Mi Colección» when no vinyl matches the filters. */
+const COLLECTION_NO_RESULTS_MESSAGE =
+  "No hay vinilos que coincidan con los filtros.";
+
+/** Error shown when the shelves cannot be read (DB-V03). */
+const SHELVES_ERROR_MESSAGE = "No se pudieron cargar tus estanterías.";
+
 /**
- * Paints the panel of «Mi Colección».
- *
- * TODO(T-V08): the search, the combinable filters (state, format,
- * decade and shelf), the seven sort keys, the counter («1 vinilo» /
- * «N vinilos») and the cards of the collection are implemented by
- * the next task of the chain. The stub is inert on purpose.
+ * Options of the format filter (UI-V05): «Todos», the internal format of
+ * the release and «Sin especificar», derived from `VINYL_FORMAT_LABELS`
+ * so that the list cannot drift from the labels map (UI-V12).
+ */
+const FORMAT_FILTER_OPTIONS = Object.freeze([
+  Object.freeze({ value: ALL_FILTERS_VALUE, label: "Todos" }),
+  ...Object.keys(VINYL_FORMAT_LABELS).map((key) =>
+    Object.freeze({ value: key, label: VINYL_FORMAT_LABELS[key] })
+  ),
+]);
+
+/**
+ * Options of the decade filter (UI-V05, D-V08): the decades of
+ * `DECADE_OPTIONS` plus the option that disables the filter.
+ */
+const DECADE_FILTER_OPTIONS = Object.freeze([
+  Object.freeze({ value: ALL_FILTERS_VALUE, label: ALL_FILTERS_LABEL }),
+  ...DECADE_OPTIONS.map((option) =>
+    Object.freeze({ value: option.value, label: option.label })
+  ),
+]);
+
+/**
+ * Counter of the collection («1 vinilo» / «N vinilos»).
+ * @param {number} count
+ * @returns {string}
+ */
+function formatVinylCount(count) {
+  const total = Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
+  return total === 1 ? "1 vinilo" : `${total} vinilos`;
+}
+
+/**
+ * Fills a select with its options and keeps the current value when
+ * it is still available.
+ * @param {HTMLSelectElement|null} select
+ * @param {Array<{value: string, label: string}>} options
+ * @param {string} selected
+ */
+function fillSelect(select, options, selected) {
+  if (!select) return;
+  const list = Array.isArray(options) ? options : [];
+  clearNode(select);
+  for (const option of list) {
+    const node = document.createElement("option");
+    node.value = option.value;
+    node.textContent = option.label;
+    select.appendChild(node);
+  }
+  const values = list.map((option) => option.value);
+  select.value = values.includes(selected) ? selected : (values[0] ?? "");
+}
+
+/**
+ * Options of the shelf filter (UI-V05, DB-V03): the shelves of the
+ * user plus the option that disables the filter.
+ * @returns {Array<{value: string, label: string}>}
+ */
+function shelfFilterOptions() {
+  const options = [{ value: ALL_FILTERS_VALUE, label: ALL_FILTERS_LABEL }];
+  for (const shelf of shelves) {
+    const source = isPlainObject(shelf) ? shelf : {};
+    const id = trimmedText(source.id) || trimmedText(source.collectionId);
+    if (id === "") continue;
+    options.push({ value: id, label: trimmedText(source.name) || id });
+  }
+  return options;
+}
+
+/**
+ * Paints the panel of «Mi Colección»: the filtered and sorted cards,
+ * the counter («1 vinilo» / «N vinilos») and the empty state
+ * (UI-V05, ALG-V01, ALG-V02).
  * @returns {void}
  */
 function renderCollection() {
-  // TODO(T-V08): implement the collection panel.
+  if (!els.collectionGrid) return;
+
+  const filters = collectionFilters;
+  const filtered = filterVinyls(library, {
+    query: filters.query,
+    status: filters.status,
+    vinylFormat: filters.vinylFormat,
+    decadeId: filters.decadeId,
+    collection: filters.collection,
+  });
+  const sorted = sortVinyls(filtered, filters.sort);
+
+  setText(els.collectionCount, formatVinylCount(sorted.length));
+  setMessage(els.collectionError, "");
+
+  if (sorted.length === 0) {
+    clearCards(els.collectionGrid);
+    setVisible(els.collectionGrid, false);
+    if (!libraryLoaded) {
+      setMessage(els.collectionEmpty, COLLECTION_LOADING_MESSAGE);
+    } else if (library.length === 0) {
+      setMessage(els.collectionEmpty, COLLECTION_NO_ITEMS_MESSAGE);
+    } else {
+      setMessage(els.collectionEmpty, COLLECTION_NO_RESULTS_MESSAGE);
+    }
+    return;
+  }
+
+  setMessage(els.collectionEmpty, "");
+  clearCards(els.collectionGrid);
+  for (const item of sorted) {
+    const card = createVinylCard(item, "collection");
+    if (card) els.collectionGrid.appendChild(card);
+  }
+  setVisible(els.collectionGrid, true);
+}
+
+/**
+ * Reads the collection and paints it. The guard token is bumped, so
+ * a stale answer never paints over a newer render (UI-V05).
+ * @returns {Promise<void>}
+ */
+async function loadCollection() {
+  const token = ++collectionToken;
+  try {
+    await ensureLibrarySnapshot();
+    if (token !== collectionToken) return;
+    renderCollection();
+  } catch (error) {
+    if (token !== collectionToken) return;
+    showRepositoryError(error);
+    setVisible(els.collectionGrid, false);
+    setMessage(els.collectionEmpty, "");
+  }
+}
+
+/**
+ * Stores the shelves of the user and refills the shelf filter.
+ * @param {Array<{id?: string, collectionId?: string, name?: string}>} collections
+ */
+function handleShelves(collections) {
+  shelves = Array.isArray(collections) ? collections : [];
+  fillSelect(
+    els.collectionCollection,
+    shelfFilterOptions(),
+    collectionFilters.collection
+  );
+  renderCollection();
+}
+
+/**
+ * Shows the error of the shelves in Spanish (DB-V03).
+ * @param {unknown} error
+ */
+function handleShelvesError(error) {
+  setMessage(els.collectionError, SHELVES_ERROR_MESSAGE);
+}
+
+/**
+ * Reads the shelves once (used when there is no subscription).
+ * @returns {Promise<void>}
+ */
+async function loadShelves() {
+  const token = ++shelvesToken;
+  if (!listCollections) return;
+  try {
+    const collections = await listCollections();
+    if (token !== shelvesToken) return;
+    handleShelves(collections);
+  } catch (error) {
+    if (token !== shelvesToken) return;
+    handleShelvesError(error);
+  }
+}
+
+/**
+ * Subscribes to the shelves of the user (DB-V03, UI-V05).
+ */
+function subscribeToShelves() {
+  if (subscribeCollections) {
+    try {
+      const unsubscribe = subscribeCollections(handleShelves, handleShelvesError);
+      if (typeof unsubscribe === "function") cleanups.push(unsubscribe);
+      return;
+    } catch (error) {
+      handleShelvesError(error);
+      return;
+    }
+  }
+
+  // Without a real-time subscription the shelves are read once.
+  void loadShelves();
+}
+
+/**
+ * Resets every filter and the order of «Mi Colección» to their
+ * default values (UI-V05).
+ */
+function clearCollectionFilters() {
+  collectionFilters = { ...DEFAULT_COLLECTION_FILTERS };
+  if (debouncedCollectionSearch) debouncedCollectionSearch.cancel();
+  if (els.collectionSearch) els.collectionSearch.value = "";
+  fillSelect(els.collectionStatus, STATUS_FILTER_OPTIONS, collectionFilters.status);
+  fillSelect(els.collectionFormat, FORMAT_FILTER_OPTIONS, collectionFilters.vinylFormat);
+  fillSelect(els.collectionDecade, DECADE_FILTER_OPTIONS, collectionFilters.decadeId);
+  fillSelect(
+    els.collectionCollection,
+    shelfFilterOptions(),
+    collectionFilters.collection
+  );
+  fillSelect(els.collectionSort, SORT_OPTIONS, collectionFilters.sort);
+  renderCollection();
+}
+
+/**
+ * Wires the controls of «Mi Colección»: the instant search (300 ms
+ * debounce), the combinable filters (state, format, decade and
+ * shelf), the «Limpiar filtros» button and the seven sort keys
+ * (UI-V05, ALG-V02).
+ */
+function setupCollectionControls() {
+  // Instant search (UI-V05, ALG-V07): 300 ms of debounce, so a fast
+  // typing never repaints the grid on every keystroke.
+  debouncedCollectionSearch = debounce((value) => {
+    collectionFilters.query = trimmedText(value);
+    renderCollection();
+  }, COLLECTION_DEBOUNCE_MS);
+
+  if (els.collectionSearch) {
+    on(els.collectionSearch, "input", (event) => {
+      const target = /** @type {HTMLInputElement} */ (event.target);
+      debouncedCollectionSearch(controlValue(target));
+    });
+  }
+
+  // Status filter: «Todos», the four states and «Favoritos».
+  fillSelect(els.collectionStatus, STATUS_FILTER_OPTIONS, collectionFilters.status);
+  on(els.collectionStatus, "change", () => {
+    collectionFilters.status = controlValue(els.collectionStatus);
+    renderCollection();
+  });
+
+  // Format filter.
+  fillSelect(els.collectionFormat, FORMAT_FILTER_OPTIONS, collectionFilters.vinylFormat);
+  on(els.collectionFormat, "change", () => {
+    collectionFilters.vinylFormat = controlValue(els.collectionFormat);
+    renderCollection();
+  });
+
+  // Decade filter.
+  fillSelect(els.collectionDecade, DECADE_FILTER_OPTIONS, collectionFilters.decadeId);
+  on(els.collectionDecade, "change", () => {
+    collectionFilters.decadeId = controlValue(els.collectionDecade);
+    renderCollection();
+  });
+
+  // Shelf filter (DB-V03): the shelves of the user.
+  fillSelect(
+    els.collectionCollection,
+    shelfFilterOptions(),
+    collectionFilters.collection
+  );
+  on(els.collectionCollection, "change", () => {
+    collectionFilters.collection = controlValue(els.collectionCollection);
+    renderCollection();
+  });
+
+  // Sort keys (ALG-V02): «Fecha de añadido» is the default.
+  fillSelect(els.collectionSort, SORT_OPTIONS, collectionFilters.sort);
+  on(els.collectionSort, "change", () => {
+    collectionFilters.sort = controlValue(els.collectionSort);
+    renderCollection();
+  });
+
+  // «Limpiar filtros» (UI-V05).
+  on(els.collectionClear, "click", () => {
+    clearCollectionFilters();
+  });
+
+  setMessage(els.collectionError, "");
+  setMessage(els.collectionEmpty, "");
+
+  subscribeToShelves();
 }
 
 /* ------------------------------------------------------------------ */
@@ -1545,15 +2039,22 @@ export function mountVinyls() {
   cardCounter = 0;
   debouncedCatalogSearch = null;
   debouncedBarcodeSearch = null;
-  // The guard token is never reset: bumping it invalidates the
+  debouncedCollectionSearch = null;
+  collectionFilters = { ...DEFAULT_COLLECTION_FILTERS };
+  shelves = [];
+  // The guard tokens are never reset: bumping them invalidates the
   // requests still in flight from a previous mount.
   invalidateCatalogRequests();
+  collectionToken += 1;
+  shelvesToken += 1;
 
   setupTabs();
   setupCatalog();
   setupManualAdd();
+  setupCollectionControls();
 
   subscribeToLibrary();
+  void loadCollection();
 
   renderStats(computeVinylsStats([]));
 }
@@ -1568,6 +2069,9 @@ export function unmountVinyls() {
   }
   if (debouncedBarcodeSearch && debouncedBarcodeSearch.cancel) {
     debouncedBarcodeSearch.cancel();
+  }
+  if (debouncedCollectionSearch && debouncedCollectionSearch.cancel) {
+    debouncedCollectionSearch.cancel();
   }
   while (cleanups.length > 0) {
     const cleanup = cleanups.pop();
@@ -1594,5 +2098,12 @@ export function unmountVinyls() {
   cardCounter = 0;
   debouncedCatalogSearch = null;
   debouncedBarcodeSearch = null;
+  debouncedCollectionSearch = null;
+  collectionFilters = { ...DEFAULT_COLLECTION_FILTERS };
+  shelves = [];
+  // The guard tokens are bumped, so the answers still in flight never
+  // paint over the next mount.
+  collectionToken += 1;
+  shelvesToken += 1;
   invalidateCatalogRequests();
 }
