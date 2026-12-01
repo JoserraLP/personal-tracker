@@ -39,10 +39,12 @@
 //     Pendientes» filter, the detail dialog of a country with its
 //     clickable list of trips and the statistics panel).
 //
-// Scope of the next task of the chain (inert stub, see the
-// `TODO(T-E10)` marker):
-//   - T-E10 (UI-E02, UI-E09, ALG-E09): the «Modo Ruleta» dialog with
-//     its pool, animation and result.
+// Scope of this task (T-E10):
+//   - REQ-E08, UI-E02, UI-E09, ALG-E09, AC-E12: the «Modo Ruleta»
+//     dialog with its pool of pending experiences, its category and
+//     budget filters, the ~1.2 s animation that respects
+//     `prefers-reduced-motion` and the result with the «Volver a
+//     girar», «Ver / Editar» and «Marcar como realizada» buttons.
 //
 // Conventions: ESM module without build step (REQ-C1), English
 // identifiers and comments, Spanish (es-ES) user-facing strings,
@@ -53,12 +55,14 @@
 import {
   computeDaysCount,
   computeExperienceStats,
+  computeRoulettePool,
   deriveCountrySummaries,
   filterExperiences,
   getVisitedCountryCodes,
   isValidCategorySlug,
   normalizeExperience,
   normalizeExperienceCategory,
+  pickRandomExperience,
   sortExperiences,
 } from "./experiencesState.js";
 
@@ -171,6 +175,9 @@ const ALL_FILTER_VALUE = "all";
 
 /** Default sort key: «Más recientes» (ALG-E05). */
 const DEFAULT_SORT_KEY = "recent";
+
+/** Duration of the spin animation of the roulette (UI-E09, AC-E12). */
+const ROULETTE_SPIN_MS = 1200;
 
 /** Sort keys accepted by `#experiences-sort` (ALG-E05). */
 const SORT_KEYS = new Set(["date", "rating", "cost", "recent"]);
@@ -376,9 +383,12 @@ const MESSAGES = Object.freeze({
   statsTopArtist: "Artista más visto: {name}",
   statsTicketsCost: "{amount} en entradas",
 
-  // Inert stub of the next task.
-  roulettePending:
-    "El Modo Ruleta llegará en la próxima actualización.",
+  // Roulette (UI-E02, UI-E09, ALG-E09, AC-E12).
+  rouletteEmpty: "No hay experiencias pendientes para la ruleta",
+  rouletteNoCost: "Sin coste",
+  rouletteStatusError:
+    "No se pudo marcar la experiencia como realizada.",
+  rouletteSpinning: "Girando…",
 });
 
 /* ------------------------------------------------------------------ */
@@ -469,6 +479,25 @@ let debouncedArtistSearch = null;
 
 /** @type {null | ((...args: any[]) => void) & { cancel: () => void }} */
 let debouncedFlagSearch = null;
+
+/** @type {ReturnType<typeof normalizeExperience>|null} Result of the roulette. */
+let rouletteCurrent = null;
+
+/** Guard token of the spin of the roulette (UI-E09). */
+let rouletteToken = 0;
+
+/** Timer of the spin of the roulette (`null` when it is idle). */
+let rouletteTimer = null;
+
+/**
+ * Random source of the roulette (private, ALG-E09).
+ *
+ * The random source is injected in the pure `pickRandomExperience(pool,
+ * random)` of the state module, not in the view: this module only keeps
+ * a private wrapper, so a test that replaces the global `Math.random`
+ * also drives the roulette.
+ */
+const rouletteRandom = () => Math.random();
 
 /* ------------------------------------------------------------------ */
 /* DOM helpers                                                         */
@@ -941,9 +970,20 @@ function cacheElements() {
   els.categoryError = byId("experience-category-error");
   els.categoryClose = byId("experience-category-close");
 
-  // Roulette dialog (UI-E09): inert stub of T-E10.
+  // Roulette dialog (UI-E02, UI-E09).
   els.rouletteOpen = byId("experiences-roulette-open");
   els.rouletteDialog = byId("experiences-roulette-dialog");
+  els.rouletteTitle = byId("experiences-roulette-dialog-title");
+  els.rouletteCategory = byId("experiences-roulette-category");
+  els.rouletteBudget = byId("experiences-roulette-budget");
+  els.rouletteStage = byId("experiences-roulette-stage");
+  els.rouletteEmpty = byId("experiences-roulette-empty");
+  els.rouletteResult = byId("experiences-roulette-result");
+  els.rouletteError = byId("experiences-roulette-error");
+  els.rouletteSpin = byId("experiences-roulette-spin");
+  els.rouletteAgain = byId("experiences-roulette-again");
+  els.rouletteEdit = byId("experiences-roulette-edit");
+  els.rouletteDone = byId("experiences-roulette-done");
   els.rouletteClose = byId("experiences-roulette-close");
 }
 
@@ -3861,22 +3901,465 @@ function setupCategoryDialog() {
 }
 
 /* ------------------------------------------------------------------ */
-/* Roulette (UI-E09): inert stub of T-E10                              */
+/* Roulette (UI-E02, UI-E09, ALG-E09, AC-E12)                           */
 /* ------------------------------------------------------------------ */
 
 /**
- * Inert stub of the «Modo Ruleta» dialog (T-E10).
+ * `true` when the user asked for a reduced motion: the result is
+ * immediate, without the animation (UI-E09, AC-E12).
  *
- * TODO(T-E10): open `#experiences-roulette-dialog` with the pool of
- * the pending experiences (`computeRoulettePool`), the category filter
- * and the maximum budget, the animation of ~1.2 s that respects
- * `prefers-reduced-motion`, the result with its «Volver a girar»,
- * «Ver / Editar» and «Marcar como realizada» buttons, and the refresh
- * of the list, the statistics and the map (UI-E02, UI-E09, ALG-E09,
- * AC-E12).
+ * @returns {boolean}
+ */
+function prefersReducedMotion() {
+  try {
+    if (typeof window === "undefined") return false;
+    if (typeof window.matchMedia !== "function") return false;
+    return (
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches === true
+    );
+  } catch (error) {
+    return false;
+  }
+}
+
+/**
+ * Fills the category filter of the roulette with the categories of the
+ * user: «Todas» plus every category (UI-E09).
+ */
+function renderRouletteCategoryOptions() {
+  const select = els.rouletteCategory;
+  if (!select) return;
+
+  const current = trimmedText(controlValue(select));
+  clearNode(select);
+
+  const all = document.createElement("option");
+  all.value = ALL_FILTER_VALUE;
+  all.textContent = "Todas";
+  select.appendChild(all);
+
+  const values = [ALL_FILTER_VALUE];
+
+  for (const category of categories) {
+    const option = document.createElement("option");
+    option.value = category.id;
+    option.textContent = category.name;
+    select.appendChild(option);
+    values.push(category.id);
+  }
+
+  select.value = values.includes(current) ? current : ALL_FILTER_VALUE;
+}
+
+/**
+ * Category selected in the filter of the roulette («all» = all of
+ * them).
+ *
+ * @returns {string}
+ */
+function rouletteCategoryId() {
+  const value = trimmedText(controlValue(els.rouletteCategory));
+  return value === "" ? ALL_FILTER_VALUE : value;
+}
+
+/**
+ * Maximum budget of the roulette (`null` = no limit). An empty or
+ * invalid value means no limit (ALG-E09).
+ *
+ * @returns {number|null}
+ */
+function rouletteMaxBudget() {
+  const raw = trimmedText(controlValue(els.rouletteBudget));
+  if (raw === "") return null;
+  // es-ES format: the dot is the thousands separator and the comma is
+  // the decimal one, so «1.234,56» means 1234.56 (ALG-E09).
+  const value = Number(raw.replace(/\./g, "").replace(",", "."));
+  if (!Number.isFinite(value) || value < 0) return null;
+  return value;
+}
+
+/**
+ * Pool of the pending experiences eligible for the roulette: the ones
+ * with the `wishlist` status, filtered by category and by maximum
+ * budget (ALG-E09).
+ *
+ * @returns {Array<ReturnType<typeof normalizeExperience>>}
+ */
+function computeRoulettePoolFromState() {
+  return computeRoulettePool(experiences, {
+    categoryId: rouletteCategoryId(),
+    maxBudget: rouletteMaxBudget(),
+  });
+}
+
+/**
+ * Location of an experience for the result of the roulette: the city
+ * and the country of a travel, the venue and the city of a concert.
+ *
+ * @param {ReturnType<typeof normalizeExperience>} experience
+ * @returns {string}
+ */
+function rouletteLocationText(experience) {
+  const travel = experience.travelData || {};
+  const concert = experience.concertData || {};
+  const parts = [];
+
+  if (travel.city) parts.push(travel.city);
+  if (travel.country) parts.push(travel.country);
+  if (concert.venue) parts.push(concert.venue);
+  if (concert.city) parts.push(concert.city);
+
+  return parts.join(", ");
+}
+
+/**
+ * Paints the result of the roulette: the title, the category, the
+ * dates, the cost and the location (UI-E09).
+ *
+ * @param {ReturnType<typeof normalizeExperience>} experience
+ */
+function renderRouletteResult(experience) {
+  const container = els.rouletteResult;
+  if (!container) return;
+
+  clearNode(container);
+
+  container.appendChild(
+    createTextElement(
+      "h3",
+      experience.title,
+      "experiences-roulette__result-title"
+    )
+  );
+
+  const parts = [categoryLabel(experience.categoryId)];
+  parts.push(cardDatesText(experience));
+  parts.push(
+    experience.cost === null
+      ? MESSAGES.rouletteNoCost
+      : formatCurrency(experience.cost)
+  );
+
+  const location = rouletteLocationText(experience);
+  if (location !== "") parts.push(location);
+
+  container.appendChild(
+    createTextElement(
+      "p",
+      parts.join(" · "),
+      "experiences-roulette__result-meta"
+    )
+  );
+}
+
+/**
+ * Shows or hides the actions of the result («Volver a girar»,
+ * «Ver / Editar» and «Marcar como realizada»).
+ *
+ * @param {boolean} visible
+ */
+function setRouletteActionsVisible(visible) {
+  setVisible(els.rouletteAgain, visible);
+  setVisible(els.rouletteEdit, visible);
+  setVisible(els.rouletteDone, visible);
+}
+
+/**
+ * Empties the result of the roulette and hides its actions.
+ */
+function clearRouletteResult() {
+  clearNode(els.rouletteResult);
+  setRouletteActionsVisible(false);
+}
+
+/**
+ * Paints the «Girando…» state of the roulette and marks the stage as
+ * busy (UI-E09).
+ */
+function showRouletteSpinning() {
+  const stage = els.rouletteStage;
+  if (stage) {
+    if (stage.classList) stage.classList.add("roulette--spinning");
+    if (typeof stage.setAttribute === "function") {
+      stage.setAttribute("aria-busy", "true");
+    }
+  }
+
+  const container = els.rouletteResult;
+  if (!container) return;
+  clearNode(container);
+  container.appendChild(
+    createTextElement(
+      "p",
+      MESSAGES.rouletteSpinning,
+      "experiences-roulette__result-meta"
+    )
+  );
+}
+
+/**
+ * Leaves the spinning state of the roulette (UI-E09).
+ */
+function hideRouletteSpinning() {
+  const stage = els.rouletteStage;
+  if (stage) {
+    if (stage.classList) stage.classList.remove("roulette--spinning");
+    if (typeof stage.removeAttribute === "function") {
+      stage.removeAttribute("aria-busy");
+    }
+  }
+}
+
+/**
+ * Shows the empty message of the roulette when the pool is empty and
+ * hides it otherwise (UI-E09).
+ *
+ * @param {Array<ReturnType<typeof normalizeExperience>>} pool
+ */
+function updateRouletteEmptyState(pool) {
+  setMessage(
+    els.rouletteEmpty,
+    pool.length === 0 ? MESSAGES.rouletteEmpty : ""
+  );
+}
+
+/**
+ * Spins the roulette: it picks an experience of the pool and paints it
+ * when the animation ends (~1.2 s), or immediately when the user asked
+ * for a reduced motion (UI-E09, ALG-E09, AC-E12).
+ *
+ * @param {boolean} excludeCurrent `true` for «Volver a girar»: the
+ *   current result is excluded from the pool (ALG-E09).
+ */
+function spinRoulette(excludeCurrent) {
+  // A spin already in flight is never interrupted (AC-E12).
+  if (rouletteTimer !== null) return;
+
+  const pool = computeRoulettePoolFromState();
+  updateRouletteEmptyState(pool);
+
+  if (pool.length === 0) {
+    clearRouletteResult();
+    rouletteCurrent = null;
+    return;
+  }
+
+  const currentId = rouletteCurrent ? rouletteCurrent.id : "";
+  const candidates =
+    excludeCurrent && pool.length > 1 && currentId !== ""
+      ? pool.filter((entry) => entry.id !== currentId)
+      : pool;
+
+  const picked = pickRandomExperience(candidates, rouletteRandom);
+  if (!picked) {
+    clearRouletteResult();
+    rouletteCurrent = null;
+    return;
+  }
+
+  rouletteCurrent = picked;
+  const token = ++rouletteToken;
+
+  clearRouletteResult();
+  showRouletteSpinning();
+  if (els.rouletteSpin) els.rouletteSpin.disabled = true;
+
+  if (prefersReducedMotion()) {
+    // 0 ms: the result is immediate, without animation (AC-E12).
+    finishRouletteSpin(token, picked);
+    return;
+  }
+
+  rouletteTimer = setTimeout(() => {
+    rouletteTimer = null;
+    finishRouletteSpin(token, picked);
+  }, ROULETTE_SPIN_MS);
+}
+
+/**
+ * Paints the result of a finished spin. A spin whose guard token is
+ * stale (the dialog was closed meanwhile) is discarded.
+ *
+ * @param {number} token
+ * @param {ReturnType<typeof normalizeExperience>} picked
+ */
+function finishRouletteSpin(token, picked) {
+  if (token !== rouletteToken) return;
+
+  hideRouletteSpinning();
+  if (els.rouletteSpin) els.rouletteSpin.disabled = false;
+  // A new spin always starts with the actions enabled: the button
+  // «Marcar como realizada» must be usable again after a previous
+  // successful marking (ALG-E09, AC-E12).
+  if (els.rouletteDone) els.rouletteDone.disabled = false;
+
+  renderRouletteResult(picked);
+  setRouletteActionsVisible(true);
+}
+
+/**
+ * Cancels a pending spin: the timer is cleared, the guard token
+ * invalidates the pending answer and the spinning state is left
+ * (UI-E09).
+ */
+function cancelRouletteSpin() {
+  rouletteToken += 1;
+
+  if (rouletteTimer !== null) {
+    clearTimeout(rouletteTimer);
+    rouletteTimer = null;
+  }
+
+  hideRouletteSpinning();
+  if (els.rouletteSpin) els.rouletteSpin.disabled = false;
+}
+
+/**
+ * Closes the roulette dialog and cancels a pending spin.
+ */
+function closeRouletteDialog() {
+  cancelRouletteSpin();
+  closeDialog(els.rouletteDialog);
+}
+
+/**
+ * Opens the «Modo Ruleta» dialog: it fills the category filter, resets
+ * the maximum budget and paints the state of the pool (UI-E02, UI-E09).
  */
 function openRouletteDialog() {
-  showStatus(MESSAGES.roulettePending);
+  if (!els.rouletteDialog) return;
+
+  cancelRouletteSpin();
+  renderRouletteCategoryOptions();
+  if (els.rouletteBudget) els.rouletteBudget.value = "";
+  setMessage(els.rouletteError, "");
+  rouletteCurrent = null;
+  clearRouletteResult();
+  // The dialog always opens with the actions enabled: «Marcar como
+  // realizada» must be usable again after a previous successful
+  // marking (ALG-E09, AC-E12).
+  if (els.rouletteDone) els.rouletteDone.disabled = false;
+  updateRouletteEmptyState(computeRoulettePoolFromState());
+
+  openDialog(els.rouletteDialog);
+
+  if (els.rouletteTitle && typeof els.rouletteTitle.focus === "function") {
+    els.rouletteTitle.focus();
+  }
+}
+
+/**
+ * «Volver a girar»: it picks again, excluding the current result
+ * (ALG-E09).
+ */
+function handleRouletteAgain() {
+  spinRoulette(true);
+}
+
+/**
+ * «Ver / Editar»: it opens the dialog of the current result (UI-E09).
+ */
+function handleRouletteEdit() {
+  const current = rouletteCurrent;
+  if (!current) return;
+
+  closeRouletteDialog();
+  openExperienceDialog(current);
+}
+
+/**
+ * «Marcar como realizada»: it sets the status to `done`, closes the
+ * dialog and refreshes the list, the statistics and the map
+ * (ALG-E07, ALG-E09, AC-E12).
+ *
+ * @returns {Promise<void>}
+ */
+async function handleRouletteDone() {
+  const current = rouletteCurrent;
+  if (!current) return;
+
+  const token = viewToken;
+  if (els.rouletteDone) els.rouletteDone.disabled = true;
+
+  try {
+    await setExperienceStatus(current.id, "done");
+    if (token !== viewToken) return;
+
+    closeRouletteDialog();
+
+    await loadExperiences();
+    if (token !== viewToken) return;
+
+    showStatus(MESSAGES.markedDone);
+  } catch (error) {
+    if (token !== viewToken) return;
+    setMessage(
+      els.rouletteError,
+      errorMessage(error, MESSAGES.rouletteStatusError)
+    );
+    if (els.rouletteDone) els.rouletteDone.disabled = false;
+  }
+}
+
+/**
+ * Wires the controls of the roulette dialog: the spin, the re-pick,
+ * the actions of the result and the filters of the pool (UI-E09).
+ */
+function setupRoulette() {
+  if (els.rouletteOpen) {
+    on(els.rouletteOpen, "click", () => openRouletteDialog());
+  }
+
+  if (els.rouletteClose) {
+    on(els.rouletteClose, "click", () => closeRouletteDialog());
+  }
+
+  if (els.rouletteSpin) {
+    on(els.rouletteSpin, "click", () => spinRoulette(false));
+  }
+
+  if (els.rouletteAgain) {
+    on(els.rouletteAgain, "click", () => handleRouletteAgain());
+  }
+
+  if (els.rouletteEdit) {
+    on(els.rouletteEdit, "click", () => handleRouletteEdit());
+  }
+
+  if (els.rouletteDone) {
+    on(els.rouletteDone, "click", () => {
+      void handleRouletteDone();
+    });
+  }
+
+  if (els.rouletteCategory) {
+    on(els.rouletteCategory, "change", () => {
+      // The filters change the pool: the previous result no longer
+      // belongs to it (UI-E09). The stale result is dropped, so it can
+      // never be excluded from the next pick (ALG-E09).
+      rouletteCurrent = null;
+      clearRouletteResult();
+      updateRouletteEmptyState(computeRoulettePoolFromState());
+    });
+  }
+
+  if (els.rouletteBudget) {
+    const refreshBudget = () => {
+      // The filters change the pool: the previous result no longer
+      // belongs to it (UI-E09). The stale result is dropped, so it can
+      // never be excluded from the next pick (ALG-E09).
+      rouletteCurrent = null;
+      clearRouletteResult();
+      updateRouletteEmptyState(computeRoulettePoolFromState());
+    };
+    on(els.rouletteBudget, "input", refreshBudget);
+    on(els.rouletteBudget, "change", refreshBudget);
+  }
+
+  if (els.rouletteDialog) {
+    // The dialog can also be closed with the keyboard (Escape).
+    on(els.rouletteDialog, "close", () => cancelRouletteSpin());
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -3884,8 +4367,8 @@ function openRouletteDialog() {
 /* ------------------------------------------------------------------ */
 
 /**
- * Wires the header actions, the delegated click of the cards and the
- * inert stub of the roulette (T-E10).
+ * Wires the header actions and the delegated click of the cards.
+ * The roulette has its own setup (`setupRoulette`).
  */
 function setupActions() {
   if (els.addButton) {
@@ -3900,14 +4383,6 @@ function setupActions() {
     on(els.list, "click", (event) => {
       void handleListClick(event);
     });
-  }
-
-  if (els.rouletteOpen) {
-    on(els.rouletteOpen, "click", () => openRouletteDialog());
-  }
-
-  if (els.rouletteClose) {
-    on(els.rouletteClose, "click", () => closeDialog(els.rouletteDialog));
   }
 }
 
@@ -3950,6 +4425,13 @@ export function mountExperiences() {
   flagQuery = "";
   flagFilter = "all";
 
+  // The roulette starts clean on every mount: no pending spin and no
+  // stale result (UI-E09). A spin started before the remount is
+  // cancelled: its timer never survives the new mount (UI-E09, AC-E12).
+  rouletteCurrent = null;
+  rouletteToken += 1;
+  cancelRouletteSpin();
+
   // A new mount invalidates the answers of the previous one.
   viewToken += 1;
   cityToken += 1;
@@ -3983,6 +4465,7 @@ export function mountExperiences() {
   setupExperienceDialog();
   setupCategoryDialog();
   setupActions();
+  setupRoulette();
 
   activateTab("list");
   renderCategoryOptions();
@@ -4002,6 +4485,10 @@ export function mountExperiences() {
  * @returns {void}
  */
 export function unmountExperiences() {
+  // The pending spin of the roulette is cancelled: its timer never
+  // survives the unmount (UI-E09, AC-E12).
+  cancelRouletteSpin();
+
   if (debouncedSearch && typeof debouncedSearch.cancel === "function") {
     debouncedSearch.cancel();
   }
@@ -4062,6 +4549,15 @@ export function unmountExperiences() {
   originalExperience = null;
   draft = createDraft();
   manualCityVisible = false;
+
+  // The roulette starts clean on the next mount: no pending spin and
+  // no stale result (UI-E09).
+  rouletteCurrent = null;
+  rouletteToken += 1;
+  cancelRouletteSpin();
+  clearRouletteResult();
+  setMessage(els.rouletteEmpty, "");
+  setMessage(els.rouletteError, "");
 
   // The guard tokens invalidate the pending answers of the unmounted
   // view: they never paint over the next mount.
