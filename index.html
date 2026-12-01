@@ -18,6 +18,8 @@
   <link rel="stylesheet" href="./css/vinyls.css">
   <!-- Estilos de la sección de lista de deseos (T-W06 los define en `css/wishlist.css`). -->
   <link rel="stylesheet" href="./css/wishlist.css">
+  <!-- Estilos de la sección de experiencias (T-E07 los define en `css/experiences.css`). -->
+  <link rel="stylesheet" href="./css/experiences.css">
 </head>
 <body>
   <main class="shell">
@@ -48,6 +50,9 @@
           </div>
         </div>
         <div class="app-topbar__actions">
+          <!-- Modo Ruleta (UI-E02): solo visible mientras la sección de
+               experiencias está activa; `js/app.js` alterna su visibilidad. -->
+          <button id="experiences-roulette-open" class="btn btn--secondary" type="button" hidden>Modo Ruleta</button>
           <button id="btn-logout" class="btn btn--logout" type="button">Salir</button>
         </div>
       </header>
@@ -80,6 +85,10 @@
              `#series-section`, `#games-section`, `#books-section` y
              `#vinyls-section`, y mantiene `aria-expanded` al día (T-W03). -->
         <button id="nav-wishlist" class="app-nav__item" type="button" aria-expanded="false" aria-controls="wishlist-section">Lista de deseos</button>
+        <!-- Séptima sección (REQ-E09, UI-E01, REQ-D2 MOD). El botón alterna
+             `#experiences-section` de forma excluyente con las 6 secciones
+             previas y mantiene `aria-expanded` al día (T-E03). -->
+        <button id="nav-experiences" class="app-nav__item" type="button" aria-expanded="false" aria-controls="experiences-section">Experiencias</button>
       </nav>
 
       <div id="app-main" class="app-main">
@@ -2941,6 +2950,278 @@
 
             <!-- Categorías existentes: solo se pueden borrar las personalizadas. -->
             <ul id="wishlist-category-list" class="wishlist-category-list"></ul>
+          </dialog>
+        </section>
+
+        <!-- =============================================================
+             Sección de experiencias (UI-E01..UI-E10).
+             Esqueleto en HTML: los datos los inyecta
+             `js/experiences/experiencesView.js` (T-E08..T-E10). Todos los
+             ids estables de la tabla de UI-E01 son los que usa la vista y
+             no deben renombrarse (REQ-C2). La sección arranca oculta: la
+             alterna `#nav-experiences` (REQ-E09, REQ-D2 MOD, REQ-D3 MOD,
+             T-E03).
+             ============================================================= -->
+        <section id="experiences-section" class="experiences-section" hidden aria-labelledby="experiences-heading">
+          <header class="experiences-section__header">
+            <h2 id="experiences-heading" class="experiences-section__title">Experiencias</h2>
+            <div class="experiences-section__actions">
+              <!-- Alta de una experiencia (REQ-E02, UI-E01). -->
+              <button id="experiences-add" class="btn" type="button">Nueva experiencia</button>
+              <!-- Categorías dinámicas (REQ-E01, UI-E05). -->
+              <button id="experiences-manage-categories" class="btn btn--secondary" type="button">Gestionar categorías</button>
+            </div>
+          </header>
+
+          <!-- Avisos generales de la sección (UI-E04, UI-E05). -->
+          <p id="experiences-error" class="experiences-message experiences-message--error" role="alert" hidden></p>
+          <p id="experiences-status" class="experiences-message experiences-message--info" role="status" hidden></p>
+
+          <!-- UI-E10: estadísticas de viajes y conciertos. Los valores los
+               rellena la vista (T-E09) en `es-ES` con `Intl`. -->
+          <section id="experiences-stats" class="experiences-stats" aria-labelledby="experiences-stats-heading">
+            <h3 id="experiences-stats-heading" class="sr-only">Estadísticas de experiencias</h3>
+            <div class="experiences-stats__blocks">
+              <section class="experiences-stats__block" aria-labelledby="experiences-stats-travel-heading">
+                <h4 id="experiences-stats-travel-heading" class="experiences-stats__title">Viajes</h4>
+                <dl class="experiences-stats__list">
+                  <div class="experiences-stats__item">
+                    <dt class="experiences-stats__label">Estado</dt>
+                    <dd id="experiences-stats-travel-status" class="experiences-stats__value">—</dd>
+                  </div>
+                  <div class="experiences-stats__item">
+                    <dt class="experiences-stats__label">Países visitados</dt>
+                    <dd id="experiences-stats-travel-countries" class="experiences-stats__value">—</dd>
+                  </div>
+                  <div class="experiences-stats__item">
+                    <dt class="experiences-stats__label">Ciudades</dt>
+                    <dd id="experiences-stats-travel-cities" class="experiences-stats__value">—</dd>
+                  </div>
+                  <div class="experiences-stats__item">
+                    <dt class="experiences-stats__label">Días</dt>
+                    <dd id="experiences-stats-travel-days" class="experiences-stats__value">—</dd>
+                  </div>
+                  <div class="experiences-stats__item">
+                    <dt class="experiences-stats__label">País más visitado</dt>
+                    <dd id="experiences-stats-travel-top-country" class="experiences-stats__value">—</dd>
+                  </div>
+                </dl>
+              </section>
+
+              <section class="experiences-stats__block" aria-labelledby="experiences-stats-concerts-heading">
+                <h4 id="experiences-stats-concerts-heading" class="experiences-stats__title">Conciertos</h4>
+                <dl class="experiences-stats__list">
+                  <div class="experiences-stats__item">
+                    <dt class="experiences-stats__label">Estado</dt>
+                    <dd id="experiences-stats-concerts-status" class="experiences-stats__value">—</dd>
+                  </div>
+                  <div class="experiences-stats__item">
+                    <dt class="experiences-stats__label">Artista más visto</dt>
+                    <dd id="experiences-stats-concerts-top-artist" class="experiences-stats__value">—</dd>
+                  </div>
+                  <div class="experiences-stats__item">
+                    <dt class="experiences-stats__label">Gasto en entradas</dt>
+                    <dd id="experiences-stats-concerts-cost" class="experiences-stats__value">—</dd>
+                  </div>
+                </dl>
+              </section>
+            </div>
+          </section>
+
+          <!-- UI-E06: pestañas de la sección («Lista» y «Mapa y Países»). -->
+          <div class="experiences-tabs" role="tablist" aria-label="Secciones de experiencias">
+            <button id="experiences-tab-list" class="experiences-tab" type="button" role="tab" aria-selected="true" aria-controls="experiences-panel-list">Lista</button>
+            <button id="experiences-tab-map" class="experiences-tab" type="button" role="tab" aria-selected="false" aria-controls="experiences-panel-map" tabindex="-1">Mapa y Países</button>
+          </div>
+
+          <!-- Pestaña «Lista»: buscador, filtros combinables y orden. -->
+          <section id="experiences-panel-list" class="experiences-panel" role="tabpanel" aria-labelledby="experiences-tab-list" tabindex="0">
+            <div class="experiences-filters" role="group" aria-label="Filtros de las experiencias">
+              <div class="experiences-field">
+                <label class="experiences-label" for="experiences-search">Buscar experiencias</label>
+                <input id="experiences-search" class="experiences-input" type="search" name="query" placeholder="Busca por título, ciudad, país, artista o notas" autocomplete="off">
+              </div>
+              <div class="experiences-field">
+                <label class="experiences-label" for="experiences-filter-status">Estado</label>
+                <!-- «all» = sin filtro de estado (REQ-E09). -->
+                <select id="experiences-filter-status" class="experiences-input" name="status">
+                  <option value="all" selected>Todos</option>
+                  <option value="wishlist">Por hacer</option>
+                  <option value="done">Realizado</option>
+                </select>
+              </div>
+              <div class="experiences-field">
+                <label class="experiences-label" for="experiences-filter-category">Categoría</label>
+                <!-- «all» + las categorías del usuario (DB-E01). -->
+                <select id="experiences-filter-category" class="experiences-input" name="categoryId">
+                  <option value="all" selected>Todas</option>
+                </select>
+              </div>
+              <div class="experiences-field">
+                <label class="experiences-label" for="experiences-filter-ticket">Entrada</label>
+                <!-- «all» + los 3 estados de entrada (contrato 4.1). -->
+                <select id="experiences-filter-ticket" class="experiences-input" name="ticketStatus">
+                  <option value="all" selected>Todas</option>
+                  <option value="pending_ticket">Sin entrada</option>
+                  <option value="ticket_bought">Entrada comprada</option>
+                  <option value="attended">Asistido</option>
+                </select>
+              </div>
+              <div class="experiences-field">
+                <label class="experiences-label" for="experiences-sort">Ordenar por</label>
+                <!-- Las 4 claves de ALG-E05, con «reciente» por defecto. -->
+                <select id="experiences-sort" class="experiences-input" name="sort">
+                  <option value="recent" selected>Más recientes</option>
+                  <option value="date">Fecha</option>
+                  <option value="rating">Puntuación</option>
+                  <option value="cost">Coste</option>
+                </select>
+              </div>
+            </div>
+
+            <p id="experiences-count" class="experiences-count">0 experiencias</p>
+            <div id="experiences-list" class="experiences-list"></div>
+            <p id="experiences-empty" class="experiences-empty" hidden>No hay experiencias que coincidan con los filtros.</p>
+          </section>
+
+          <!-- Pestaña «Mapa y Países»: mapa mundial, atlas de banderas y
+               estadísticas (UI-E06, UI-E07, UI-E10). -->
+          <section id="experiences-panel-map" class="experiences-panel" role="tabpanel" aria-labelledby="experiences-tab-map" tabindex="0" hidden>
+            <!-- UI-E06: la vista (T-E09) inyecta los `<path data-country="XX">`
+                 de `WORLD_MAP_PATHS` dentro del `<svg>` y ajusta su
+                 `viewBox` si el sistema de coordenadas lo requiere. -->
+            <div id="experiences-map" class="experiences-map" role="group" aria-label="Mapa de países visitados">
+              <svg id="experiences-map-svg" class="experiences-map__svg" role="img" aria-label="Mapa mundial de países visitados" viewBox="0 0 1000 500" preserveAspectRatio="xMidYMid meet"></svg>
+            </div>
+
+            <!-- UI-E07: atlas de banderas con búsqueda y filtro. -->
+            <div class="experiences-flags-toolbar" role="group" aria-label="Búsqueda de países">
+              <div class="experiences-field">
+                <label class="experiences-label" for="experiences-flag-search">Buscar país</label>
+                <input id="experiences-flag-search" class="experiences-input" type="search" name="flagQuery" placeholder="Busca un país por su nombre" autocomplete="off">
+              </div>
+              <div class="experiences-field">
+                <label class="experiences-label" for="experiences-flag-filter">Filtrar países</label>
+                <select id="experiences-flag-filter" class="experiences-input" name="flagFilter">
+                  <option value="all" selected>Todos</option>
+                  <option value="visited">Visitados</option>
+                  <option value="pending">Pendientes</option>
+                </select>
+              </div>
+            </div>
+            <div id="experiences-flags" class="experiences-flags"></div>
+          </section>
+
+          <!-- =============================================================
+               UI-E04: alta y edición de una experiencia en un `<dialog>`
+               nativo. El formulario depende del `modalType` de la
+               categoría (viaje, concierto o general) y lo renderiza la
+               vista (T-E08) dentro de `#experience-fields`.
+               ============================================================= -->
+          <dialog id="experience-dialog" class="experiences-dialog" aria-labelledby="experience-dialog-title">
+            <form id="experience-form" class="experiences-form" novalidate>
+              <h2 id="experience-dialog-title" class="experiences-dialog__title" tabindex="-1">Nueva experiencia</h2>
+
+              <!-- La vista inyecta aquí los campos del formulario según
+                   `modalType` (UI-E04). -->
+              <div id="experience-fields" class="experiences-form__fields"></div>
+
+              <p id="experience-error" class="experiences-message experiences-message--error" role="alert" hidden></p>
+
+              <div class="experiences-dialog__actions">
+                <button id="experience-cancel" class="btn btn--secondary" type="button">Cancelar</button>
+                <button id="experience-submit" class="btn" type="submit">Guardar</button>
+              </div>
+            </form>
+          </dialog>
+
+          <!-- =============================================================
+               UI-E05: gestión de categorías en un `<dialog>` nativo. La
+               lista la renderiza la vista (T-E08).
+               ============================================================= -->
+          <dialog id="experience-category-dialog" class="experiences-dialog" aria-labelledby="experience-category-dialog-title">
+            <h2 id="experience-category-dialog-title" class="experiences-dialog__title" tabindex="-1">Gestionar categorías</h2>
+            <p class="experiences-hint">El identificador técnico va en inglés y solo admite minúsculas, números y guiones bajos, por ejemplo <code>cat_photography</code>.</p>
+
+            <!-- La vista (T-E08) inyecta aquí las filas con el nombre
+                 editable, el slug, el tipo de formulario y las acciones. -->
+            <div id="experience-category-list" class="experiences-category-list"></div>
+
+            <p id="experience-category-error" class="experiences-message experiences-message--error" role="alert" hidden></p>
+
+            <div class="experiences-dialog__actions">
+              <button id="experience-category-close" class="btn btn--secondary" type="button">Cerrar</button>
+            </div>
+          </dialog>
+
+          <!-- =============================================================
+               UI-E08: detalle de un país en un `<dialog>` nativo. La
+               bandera, los recuentos y la lista de viajes los rellena la
+               vista (T-E09).
+               ============================================================= -->
+          <dialog id="experiences-country-dialog" class="experiences-dialog" aria-labelledby="experiences-country-dialog-title">
+            <h2 id="experiences-country-dialog-title" class="experiences-dialog__title" tabindex="-1">País</h2>
+
+            <div class="experiences-country__header">
+              <img id="experiences-country-flag" class="experiences-country__flag" alt="" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" hidden>
+              <div class="experiences-country__data">
+                <p id="experiences-country-name" class="experiences-country__name">—</p>
+                <p id="experiences-country-trips" class="experiences-country__trips">—</p>
+                <p id="experiences-country-days" class="experiences-country__days">—</p>
+                <p id="experiences-country-cost" class="experiences-country__cost">—</p>
+              </div>
+            </div>
+
+            <!-- Chips de ciudades visitadas en el país. -->
+            <ul id="experiences-country-cities" class="experiences-country__cities"></ul>
+
+            <!-- Lista clicable de viajes: al pulsar uno se abre el
+                 formulario de edición (UI-E08). -->
+            <ul id="experiences-country-list" class="experiences-country__list"></ul>
+
+            <div class="experiences-dialog__actions">
+              <button id="experiences-country-close" class="btn btn--secondary" type="button">Cerrar</button>
+            </div>
+          </dialog>
+
+          <!-- =============================================================
+               UI-E09: modo Ruleta «¿Qué hacemos hoy?» en un `<dialog>`
+               nativo. La vista (T-E10) gestiona el pool, la animación y el
+               resultado.
+               ============================================================= -->
+          <dialog id="experiences-roulette-dialog" class="experiences-dialog experiences-dialog--roulette" aria-labelledby="experiences-roulette-dialog-title">
+            <h2 id="experiences-roulette-dialog-title" class="experiences-dialog__title" tabindex="-1">¿Qué hacemos hoy?</h2>
+
+            <div class="experiences-roulette__controls" role="group" aria-label="Filtros de la ruleta">
+              <div class="experiences-field">
+                <label class="experiences-label" for="experiences-roulette-category">Categoría</label>
+                <!-- «all» + las categorías del usuario (DB-E01). -->
+                <select id="experiences-roulette-category" class="experiences-input" name="categoryId">
+                  <option value="all" selected>Todas</option>
+                </select>
+              </div>
+              <div class="experiences-field">
+                <label class="experiences-label" for="experiences-roulette-budget">Presupuesto máximo (€)</label>
+                <!-- Vacío = sin límite de presupuesto (ALG-E09). -->
+                <input id="experiences-roulette-budget" class="experiences-input" type="number" name="maxBudget" min="0" step="0.01" inputmode="decimal" placeholder="Sin límite">
+              </div>
+            </div>
+
+            <!-- Zona de animación (~1,2 s) y resultado (UI-E09). -->
+            <div id="experiences-roulette-stage" class="experiences-roulette__stage" aria-live="polite">
+              <p id="experiences-roulette-empty" class="experiences-message" role="status" hidden>No hay experiencias pendientes para la ruleta</p>
+              <div id="experiences-roulette-result" class="experiences-roulette__result"></div>
+            </div>
+
+            <p id="experiences-roulette-error" class="experiences-message experiences-message--error" role="alert" hidden></p>
+
+            <div class="experiences-dialog__actions">
+              <button id="experiences-roulette-spin" class="btn" type="button">Girar</button>
+              <button id="experiences-roulette-again" class="btn btn--secondary" type="button" hidden>Volver a girar</button>
+              <button id="experiences-roulette-edit" class="btn btn--secondary" type="button" hidden>Ver / Editar</button>
+              <button id="experiences-roulette-done" class="btn" type="button" hidden>Marcar como realizada</button>
+              <button id="experiences-roulette-close" class="btn btn--secondary" type="button">Cerrar</button>
+            </div>
           </dialog>
         </section>
       </div>

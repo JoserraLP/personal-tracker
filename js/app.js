@@ -8,13 +8,16 @@
 //   2. Barra superior con los datos del usuario autenticado.
 //   3. Área principal con el estado vacío inicial.
 //   4. Navegación por categorías: las entradas «Películas»,
-//      «Series», «Videojuegos», «Libros», «Vinilos» y «Lista de
-//      deseos» alternan su sección (`#movies-section`,
-//      `#series-section`, `#games-section`, `#books-section`,
-//      `#vinyls-section` y `#wishlist-section`) de forma
-//      **excluyente**, mantienen sincronizado `aria-expanded`
-//      y el estado vacío `#app-empty` (UI-M01, UI-S01, UI-G01, UI-B01,
-//      UI-V01, UI-W01, REQ-D2 MOD, REQ-D3 MOD).
+//      «Series», «Videojuegos», «Libros», «Vinilos», «Lista de
+//      deseos» y «Experiencias» alternan su sección
+//      (`#movies-section`, `#series-section`, `#games-section`,
+//      `#books-section`, `#vinyls-section`, `#wishlist-section` y
+//      `#experiences-section`) de forma **excluyente**, mantienen
+//      sincronizado `aria-expanded` y el estado vacío `#app-empty`
+//      (UI-M01, UI-S01, UI-G01, UI-B01, UI-V01, UI-W01, UI-E01,
+//      REQ-D2 MOD, REQ-D3 MOD).
+//   5. Botón «Modo Ruleta» (`#experiences-roulette-open`): solo es
+//      visible mientras `#experiences-section` está activa (UI-E02).
 //
 // Convenciones:
 //   - Módulos ESM sin build step (specs/00-overview.md §3, REQ-C1).
@@ -29,10 +32,11 @@
 //     `js/vinyls/vinylsView.js` la de vinilos: este módulo solo las
 //     monta y las desmonta al alternar la visibilidad.
 //   - La sección de lista de deseos (`js/wishlist/wishlistView.js`,
-//     T-W08) se carga en diferido con `import()` dinámico: su
-//     módulo todavía no existe y el shell no debe depender de él. La
-//     sección se abre con su esqueleto de HTML y la vista se monta en
-//     cuanto el módulo llega (REQ-W10, AC-W14).
+//     T-W08) y la de experiencias (`js/experiences/experiencesView.js`,
+//     T-E08) se cargan en diferido con `import()` dinámico: sus
+//     módulos todavía no existen y el shell no debe depender de ellos.
+//     La sección se abre con su esqueleto de HTML y la vista se monta
+//     en cuanto el módulo llega (REQ-W10, REQ-E09, AC-W14, AC-E13).
 // =============================================================
 
 import { login, logout, watchAuthState } from "./firebase.js";
@@ -135,6 +139,29 @@ const wishlistSection = document.getElementById("wishlist-section");
 const wishlistError = document.getElementById("wishlist-error");
 
 /**
+ * Entrada de navegación de la sección de experiencias (UI-E01,
+ * REQ-E09, REQ-D2 MOD). Es un `button` con `aria-expanded` que este
+ * módulo mantiene al día.
+ */
+const navExperiences = document.getElementById("nav-experiences");
+
+/** Contenedor de la sección de experiencias (UI-E01). */
+const experiencesSection = document.getElementById("experiences-section");
+
+/**
+ * Botón «Modo Ruleta» de la barra superior (UI-E02). Solo es visible
+ * mientras `#experiences-section` está activa.
+ */
+const experiencesRouletteOpen = document.getElementById("experiences-roulette-open");
+
+/**
+ * Aviso general de la sección de experiencias (`role="alert"`).
+ * Lo usa este módulo para informar de que la vista aún no está
+ * disponible y la vista de experiencias para sus propios avisos.
+ */
+const experiencesError = document.getElementById("experiences-error");
+
+/**
  * True tras rechazar un correo: la vista `denied` persiste aunque
  * el `logout()` automático dispare `watchAuthState` con null.
  * @type {boolean}
@@ -211,6 +238,36 @@ let wishlistActive = false;
  */
 let wishlistMounted = false;
 
+/**
+ * Funciones de la vista de experiencias. Se rellenan en diferido:
+ * `js/experiences/experiencesView.js` todavía no existe (T-E08) y el
+ * shell no puede depender de un módulo ausente (REQ-E09, AC-E13).
+ * @type {null | { mountExperiences: () => void, unmountExperiences: () => void }}
+ */
+let experiencesView = null;
+
+/**
+ * Carga en curso de `js/experiences/experiencesView.js`, para no
+ * lanzar varias cargas a la vez.
+ * @type {null | Promise<boolean>}
+ */
+let experiencesViewLoading = null;
+
+/**
+ * True mientras la sección de experiencias está abierta. La visibilidad
+ * no depende del montaje: la vista se carga en diferido (T-E08) y la
+ * sección se abre con su esqueleto de HTML.
+ * @type {boolean}
+ */
+let experiencesActive = false;
+
+/**
+ * True mientras la vista de experiencias está montada. El montaje y el
+ * desmontaje van ligados a la visibilidad (UI-E01, AC-E13).
+ * @type {boolean}
+ */
+let experiencesMounted = false;
+
 // -------------------------------------------------------------
 // Máquina de estados
 // -------------------------------------------------------------
@@ -270,7 +327,7 @@ function renderAllowed(user) {
 
 /**
  * Identificador de una sección de categoría del shell.
- * @typedef {"movies" | "series" | "games" | "books" | "vinyls" | "wishlist"} SectionKind
+ * @typedef {"movies" | "series" | "games" | "books" | "vinyls" | "wishlist" | "experiences"} SectionKind
  */
 
 /**
@@ -285,6 +342,7 @@ const SECTION_LABELS = Object.freeze({
   books: "libros",
   vinyls: "vinilos",
   wishlist: "lista de deseos",
+  experiences: "experiencias",
 });
 
 /**
@@ -293,9 +351,10 @@ const SECTION_LABELS = Object.freeze({
  *
  * Una sección montada siempre está visible: el montaje y el
  * desmontaje van ligados a la visibilidad, así que basta con mirar
- * los indicadores de montaje. La lista de deseos es la excepción:
- * su vista se carga en diferido (T-W08) y la sección se abre con su
- * esqueleto de HTML, de modo que manda `wishlistActive`.
+ * los indicadores de montaje. La lista de deseos y la de experiencias
+ * son la excepción: su vista se carga en diferido (T-W08, T-E08) y la
+ * sección se abre con su esqueleto de HTML, de modo que mandan
+ * `wishlistActive` y `experiencesActive`.
  *
  * @returns {boolean}
  */
@@ -306,7 +365,8 @@ function isAnySectionVisible() {
     gamesMounted ||
     booksMounted ||
     vinylsMounted ||
-    wishlistActive
+    wishlistActive ||
+    experiencesActive
   );
 }
 
@@ -374,6 +434,77 @@ function showWishlistNotice(message) {
 }
 
 /**
+ * Carga en diferido la vista de experiencias.
+ *
+ * `js/experiences/experiencesView.js` todavía no existe (T-E08), así que
+ * la carga se hace con `import()` dinámico y su fallo se captura: el
+ * shell sigue funcionando y no se ensucia la consola (REQ-E09,
+ * AC-E13). El error se comunica al usuario con un aviso dentro de la
+ * sección (`#experiences-error`).
+ *
+ * @returns {Promise<boolean>} True si la vista queda disponible.
+ */
+function loadExperiencesView() {
+  if (experiencesView) return Promise.resolve(true);
+  if (!experiencesViewLoading) {
+    experiencesViewLoading = import("./experiences/experiencesView.js")
+      .then((module) => {
+        experiencesView = module;
+        return true;
+      })
+      .catch(() => {
+        // El módulo todavía no existe: se reintenta en la siguiente
+        // pulsación y el shell no se rompe.
+        experiencesViewLoading = null;
+        return false;
+      });
+  }
+  return experiencesViewLoading;
+}
+
+/**
+ * Monta la vista de experiencias. Solo se llama cuando su módulo ya
+ * está cargado (`experiencesView`).
+ * @returns {void}
+ */
+function mountExperiencesView() {
+  if (
+    !experiencesView ||
+    typeof experiencesView.mountExperiences !== "function"
+  ) {
+    throw new Error("La vista de experiencias no está cargada.");
+  }
+  experiencesView.mountExperiences();
+}
+
+/**
+ * Desmonta la vista de experiencias para cancelar sus suscripciones a
+ * Firestore y sus temporizadores.
+ * @returns {void}
+ */
+function unmountExperiencesView() {
+  if (
+    !experiencesView ||
+    typeof experiencesView.unmountExperiences !== "function"
+  ) {
+    return;
+  }
+  experiencesView.unmountExperiences();
+}
+
+/**
+ * Muestra u oculta el aviso general de la sección de experiencias
+ * (`#experiences-error`, `role="alert"`). "" lo oculta.
+ * @param {string} message Texto del aviso; "" lo oculta.
+ * @returns {void}
+ */
+function showExperiencesNotice(message) {
+  if (!experiencesError) return;
+  experiencesError.textContent = message;
+  experiencesError.hidden = !message;
+}
+
+/**
  * Monta la vista de una sección de categoría.
  *
  * Un fallo de montaje no debe romper el shell: se avisa por consola
@@ -394,8 +525,10 @@ function mountSection(kind) {
       mountBooks();
     } else if (kind === "vinyls") {
       mountVinyls();
-    } else {
+    } else if (kind === "wishlist") {
       mountWishlistView();
+    } else {
+      mountExperiencesView();
     }
     return true;
   } catch (error) {
@@ -423,8 +556,10 @@ function unmountSection(kind) {
       unmountBooks();
     } else if (kind === "vinyls") {
       unmountVinyls();
-    } else {
+    } else if (kind === "wishlist") {
       unmountWishlistView();
+    } else {
+      unmountExperiencesView();
     }
   } catch (error) {
     console.warn(`No se pudo desmontar la sección de ${SECTION_LABELS[kind]}.`, error);
@@ -438,12 +573,12 @@ function unmountSection(kind) {
  * estado vacío `#app-empty` (REQ-D3 MOD).
  *
  * Al mostrarse se monta la vista (`mountMovies` / `mountSeries` /
- * `mountGames` / `mountBooks` / `mountVinyls` / `mountWishlist`) y al
- * ocultarse se desmonta (`unmountMovies` / `unmountSeries` /
- * `unmountGames` / `unmountBooks` / `unmountVinyls` /
- * `unmountWishlist`). La vista de lista de deseos se carga en
- * diferido, así que su montaje puede completarse después de abrir la
- * sección (T-W08).
+ * `mountGames` / `mountBooks` / `mountVinyls` / `mountWishlist` /
+ * `mountExperiences`) y al ocultarse se desmonta (`unmountMovies` /
+ * `unmountSeries` / `unmountGames` / `unmountBooks` / `unmountVinyls` /
+ * `unmountWishlist` / `unmountExperiences`). Las vistas de lista de
+ * deseos y de experiencias se cargan en diferido, así que su montaje
+ * puede completarse después de abrir la sección (T-W08, T-E08).
  *
  * @param {SectionKind | null} kind Sección a mostrar; `null` pliega todas.
  * @returns {void}
@@ -455,6 +590,7 @@ function setActiveSection(kind) {
   const booksWanted = kind === "books";
   const vinylsWanted = kind === "vinyls";
   const wishlistWanted = kind === "wishlist";
+  const experiencesWanted = kind === "experiences";
 
   // --- Montaje y desmontaje -------------------------------------
   if (moviesWanted) {
@@ -524,6 +660,37 @@ function setActiveSection(kind) {
     }
   }
 
+  // La vista de experiencias se carga en diferido: mientras su módulo
+  // (`js/experiences/experiencesView.js`, T-E08) no esté disponible, la
+  // sección se abre igualmente con su esqueleto de HTML y el montaje
+  // ocurre en cuanto el módulo llega (UI-E01, AC-E13).
+  if (experiencesWanted) {
+    experiencesActive = true;
+    if (!experiencesMounted) {
+      if (experiencesView) {
+        experiencesMounted = mountSection("experiences");
+      } else {
+        void loadExperiencesView().then((available) => {
+          if (!available) {
+            showExperiencesNotice(
+              "La sección de experiencias todavía no está disponible.",
+            );
+            return;
+          }
+          if (!experiencesActive || experiencesMounted) return;
+          experiencesMounted = mountSection("experiences");
+          if (experiencesMounted) showExperiencesNotice("");
+        });
+      }
+    }
+  } else {
+    experiencesActive = false;
+    if (experiencesMounted) {
+      unmountSection("experiences");
+      experiencesMounted = false;
+    }
+  }
+
   // --- Visibilidad y `aria-expanded` ----------------------------
   // La sección solo queda visible si su vista está montada.
   const moviesShown = moviesWanted && moviesMounted;
@@ -534,6 +701,9 @@ function setActiveSection(kind) {
   // La lista de deseos se muestra en cuanto se abre: su vista puede
   // cargarse en diferido (T-W08).
   const wishlistShown = wishlistWanted;
+  // Las experiencias se muestran en cuanto se abren: su vista puede
+  // cargarse en diferido (T-E08).
+  const experiencesShown = experiencesWanted;
 
   if (moviesSection) moviesSection.hidden = !moviesShown;
   if (navMovies) navMovies.setAttribute("aria-expanded", moviesShown ? "true" : "false");
@@ -555,10 +725,24 @@ function setActiveSection(kind) {
     navWishlist.setAttribute("aria-expanded", wishlistShown ? "true" : "false");
   }
 
+  if (experiencesSection) experiencesSection.hidden = !experiencesShown;
+  if (navExperiences) {
+    navExperiences.setAttribute(
+      "aria-expanded",
+      experiencesShown ? "true" : "false",
+    );
+  }
+
+  // UI-E02: el botón «Modo Ruleta» solo es visible mientras la sección
+  // de experiencias está activa.
+  if (experiencesRouletteOpen) {
+    experiencesRouletteOpen.hidden = !experiencesShown;
+  }
+
   // REQ-D3 (MOD): `#app-empty` se oculta mientras `#movies-section`,
   // `#series-section`, `#games-section`, `#books-section`,
-  // `#vinyls-section` o `#wishlist-section` estén visibles y vuelve
-  // al plegarlas. Su texto no cambia.
+  // `#vinyls-section`, `#wishlist-section` o `#experiences-section`
+  // estén visibles y vuelve al plegarlas. Su texto no cambia.
   if (appEmpty) {
     appEmpty.hidden =
       moviesShown ||
@@ -566,7 +750,8 @@ function setActiveSection(kind) {
       gamesShown ||
       booksShown ||
       vinylsShown ||
-      wishlistShown;
+      wishlistShown ||
+      experiencesShown;
   }
 }
 
@@ -659,6 +844,18 @@ navWishlist?.addEventListener("click", () => {
   setActiveSection(isHidden ? "wishlist" : null);
 });
 
+// «Experiencias»: alterna la visibilidad de `#experiences-section` de
+// forma excluyente con `#movies-section`, `#series-section`,
+// `#games-section`, `#books-section`, `#vinyls-section` y
+// `#wishlist-section` (UI-E01, REQ-E09, REQ-D2 MOD, REQ-D3 MOD,
+// AC-E13).
+navExperiences?.addEventListener("click", () => {
+  const isHidden = experiencesSection
+    ? experiencesSection.hidden
+    : !experiencesActive;
+  setActiveSection(isHidden ? "experiences" : null);
+});
+
 // -------------------------------------------------------------
 // Observador de sesión
 // -------------------------------------------------------------
@@ -687,11 +884,13 @@ watchAuthState(async (user) => {
   // Cada sesión empieza con el estado vacío y las secciones de
   // categoría plegadas.
   resetSections();
-  // La vista de lista de deseos se carga en diferido: se adelanta la
-  // carga al iniciar la sesión para que la primera pulsación la
-  // encuentre lista. Si su módulo todavía no existe (T-W08), el
-  // fallo se ignora sin romper el shell ni la consola (AC-W14).
+  // Las vistas de lista de deseos y de experiencias se cargan en
+  // diferido: se adelanta la carga al iniciar la sesión para que la
+  // primera pulsación las encuentre listas. Si sus módulos todavía no
+  // existen (T-W08, T-E08), el fallo se ignora sin romper el shell ni
+  // la consola (AC-W14, AC-E13).
   void loadWishlistView();
+  void loadExperiencesView();
   renderAllowed(user);
   show("allowed");
 });

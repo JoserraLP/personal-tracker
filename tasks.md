@@ -911,7 +911,19 @@ cambio de repositorio es el export nuevo `syncSteamPlaytime`.
    T-E06=#219, T-E07=#220, T-E08=#221, T-E09=#222, T-E10=#234,
    T-E11=#223, T-E12=#224, T-E13=#225, T-E14=#226, T-E15=#227,
    T-E16=#228, T-E17=#229, T-E18=#230, T-E19=#231, T-E20=#232,
-   T-E21=#233. Las issues bloqueadas se liberan cerrando su dependencia.
+    T-E21=#233. Las issues bloqueadas se liberan cerrando su dependencia.
+- T-E01 (#214), T-E02 (#215) y T-E03 (#216) completadas (01/12/2026):
+  `js/experiences/experiencesState.js` (contrato 4.2, 11 exports, ALG-E01
+  con tolerancia legado, NFD, collator es-ES, ruleta con `random` inyectable
+  e import cruzado de `WORLD_COUNTRY_COUNT`),
+  `js/experiences/worldCountriesData.js` (249 ISO-2 con `nameEs` acentuado,
+  paths SVG simplificados equirectangulares 1000×500 con fallback para
+  microterritorios) y esqueleto de `#experiences-section` + cableado en
+  `js/app.js` (patrón wishlist: import dinámico con `catch` silencioso,
+  visibilidad del botón «Modo Ruleta» por sección). code-reviewer APPROVED;
+  qa PASS (BOM/tildes, `node --check`, imports y exports, 0 IDs
+  duplicados). Cerradas; liberadas #220 (T-E07) y #226 (T-E14) con
+  etiqueta `ready`. Commit local sin `git push`.
 - Delta `openspec/changes/wishlist/` aprobado (30/11/2026; auditoría T-W16
   APPROVED WITH FIXES, 5 hallazgos resueltos en la misma ronda): T-W01..T-W15
   añadidas a este fichero (estado `todo`) y en GitHub Issues con etiqueta
@@ -1217,7 +1229,7 @@ paralelizables T-W05, T-W06 y T-W10; T-W11 va tras T-W10 (reglas primero,
 Fuente de verdad: `openspec/changes/experiences/specs-delta.md` (namespace
 `*-E*`). Micro-tareas de 1–2 ficheros, un solo escritor por fichero,
 dependencias explícitas. Reflejo de `openspec/changes/experiences/tasks.md`
-(T-E01..T-E21, pendientes). Specs citadas por ID
+(T-E01..T-E21; T-E01..T-E03 done). Specs citadas por ID
 (`rg "REQ-E01" openspec/changes/experiences/`).
 T-E04→T-E05 comparten `js/experiences/experiencesRepository.js` y
 T-E08→T-E09→T-E10 comparten `js/experiences/experiencesView.js`: en cadena,
@@ -1229,9 +1241,9 @@ T-E12 (REQ-F2 MODIFIED).
 
 | Task | Owner | Files | Spec refs | Depends | Done when (resumen BDD) | Status |
 |---|---|---|---|---|---|---|
-| T-E01 | dev-backend | `js/experiences/experiencesState.js` | REQ-E09, REQ-E12, ALG-E01, ALG-E05..ALG-E09, DB-E03, D-E09 | — | Módulo puro con el contrato 4.2 exacto: `normalizeExperience`/`normalizeExperienceCategory` con todos los defectos de ALG-E01 (nunca `undefined`/`NaN`, tolerancia legado `done`/`date`/`description`), `computeDaysCount` inclusive (`end < start` ⇒ null), `isValidCategorySlug` (`^cat_[a-z0-9_]+$`), `filterExperiences` (estado/categoría/ticketStatus/query NFD sin tildes), `sortExperiences` (4 claves, nulos al final, collator es-ES, defecto recent/desc), `computeExperienceStats` (ALG-E06), `getVisitedCountryCodes`, `deriveCountrySummaries`, `computeRoulettePool` y `pickRandomExperience` con `random` inyectable | pendiente |
-| T-E02 | dev-backend | `js/experiences/worldCountriesData.js` | REQ-E06, D-E04, ALG-E08 | — | Datos puros sin red según el contrato 4.5: `WORLD_COUNTRIES` (~249 ISO-2 con `nameEs` en español acentuado y `flagUrl` flagcdn), `WORLD_COUNTRY_COUNT`, `WORLD_MAP_PATHS` (paths SVG por código), `getCountry` y `flagUrl`; sin dependencias ni build step, UTF-8 sin BOM | pendiente |
-| T-E03 | dev-frontend | `index.html`, `js/app.js` | REQ-E09, REQ-D2 (MOD), REQ-D3 (MOD), UI-E01, UI-E02, UI-E06, AC-E13 | — | Botón `#nav-experiences` «Experiencias» (`aria-expanded`/`aria-controls`), `#experiences-roulette-open` «Modo Ruleta» en el topbar y esqueleto completo de `#experiences-section` (pestañas Lista/Mapa y Países, IDs de UI-E01, 4 `<dialog>`, link a `css/experiences.css`); en `js/app.js` alternancia excluyente con las 6 secciones previas, `#app-empty` oculto/restaurado y visibilidad del botón de ruleta | pendiente |
+| T-E01 | dev-backend | `js/experiences/experiencesState.js` | REQ-E09, REQ-E12, ALG-E01, ALG-E05..ALG-E09, DB-E03, D-E09 | — | Módulo puro con el contrato 4.2 exacto: `normalizeExperience`/`normalizeExperienceCategory` con todos los defectos de ALG-E01 (nunca `undefined`/`NaN`, tolerancia legado `done`/`date`/`description`), `computeDaysCount` inclusive (`end < start` ⇒ null), `isValidCategorySlug` (`^cat_[a-z0-9_]+$`), `filterExperiences` (estado/categoría/ticketStatus/query NFD sin tildes), `sortExperiences` (4 claves, nulos al final, collator es-ES, defecto recent/desc), `computeExperienceStats` (ALG-E06), `getVisitedCountryCodes`, `deriveCountrySummaries`, `computeRoulettePool` y `pickRandomExperience` con `random` inyectable | done (code-reviewer APPROVED; qa: 11/11 exports del contrato 4.2, fechas inclusive, `end < start` ⇒ null, ruleta con `random` 0/0.999, UTF-8 sin BOM; import cruzado de `WORLD_COUNTRY_COUNT` con T-E02) |
+| T-E02 | dev-backend | `js/experiences/worldCountriesData.js` | REQ-E06, D-E04, ALG-E08 | — | Datos puros sin red según el contrato 4.5: `WORLD_COUNTRIES` (~249 ISO-2 con `nameEs` en español acentuado y `flagUrl` flagcdn), `WORLD_COUNTRY_COUNT`, `WORLD_MAP_PATHS` (paths SVG por código), `getCountry` y `flagUrl`; sin dependencias ni build step, UTF-8 sin BOM | done (249 entradas ISO-2, paths SVG simplificados equirectangulares 1000×500 con fallback para microterritorios; qa: BOM/tildes PASS, `node --check` OK) |
+| T-E03 | dev-frontend | `index.html`, `js/app.js` | REQ-E09, REQ-D2 (MOD), REQ-D3 (MOD), UI-E01, UI-E02, UI-E06, AC-E13 | — | Botón `#nav-experiences` «Experiencias» (`aria-expanded`/`aria-controls`), `#experiences-roulette-open` «Modo Ruleta» en el topbar y esqueleto completo de `#experiences-section` (pestañas Lista/Mapa y Países, IDs de UI-E01, 4 `<dialog>`, link a `css/experiences.css`); en `js/app.js` alternancia excluyente con las 6 secciones previas, `#app-empty` oculto/restaurado y visibilidad del botón de ruleta | done (16 IDs de UI-E01, 4 `<dialog>`, pestañas Lista/«Mapa y Países»; `js/app.js` con patrón wishlist: import dinámico con `catch` silencioso; qa: 0 IDs duplicados, `<meta charset>` primera etiqueta; waiver: `css/experiences.css` y `experiencesView.js` llegan con T-E07/T-E08) |
 | T-E04 | dev-backend | `js/experiences/experiencesRepository.js` | REQ-E01, REQ-E10, DB-E01, SEC-E03, ALG-E04, D-E01, D-E02 | — | Bloque Categorías del contrato 4.3: rutas `users/{uid}/experience_categories/{categoryId}` con `SESSION_EXPIRED` sin sesión (patrón SEC-V03); `seedExperienceCategories` idempotente con las 6 de DB-E01 (tildes exactas D-E02, 2ª pasada ⇒ 0 escrituras), `upsertExperienceCategory` validando slug sin escrituras si falla y rechazando ids de sistema, `renameExperienceCategory` y `deleteExperienceCategory` solo `isSystem:false` reasignando en `writeBatch` a `cat_challenges_other` con recuento | pendiente |
 | T-E05 | dev-backend | `js/experiences/experiencesRepository.js` | REQ-E02..REQ-E05, DB-E01..DB-E03, ALG-E01, ALG-E05, ALG-E07, ALG-E10, D-E03, D-E05, D-E06, D-E08, D-E09, D-E10, D-E11 | T-E04 | Bloque Experiencias del contrato 4.3: `listExperiences` híbrido ALG-E05 (solo las 3 consultas servidor de DB-E02), CRUD con defectos de DB-E01 y `modalType` denormalizado, `updatedAt` en cada escritura, validación rating 1-10 y Data URL ≤ 120·1024 bytes con rechazo en español (D-E10), `migrateLegacyExperiences` idempotente no destructivo (ALG-E10/D-E11) y `setExperienceStatus` (ALG-E07: reverso attended→ticket_bought, limpieza de rating según isRepeatable, invariante done⇒attended, no-op idempotente) | pendiente |
 | T-E06 | dev-frontend | `js/experiences/experiencesApiClient.js` | REQ-E03, REQ-E04, API-E01, API-E02, ALG-E02, ALG-E03, D-E07, Q-E01 | — | Contrato 4.4 exacto: `searchCities` Open-Meteo (`?name=…&count=6&language=es&format=json`, AbortSignal 8 s, `country_code` a mayúsculas, error tipado `GEOCODING_UNAVAILABLE` ⇒ fallback manual) + `toTravelData`; `searchArtists` vía `discogsBaseUrl()` reimportado de `js/vinyls/vinylsApiClient.js` (`type=artist&q=…`, filtro type=artist, máx. 8 dedupe, degradación a []) y `buildManualArtist`; `query < 2` ⇒ [] sin red; sin tocar `js/vinyls/*` ni `js/config.js` | pendiente |
