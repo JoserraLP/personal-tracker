@@ -908,10 +908,11 @@ cambio de repositorio es el export nuevo `syncSteamPlaytime`.
    para las tareas sin dependencias (T-E01, T-E02, T-E03, T-E04, T-E06, T-E11)
    y `blocked` para las dependientes. Mapa de issues (cambio `experiences`):
    T-E01=#214, T-E02=#215, T-E03=#216, T-E04=#217, T-E05=#218,
-   T-E06=#219, T-E07=#220, T-E08=#221, T-E09=#222, T-E10=#234,
-   T-E11=#223, T-E12=#224, T-E13=#225, T-E14=#226, T-E15=#227,
-   T-E16=#228, T-E17=#229, T-E18=#230, T-E19=#231, T-E20=#232,
+    T-E06=#219, T-E07=#220, T-E08=#221, T-E09=#222, T-E10=#234,
+    T-E11=#223, T-E12=#224, T-E13=#225, T-E14=#226, T-E15=#227,
+    T-E16=#228, T-E17=#229, T-E18=#230, T-E19=#231, T-E20=#232,
     T-E21=#233. Las issues bloqueadas se liberan cerrando su dependencia.
+    Liberadas tras el lote: #218 (T-E05) y #224 (T-E12) con etiqueta `ready`.
 - T-E01 (#214), T-E02 (#215) y T-E03 (#216) completadas (01/12/2026):
   `js/experiences/experiencesState.js` (contrato 4.2, 11 exports, ALG-E01
   con tolerancia legado, NFD, collator es-ES, ruleta con `random` inyectable
