@@ -303,6 +303,20 @@ service cloud.firestore {
         allow read, write: if isAllowedUser() && isOwner(userId);
       }
 
+      // Experience categories (Experiences tab, SEC-E02): physical path
+      // users/{uid}/experience_categories — same clean owner-only rule, no
+      // isValid*(); nulls and partial docs are never blocked (AC-E15).
+      // The preexisting match /experiences/{itemId} above stays untouched
+      // byte for byte (SEC-E01). No recursive wildcard needed — this
+      // collection has no subcollections.
+      // NOTE (T-V14 pattern): publication is MANUAL — Firebase console →
+      // Firestore Database → Reglas. `firebase deploy --only firestore:rules
+      // --dry-run` waived: no active project (same waiver as T-G14/T-B14/
+      // T-V14/T-W10); braces balanced and syntax checked locally.
+      match /experience_categories/{categoryId} {
+        allow read, write: if isAllowedUser() && isOwner(userId);
+      }
+
       // Las notificaciones son privadas: nadie más puede leerlas.
       match /notifications/{notifId} {
         allow read, write: if isAllowedUser() && isOwner(userId);
