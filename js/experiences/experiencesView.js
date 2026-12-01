@@ -32,11 +32,15 @@
 //   - ALG-E10: the idempotent legacy migration runs after the seed of
 //     the categories (D-E11).
 //
-// Scope of the next tasks of the chain (inert stubs, see the
-// `TODO(T-E09)` and `TODO(T-E10)` markers):
-//   - T-E09 (UI-E06, UI-E07, UI-E08, UI-E10, ALG-E06, ALG-E08): the
-//     «Mapa y Países» tab (SVG map, atlas of flags, country dialog and
-//     the statistics panel).
+// Scope of this task (T-E09):
+//   - REQ-E06, REQ-E07, UI-E06, UI-E07, UI-E08, UI-E10, ALG-E06,
+//     ALG-E08: the «Mapa y Países» tab (the SVG world map, the atlas
+//     of flags with its instant search and its «Todos / Visitados /
+//     Pendientes» filter, the detail dialog of a country with its
+//     clickable list of trips and the statistics panel).
+//
+// Scope of the next task of the chain (inert stub, see the
+// `TODO(T-E10)` marker):
 //   - T-E10 (UI-E02, UI-E09, ALG-E09): the «Modo Ruleta» dialog with
 //     its pool, animation and result.
 //
@@ -48,12 +52,17 @@
 
 import {
   computeDaysCount,
+  computeExperienceStats,
+  deriveCountrySummaries,
   filterExperiences,
+  getVisitedCountryCodes,
   isValidCategorySlug,
   normalizeExperience,
   normalizeExperienceCategory,
   sortExperiences,
 } from "./experiencesState.js";
+
+import { WORLD_COUNTRIES, WORLD_MAP_PATHS } from "./worldCountriesData.js";
 
 import {
   OTHER_CATEGORY_ID,
@@ -139,6 +148,20 @@ const SEARCH_DEBOUNCE_MS = 300;
 
 /** Debounce of the city and the artist searches (UI-E04). */
 const LOOKUP_DEBOUNCE_MS = 300;
+
+/** Debounce of the instant search of the atlas of flags (UI-E07, D-E08). */
+const FLAG_SEARCH_DEBOUNCE_MS = 300;
+
+/** Placeholder of the empty values of the statistics panel (UI-E10). */
+const EMPTY_VALUE = "—";
+
+/** Values of the filter of the atlas of flags (UI-E07). */
+const FLAG_FILTER_VALUES = new Set(["all", "visited", "pending"]);
+
+/** Canonical Spanish name and flag of every country (D-E04). */
+const COUNTRY_BY_CODE = new Map(
+  WORLD_COUNTRIES.map((country) => [country.code, country])
+);
 
 /** Minimum length of a free-text query (ALG-E02, ALG-E03). */
 const MIN_QUERY_LENGTH = 2;
@@ -333,9 +356,27 @@ const MESSAGES = Object.freeze({
   categoryDeleteSystem:
     "No se puede borrar una categoría del sistema.",
 
-  // Inert stubs of the next tasks.
-  mapPending:
-    "El mapa de países y el atlas de banderas llegarán en la próxima actualización.",
+  // Map, atlas of flags, country dialog and statistics
+  // (UI-E06, UI-E07, UI-E08, UI-E10).
+  flagsEmpty: "No hay países que coincidan con la búsqueda o el filtro.",
+  countryTripsOne: "1 viaje realizado",
+  countryTripsMany: "{count} viajes realizados",
+  countryDaysOne: "1 día",
+  countryDaysMany: "{count} días",
+  countryCompanions: "Compañeros",
+  statsTravelStatus: "{done} realizados · {pending} pendientes",
+  statsTravelCountries: "{count} países visitados ({percent}%)",
+  statsTravelCitiesOne: "1 ciudad",
+  statsTravelCitiesMany: "{count} ciudades",
+  statsTravelDaysOne: "1 día",
+  statsTravelDaysMany: "{count} días",
+  statsTravelTopCountry: "País más visitado: {name}",
+  statsConcertsStatus:
+    "{attended} asistidos · {pending} pendientes ({withTicket} con entrada · {withoutTicket} sin entrada)",
+  statsTopArtist: "Artista más visto: {name}",
+  statsTicketsCost: "{amount} en entradas",
+
+  // Inert stub of the next task.
   roulettePending:
     "El Modo Ruleta llegará en la próxima actualización.",
 });
@@ -364,6 +405,21 @@ let artistChipScope = [];
 
 /** @type {Array<() => void>} */
 let categoryScope = [];
+
+/** @type {Map<string, Element>} Paths of the world map, by ISO-2 code. */
+let mapPaths = new Map();
+
+/** Signature of the last atlas render (it avoids rebuilding it). */
+let atlasSignature = "";
+
+/** Normalized query of the instant search of the atlas (UI-E07). */
+let flagQuery = "";
+
+/** Filter of the atlas of flags: «all», «visited» or «pending». */
+let flagFilter = "all";
+
+/** Guard token of the search of the atlas of flags. */
+let flagToken = 0;
 
 /** @type {Array<ReturnType<typeof normalizeExperience>>} */
 let experiences = [];
@@ -410,6 +466,9 @@ let debouncedCitySearch = null;
 
 /** @type {null | ((...args: any[]) => void) & { cancel: () => void }} */
 let debouncedArtistSearch = null;
+
+/** @type {null | ((...args: any[]) => void) & { cancel: () => void }} */
+let debouncedFlagSearch = null;
 
 /* ------------------------------------------------------------------ */
 /* DOM helpers                                                         */
@@ -785,6 +844,20 @@ function fillCount(template, count) {
   return template.replace("{count}", String(count));
 }
 
+/**
+ * Replaces the `{key}` placeholders of a message.
+ * @param {string} template
+ * @param {Record<string, string|number>} values
+ * @returns {string}
+ */
+function fillMessage(template, values) {
+  let text = template;
+  for (const key of Object.keys(values)) {
+    text = text.replace(`{${key}}`, String(values[key]));
+  }
+  return text;
+}
+
 /* ------------------------------------------------------------------ */
 /* Element cache                                                       */
 /* ------------------------------------------------------------------ */
@@ -823,6 +896,34 @@ function cacheElements() {
   els.tabMap = byId("experiences-tab-map");
   els.panelList = byId("experiences-panel-list");
   els.panelMap = byId("experiences-panel-map");
+
+  // Map and atlas of flags (UI-E06, UI-E07).
+  els.mapSvg = byId("experiences-map-svg");
+  els.flags = byId("experiences-flags");
+  els.flagSearch = byId("experiences-flag-search");
+  els.flagFilter = byId("experiences-flag-filter");
+
+  // Country dialog (UI-E08).
+  els.countryDialog = byId("experiences-country-dialog");
+  els.countryDialogTitle = byId("experiences-country-dialog-title");
+  els.countryFlag = byId("experiences-country-flag");
+  els.countryName = byId("experiences-country-name");
+  els.countryTrips = byId("experiences-country-trips");
+  els.countryDays = byId("experiences-country-days");
+  els.countryCost = byId("experiences-country-cost");
+  els.countryCities = byId("experiences-country-cities");
+  els.countryList = byId("experiences-country-list");
+  els.countryClose = byId("experiences-country-close");
+
+  // Statistics panel (UI-E10).
+  els.statsTravelStatus = byId("experiences-stats-travel-status");
+  els.statsTravelCountries = byId("experiences-stats-travel-countries");
+  els.statsTravelCities = byId("experiences-stats-travel-cities");
+  els.statsTravelDays = byId("experiences-stats-travel-days");
+  els.statsTravelTopCountry = byId("experiences-stats-travel-top-country");
+  els.statsConcertsStatus = byId("experiences-stats-concerts-status");
+  els.statsConcertsTopArtist = byId("experiences-stats-concerts-top-artist");
+  els.statsConcertsCost = byId("experiences-stats-concerts-cost");
 
   // Experience dialog (UI-E04).
   els.experienceDialog = byId("experience-dialog");
@@ -1306,12 +1407,15 @@ function cardDatesText(experience) {
 
 /**
  * Paints the whole list: the cards, the counter and the empty state.
+ * The «Mapa y Países» tab is repainted too, so the map, the atlas and
+ * the statistics follow the data (UI-E06, UI-E07, UI-E10).
  */
 function render() {
   const visible = visibleExperiences();
   renderCards(visible);
   renderCount(visible.length);
   renderEmptyState(visible.length);
+  renderMapTab();
 }
 
 /* ------------------------------------------------------------------ */
@@ -1467,18 +1571,526 @@ function setupTabs() {
   }
 }
 
+/* ------------------------------------------------------------------ */
+/* «Mapa y Países»: mapa, atlas de banderas, detalle de país y          */
+/* estadísticas (UI-E06, UI-E07, UI-E08, UI-E10, ALG-E06, ALG-E08)      */
+/* ------------------------------------------------------------------ */
+
 /**
- * Inert stub of the «Mapa y Países» tab (T-E09).
+ * Creates an element of the SVG namespace. Falls back to
+ * `document.createElement` when the environment does not expose
+ * `createElementNS` (the test harnesses of the repo).
+ * @param {string} tag
+ * @returns {Element}
+ */
+function createSvgElement(tag) {
+  const namespace = "http://www.w3.org/2000/svg";
+  if (
+    typeof document !== "undefined" &&
+    typeof document.createElementNS === "function"
+  ) {
+    return document.createElementNS(namespace, tag);
+  }
+  return document.createElement(tag);
+}
+
+/**
+ * Writes the class names of a node and keeps its `classList` in sync
+ * (the nodes of the SVG have no usable `className` in every browser).
+ * @param {Element|null} node
+ * @param {string[]} names Class names to write.
+ * @param {string[]} [managed] Class names owned by the view: they are
+ * removed before the new ones are written.
+ */
+function writeClassNames(node, names, managed = []) {
+  if (!node) return;
+  const list = names.filter((name) => name !== "");
+
+  const classList = node.classList;
+  if (classList && typeof classList.remove === "function") {
+    for (const name of managed) classList.remove(name);
+  }
+  if (classList && typeof classList.add === "function") {
+    for (const name of list) classList.add(name);
+  }
+  if (typeof node.setAttribute === "function") {
+    node.setAttribute("class", list.join(" "));
+  }
+}
+
+/**
+ * Normalizes a text for the instant searches of the section: NFD
+ * without diacritics, lowercase and trimmed (the criterion of
+ * ALG-E05).
+ * @param {unknown} value
+ * @returns {string}
+ */
+function normalizeSearchText(value) {
+  return String(value ?? "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .trim();
+}
+
+/**
+ * Canonical Spanish name of a country (its code when it is unknown).
+ * @param {string} code
+ * @returns {string}
+ */
+function countryName(code) {
+  const normalized = trimmedText(code).toUpperCase();
+  const country = COUNTRY_BY_CODE.get(normalized);
+  return country ? country.nameEs : normalized;
+}
+
+/**
+ * ISO-2 codes of the visited countries (ALG-E08): the travels done
+ * with a non-null `countryCode`.
+ * @returns {Set<string>}
+ */
+function visitedCountryCodes() {
+  return new Set(getVisitedCountryCodes(experiences));
+}
+
+/**
+ * Paints the world map: one `<path data-country="XX">` per country of
+ * `WORLD_MAP_PATHS`. The visited ones carry the `.is-visited` class and
+ * the rest `aria-disabled="true"` (UI-E06, AC-E08).
+ * @param {Set<string>} visited
+ */
+function renderWorldMap(visited) {
+  const svg = els.mapSvg;
+  if (!svg) return;
+
+  // The paths never change: they are created once and only their
+  // classes and their state are refreshed.
+  if (mapPaths.size === 0) {
+    clearNode(svg);
+    for (const code of Object.keys(WORLD_MAP_PATHS)) {
+      const path = createSvgElement("path");
+      path.setAttribute("d", String(WORLD_MAP_PATHS[code] ?? ""));
+      path.setAttribute("data-country", code);
+      svg.appendChild(path);
+      mapPaths.set(code, path);
+    }
+  }
+
+  for (const [code, path] of mapPaths) {
+    const isVisited = visited.has(code);
+    writeClassNames(path, isVisited ? ["is-visited"] : [], ["is-visited"]);
+
+    if (isVisited) {
+      path.removeAttribute("aria-disabled");
+      path.setAttribute("tabindex", "0");
+      path.setAttribute("role", "button");
+      path.setAttribute("aria-label", countryName(code));
+    } else {
+      path.setAttribute("aria-disabled", "true");
+      path.removeAttribute("tabindex");
+      path.removeAttribute("role");
+      path.removeAttribute("aria-label");
+    }
+  }
+}
+
+/**
+ * Creates an entry of the atlas of flags (UI-E07). The visited ones
+ * carry `.flag--visited` and the rest `.flag--unvisited` with
+ * `aria-disabled="true"` (AC-E08).
+ * @param {{ code: string, nameEs: string, flagUrl: string }} country
+ * @param {boolean} isVisited
+ * @returns {HTMLElement}
+ */
+function createFlagEntry(country, isVisited) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.dataset.countryCode = country.code;
+  writeClassNames(
+    button,
+    isVisited
+      ? ["experiences-flag", "flag--visited"]
+      : ["experiences-flag", "flag--unvisited"],
+    ["flag--visited", "flag--unvisited"]
+  );
+
+  const image = document.createElement("img");
+  image.alt = "";
+  image.loading = "lazy";
+  image.src = country.flagUrl;
+  writeClassNames(image, isVisited ? ["flag--visited"] : ["flag--unvisited"], [
+    "flag--visited",
+    "flag--unvisited",
+  ]);
+
+  button.appendChild(image);
+  button.appendChild(
+    createTextElement("span", country.nameEs, "experiences-flag__name")
+  );
+
+  // The flags of the countries that were not visited never open the
+  // detail of the country (UI-E07, AC-E08).
+  if (!isVisited) {
+    button.setAttribute("aria-disabled", "true");
+  }
+
+  return button;
+}
+
+/**
+ * Paints the atlas of flags with its instant search and its «Todos /
+ * Visitados / Pendientes» filter (UI-E07, AC-E08).
+ * @param {Set<string>} visited
+ */
+function renderAtlas(visited) {
+  const container = els.flags;
+  if (!container) return;
+
+  const signature = `${flagQuery}|${flagFilter}|${[...visited].join(",")}`;
+  if (signature === atlasSignature) return;
+  atlasSignature = signature;
+
+  clearNode(container);
+
+  let shown = 0;
+  for (const country of WORLD_COUNTRIES) {
+    const isVisited = visited.has(country.code);
+
+    if (flagFilter === "visited" && !isVisited) continue;
+    if (flagFilter === "pending" && isVisited) continue;
+    if (
+      flagQuery !== "" &&
+      !normalizeSearchText(country.nameEs).includes(flagQuery)
+    ) {
+      continue;
+    }
+
+    container.appendChild(createFlagEntry(country, isVisited));
+    shown += 1;
+  }
+
+  if (shown === 0) {
+    container.appendChild(
+      createTextElement("p", MESSAGES.flagsEmpty, "experiences-empty")
+    );
+  }
+}
+
+/**
+ * Paints the statistics panel of the section (UI-E10, ALG-E06).
  *
- * TODO(T-E09): render `WORLD_MAP_PATHS` inside `#experiences-map-svg`
- * with the `.is-visited` class of the visited countries, the atlas of
- * flags with its search and its «Todos / Visitados / Pendientes»
- * filter, the `#experiences-country-dialog` with its clickable list of
- * trips and the `#experiences-stats` panel (UI-E06, UI-E07, UI-E08,
- * UI-E10, ALG-E06, ALG-E08, AC-E08, AC-E09, AC-E10, AC-E11).
+ * Every total comes from the pure helpers of `experiencesState.js` and
+ * every amount is formatted the `es-ES` way. The two blocks have their
+ * own axis (UI-E10): the trips block counts the travels and the
+ * concerts block the concerts, so a list with only one of them shows
+ * the zeros of the other one instead of an empty panel.
+ */
+function renderStats() {
+  const stats = computeExperienceStats(experiences);
+
+  setText(
+    els.statsTravelStatus,
+    fillMessage(MESSAGES.statsTravelStatus, {
+      done: stats.travel.done,
+      pending: stats.travel.pending,
+    })
+  );
+
+  setText(
+    els.statsTravelCountries,
+    fillMessage(MESSAGES.statsTravelCountries, {
+      count: stats.travel.countriesVisited,
+      percent: stats.travel.worldPercent,
+    })
+  );
+
+  setText(
+    els.statsTravelCities,
+    stats.travel.distinctCities === 1
+      ? MESSAGES.statsTravelCitiesOne
+      : fillMessage(MESSAGES.statsTravelCitiesMany, {
+          count: stats.travel.distinctCities,
+        })
+  );
+
+  setText(
+    els.statsTravelDays,
+    stats.travel.totalDays === 1
+      ? MESSAGES.statsTravelDaysOne
+      : fillMessage(MESSAGES.statsTravelDaysMany, {
+          count: stats.travel.totalDays,
+        })
+  );
+
+  // The most visited country only exists when a country was visited.
+  const topCountry = stats.travel.topCountry;
+  setText(
+    els.statsTravelTopCountry,
+    topCountry === null
+      ? EMPTY_VALUE
+      : fillMessage(MESSAGES.statsTravelTopCountry, {
+          name: countryName(topCountry.code) || topCountry.nameEs,
+        })
+  );
+
+  setText(
+    els.statsConcertsStatus,
+    fillMessage(MESSAGES.statsConcertsStatus, {
+      attended: stats.concerts.attended,
+      pending: stats.concerts.pending,
+      withTicket: stats.concerts.pendingWithTicket,
+      withoutTicket: stats.concerts.pendingWithoutTicket,
+    })
+  );
+
+  // The most seen artist only exists when a concert was attended.
+  const topArtist = stats.concerts.topArtist;
+  setText(
+    els.statsConcertsTopArtist,
+    topArtist === null
+      ? EMPTY_VALUE
+      : fillMessage(MESSAGES.statsTopArtist, { name: topArtist.name })
+  );
+
+  setText(
+    els.statsConcertsCost,
+    fillMessage(MESSAGES.statsTicketsCost, {
+      amount: formatCurrency(stats.concerts.ticketsCost),
+    })
+  );
+}
+
+/**
+ * Repaints the «Mapa y Países» tab: the world map, the atlas of flags
+ * and the statistics panel (UI-E06, UI-E07, UI-E10).
  */
 function renderMapTab() {
-  showStatus(MESSAGES.mapPending);
+  const visited = visitedCountryCodes();
+  renderWorldMap(visited);
+  renderAtlas(visited);
+  renderStats();
+}
+
+/**
+ * Dates of a trip of the country detail: the range of its travel or
+ * its single date.
+ * @param {ReturnType<typeof normalizeExperience>} experience
+ * @returns {string}
+ */
+function tripDatesText(experience) {
+  const start = formatDate(experience.startDate);
+  const end = formatDate(experience.endDate);
+  if (start !== "" && end !== "") return `${start} - ${end}`;
+  if (start !== "") return start;
+  if (end !== "") return end;
+  return "";
+}
+
+/**
+ * Creates a row of the clickable list of the trips of a country
+ * (UI-E08, AC-E09): title, city, dates, companions, rating and photo.
+ * @param {ReturnType<typeof normalizeExperience>} experience
+ * @returns {HTMLElement}
+ */
+function createCountryTripRow(experience) {
+  const item = document.createElement("li");
+
+  const button = document.createElement("button");
+  button.type = "button";
+  button.dataset.countryAction = "experience";
+  button.dataset.experienceId = experience.id;
+
+  button.appendChild(
+    createTextElement("span", experience.title, "experiences-country__title")
+  );
+
+  const travel = experience.travelData || {};
+  const parts = [];
+  if (travel.city) parts.push(travel.city);
+  const dates = tripDatesText(experience);
+  if (dates !== "") parts.push(dates);
+  if (experience.companions) {
+    parts.push(`${MESSAGES.countryCompanions}: ${experience.companions}`);
+  }
+  if (experience.status === "done" && experience.rating !== null) {
+    parts.push(`${experience.rating}/10`);
+  }
+  button.appendChild(
+    createTextElement("span", parts.join(" · "), "experiences-country__meta")
+  );
+
+  if (experience.imageUrl) {
+    const photo = document.createElement("img");
+    photo.alt = "";
+    photo.loading = "lazy";
+    photo.setAttribute("width", "72");
+    photo.setAttribute("height", "48");
+    photo.src = experience.imageUrl;
+    photo.addEventListener("error", () => {
+      photo.removeAttribute("src");
+      photo.dataset.missing = "true";
+    });
+    button.appendChild(photo);
+  }
+
+  item.appendChild(button);
+  return item;
+}
+
+/**
+ * Opens the detail of a country: its flag in color, its name in
+ * Spanish, its totals and the clickable list of its trips (UI-E08,
+ * AC-E09).
+ * @param {string} code ISO-2 code of the country.
+ */
+function openCountryDialog(code) {
+  const countryCode = trimmedText(code).toUpperCase();
+  if (countryCode === "") return;
+
+  const summary = deriveCountrySummaries(experiences, WORLD_COUNTRIES).find(
+    (entry) => entry.code === countryCode
+  );
+  if (!summary) return;
+
+  if (els.countryFlag) {
+    els.countryFlag.src = summary.flagUrl;
+    els.countryFlag.alt = summary.nameEs;
+    els.countryFlag.hidden = false;
+  }
+
+  setText(els.countryName, summary.nameEs);
+  setText(
+    els.countryTrips,
+    summary.tripCount === 1
+      ? MESSAGES.countryTripsOne
+      : fillCount(MESSAGES.countryTripsMany, summary.tripCount)
+  );
+  setText(
+    els.countryDays,
+    summary.totalDays === 1
+      ? MESSAGES.countryDaysOne
+      : fillCount(MESSAGES.countryDaysMany, summary.totalDays)
+  );
+  setText(els.countryCost, formatCurrency(summary.totalCost));
+
+  if (els.countryCities) {
+    clearNode(els.countryCities);
+    for (const city of summary.cities) {
+      els.countryCities.appendChild(
+        createTextElement("li", city, "experiences-country__city")
+      );
+    }
+  }
+
+  if (els.countryList) {
+    clearNode(els.countryList);
+    for (const experience of summary.experiences) {
+      els.countryList.appendChild(createCountryTripRow(experience));
+    }
+  }
+
+  openDialog(els.countryDialog);
+  if (
+    els.countryDialogTitle &&
+    typeof els.countryDialogTitle.focus === "function"
+  ) {
+    els.countryDialogTitle.focus();
+  }
+}
+
+/**
+ * ISO-2 code of the country of a delegated event: the map paths use
+ * `data-country` and the flags of the atlas `data-country-code`.
+ * @param {Event} event
+ * @param {HTMLElement|null} container
+ * @param {string} [attribute]
+ * @returns {string}
+ */
+function eventCountryCode(event, container, attribute = "data-country") {
+  const target = event && event.target ? event.target : null;
+  if (!target || typeof target.closest !== "function") return "";
+  const node = target.closest(`[${attribute}]`);
+  if (!node || !container || !container.contains(node)) return "";
+  const dataset = node.dataset || {};
+  const raw = attribute === "data-country" ? dataset.country : dataset.countryCode;
+  return trimmedText(raw).toUpperCase();
+}
+
+/**
+ * Wires the «Mapa y Países» tab: the map, the atlas of flags with its
+ * instant search (300 ms debounce and token guard) and its filter,
+ * and the detail dialog of a country (UI-E06, UI-E07, UI-E08).
+ */
+function setupMapTab() {
+  debouncedFlagSearch = debounce((token) => {
+    // A newer search always wins: the pending answer is discarded.
+    if (token !== flagToken) return;
+    renderAtlas(visitedCountryCodes());
+  }, FLAG_SEARCH_DEBOUNCE_MS);
+
+  if (els.flagSearch) {
+    on(els.flagSearch, "input", () => {
+      flagQuery = normalizeSearchText(controlValue(els.flagSearch));
+      flagToken += 1;
+      if (debouncedFlagSearch) debouncedFlagSearch(flagToken);
+    });
+  }
+
+  if (els.flagFilter) {
+    on(els.flagFilter, "change", () => {
+      const value = controlValue(els.flagFilter);
+      flagFilter = FLAG_FILTER_VALUES.has(value) ? value : "all";
+      renderAtlas(visitedCountryCodes());
+    });
+  }
+
+  if (els.mapSvg) {
+    on(els.mapSvg, "click", (event) => {
+      const code = eventCountryCode(event, els.mapSvg);
+      if (code === "") return;
+      if (!visitedCountryCodes().has(code)) return;
+      openCountryDialog(code);
+    });
+
+    on(els.mapSvg, "keydown", (event) => {
+      const key = event && event.key ? String(event.key) : "";
+      if (key !== "Enter" && key !== " ") return;
+      const code = eventCountryCode(event, els.mapSvg);
+      if (code === "") return;
+      if (!visitedCountryCodes().has(code)) return;
+      if (typeof event.preventDefault === "function") event.preventDefault();
+      openCountryDialog(code);
+    });
+  }
+
+  if (els.flags) {
+    on(els.flags, "click", (event) => {
+      const code = eventCountryCode(event, els.flags, "data-country-code");
+      if (code === "") return;
+      // The flags of the countries that were not visited never open
+      // the detail of the country (UI-E07, AC-E08).
+      if (!visitedCountryCodes().has(code)) return;
+      openCountryDialog(code);
+    });
+  }
+
+  if (els.countryList) {
+    on(els.countryList, "click", (event) => {
+      const target = event && event.target ? event.target : null;
+      if (!target || typeof target.closest !== "function") return;
+      const button = target.closest("[data-country-action]");
+      if (!button || !els.countryList.contains(button)) return;
+      const id = button.dataset.experienceId || "";
+      const experience = experiences.find((entry) => entry.id === id);
+      if (!experience) return;
+      closeDialog(els.countryDialog);
+      openExperienceDialog(experience);
+    });
+  }
+
+  if (els.countryClose) {
+    on(els.countryClose, "click", () => closeDialog(els.countryDialog));
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -3333,11 +3945,16 @@ export function mountExperiences() {
   originalExperience = null;
   draft = createDraft();
   manualCityVisible = false;
+  mapPaths = new Map();
+  atlasSignature = "";
+  flagQuery = "";
+  flagFilter = "all";
 
   // A new mount invalidates the answers of the previous one.
   viewToken += 1;
   cityToken += 1;
   artistToken += 1;
+  flagToken += 1;
 
   // `debouncedSearch` is created by `setupSearch()`: it must exist only
   // once, otherwise a pending timer would survive its replacement.
@@ -3354,9 +3971,15 @@ export function mountExperiences() {
     void runArtistSearch();
   }, LOOKUP_DEBOUNCE_MS);
 
+  if (debouncedFlagSearch && typeof debouncedFlagSearch.cancel === "function") {
+    debouncedFlagSearch.cancel();
+  }
+  debouncedFlagSearch = null;
+
   setupSearch();
   setupFilters();
   setupTabs();
+  setupMapTab();
   setupExperienceDialog();
   setupCategoryDialog();
   setupActions();
@@ -3391,9 +4014,13 @@ export function unmountExperiences() {
   ) {
     debouncedArtistSearch.cancel();
   }
+  if (debouncedFlagSearch && typeof debouncedFlagSearch.cancel === "function") {
+    debouncedFlagSearch.cancel();
+  }
   debouncedSearch = null;
   debouncedCitySearch = null;
   debouncedArtistSearch = null;
+  debouncedFlagSearch = null;
 
   disposeScope(cleanups);
   disposeScope(formScope);
@@ -3412,6 +4039,12 @@ export function unmountExperiences() {
   clearNode(els.list);
   clearNode(els.experienceFields);
   clearNode(els.categoryList);
+  clearNode(els.mapSvg);
+  clearNode(els.flags);
+  mapPaths = new Map();
+  atlasSignature = "";
+  flagQuery = "";
+  flagFilter = "all";
   if (els.empty) els.empty.hidden = true;
   if (els.count) els.count.textContent = MESSAGES.countMany.replace("{count}", "0");
   setMessage(els.error, "");
@@ -3435,8 +4068,10 @@ export function unmountExperiences() {
   viewToken += 1;
   cityToken += 1;
   artistToken += 1;
+  flagToken += 1;
 
   closeDialog(els.experienceDialog);
   closeDialog(els.categoryDialog);
+  closeDialog(els.countryDialog);
   closeDialog(els.rouletteDialog);
 }
