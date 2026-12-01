@@ -73,6 +73,7 @@ export interface WishlistItem {
   purchasedAt: string | null; // YYYY-MM-DD al marcar comprado
   addedAt: string;            // ISO, inmutable
   updatedAt: string;          // ISO, se renueva en cada escritura
+  titleNormalized: string;    // derivado, no persistido: ALG-W01 lo recalcula (NFD sin marcas, minúsculas); lo consumen filtros y orden
 }
 ```
 
@@ -179,7 +180,7 @@ define errores nuevos: los errores de cada biblioteca se capturan con
 | ALG-W03 | `markWishlistItemPurchased(uid, itemId)` | **Idempotente**: si el ítem ya está `status:"purchased"` ⇒ `{ promoted:false, … }` sin ninguna escritura. Si no, escribe en el ítem `{ status:"purchased", purchasedAt: hoy, updatedAt }`. Después, si `sourceLibrary`/`sourceId` existen: `getDoc` del objeto real; si ya está en la biblioteca (vinilo `ownershipStatus=="owned"`, juego o libro `owned==true`) ⇒ `targetAlreadyOwned:true` y **cero escrituras** en la biblioteca; si no, `updateDoc` con exactamente: vinilos `{ ownershipStatus:"owned", acquiredAt: acquiredAt existente o hoy, purchasePrice: item.price (solo si item.price != null), coverUrl: item.coverUrl (solo si item.coverUrl != null), updatedAt }`; juegos `{ owned:true, status:"backlog", coverUrl si procede, updatedAt }`; libros `{ owned:true, status:"to_read", coverUrl si procede, updatedAt }`. Nunca se crean docs nuevos en las bibliotecas ni se tocan otros campos (D-W03) |
 | ALG-W04 | `searchWishlistCatalogs(query)` | Con `query.trim().length < 2` ⇒ `[]` sin red. Ejecuta en paralelo `Promise.allSettled([ searchVinyls(q), searchGames(q), searchBooks(q) ])`; cada resultado se mapea a `WishlistCatalogSuggestion` con `library`, `externalId`, `title`, `subtitle` (artista/plataforma/autor), `coverUrl` y `catalogUrl` del item de origen; los rechazos se omiten sin log de error rompiente (AC-W06). No mantiene caché propia: cada cliente tiene la suya (D-W06) |
 | ALG-W05 | Filtros, orden y stats (puros) | `filterWishlistItems`: estado, categoría (igualdad), prioridad (igualdad), `query` sobre `title`+`description` con `titleNormalized`/NFD sin tildes. `sortWishlistItems`: `addedAt DESC`, `price DESC` (nulos al final), `priority DESC` (`high > normal > low`), `title ASC` con `Intl.Collator("es-ES")`; si `dir` no se pasa, `desc` para `addedAt`/`price`/`priority` y `asc` para `title`; desempate estable por `title` ASC. `computeWishlistStats`: sumas sobre `price != null` agrupadas por `status`; dinero formateado con `Intl.NumberFormat("es-ES", { style:"currency", currency:"EUR" })`. `deriveWishlistPrintSnapshot`: agrupa los pendientes por `categoryId` (sección al final para `cat_other` y para categorías vacías no se emite sección) y calcula el subtotal por sección |
-| ALG-W06 | `seedWishlistCategories(uid)` | Idempotente: lee las categorías existentes y crea solo las de la tabla DB-W01 que falten con `setDoc(doc(id), …)`; nunca modifica ni borra las existentes (ni las personalizadas). Segunda ejecución ⇒ 0 escrituras |
+| ALG-W06 | `seedWishlistCategories(uid)` | Idempotente: lee las categorías existentes y crea solo las de la tabla DB-W01 que falten con `setDoc(doc(id), …)`; después invoca `renameLegacyGamesCategory` (D-W02: crea `cat_games`, reasigna los ítems de `cat_juegos` y borra el doc antiguo, no-op en ejecuciones posteriores); fuera del rename, nunca modifica ni borra las existentes (ni las personalizadas). Segunda ejecución ⇒ 0 escrituras |
 | ALG-W07 | Validación de slug (alta desde la web) | `upsertWishlistCategory`: el `id` debe cumplir `^cat_[a-z0-9_]+$` (inglés, minúsculas, sin tildes ni espacios); si no, `throw` con aviso en español y **cero escrituras** (AC-W02). Si el id ya existe y es de sistema (`isSystem:true`) ⇒ aviso «Ese identificador pertenece a una categoría del sistema» sin sobrescribir. Si existe y es personalizada (`isSystem:false`), o no existe, la llamada hace **upsert**: crea el doc o actualiza `nameEs`/`color`/`icon` + `updatedAt`, dejando intactos el resto de campos |
 
 ## 9. Decisiones
@@ -218,6 +219,6 @@ define errores nuevos: los errores de cada biblioteca se capturan con
 
 | ID | Especificación |
 |---|---|
-| NFR-W01 | Todos los ficheros nuevos en UTF-8 sin BOM con tildes/enes correctas; `npm test` no se rompe; sin dependencias nuevas |
+| NFR-W01 | Todos los ficheros nuevos en UTF-8 sin BOM con tildes/enes correctas; `npm test` no se rompe; sin dependencias nuevas. Tarea propietaria: aplicada fila a fila por T-W01..T-W15 y verificada al cierre por T-W16 |
 | Q-W01 | Firmas reutilizadas verificadas en el repo: `searchVinyls(query)` (API-V01), `searchGames(query, page = DEFAULT_PAGE)`/`searchRawgGames(query, page = 1)` (API-G01) y `searchBooks(query)` (API-B01). Si una firma difiere al implementar, se adapta en `wishlistSearch.js` sin tocar la biblioteca |
 | Q-W02 | Índices: si falta alguno al desplegar, Firestore lo indica en el error de consulta; los 4 de DB-W02 cubren las combinaciones filtro+orden de la vista |
