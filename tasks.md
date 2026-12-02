@@ -1047,6 +1047,7 @@ cambio de repositorio es el export nuevo `syncSteamPlaytime`.
    Delta `wishlist` completo: T-W01..T-W15 `done`, issues #199-#213 cerradas,
    reglas e índices desplegados y verificados por el usuario con
    `--project personal-tracker-e0783`. Commit y push de cierre.
+- Delta `experiences` completado: T-E01..T-E21 `done` en las dos tablas; QA 77/77 en `tests/experiences/` y 44/44 en regresión `tests/wishlist/`; auditoría T-E21 (#233) APPROVED tras 2 rondas (3 MINOR + 1 LOW en ronda 1, aplicados o descartados como falso positivo; ronda 2 PASS en AC-E15/AC-E16/AC-E18 y un escritor por fichero; 2 LOW de documentación resueltos en el cierre); issues #214-#234 cerradas.
 
 ## Cambio «dlc-rawg-resolve» (DLCs por título) — delta en curso
 

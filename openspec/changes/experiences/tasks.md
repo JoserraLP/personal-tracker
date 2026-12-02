@@ -29,7 +29,7 @@ aprobar el spec (puerta humana).
 | T-E17 | qa-engineer | `tests/experiences/ac-e13-nav-experiences.test.mjs` | REQ-E11, AC-E13, REQ-D2 (MOD), REQ-D3 (MOD) | T-E08 | Suite de navegación (patrón `ac-w14-nav-wishlist.test.mjs`): `#nav-experiences` presente con «Experiencias», sección excluyente con las 6 previas, `#app-empty` oculto, botón «Modo Ruleta» presente en el topbar y sin imports rotos | done (7/7 en verde: exclusividad con las 6 secciones previas, `#app-empty` restaurado con texto intacto, `aria-expanded` sincronizado, `#experiences-roulette-open` «Modo Ruleta» presente, exclusividad cruzada con `#nav-movies` y 0 errores de consola; 1 ronda de fixes (2 LOW: anclaje en el `<button` real y filtro de ruido solo para mensajes con prefijo `ExperimentalWarning:`); code-reviewer APPROVED; issue #229 cerrada) |
 | T-E18 | qa-engineer | `tests/experiences/experiencesAtlas.test.mjs` | REQ-E11, AC-E08, AC-E09, AC-E10, AC-E11 | T-E09 | Suite del atlas y estadísticas sin DOM real de mapa: códigos visitados derivados de viajes `done` (mayúsculas, dedupe), clases de estado coherentes con `WORLD_COUNTRIES`/`WORLD_MAP_PATHS` (todo país del mapa tiene entrada de bandera y viceversa), resumen de país (recuento, ciudades deduplicadas, días y gasto), stats de viajes con % del mundo y país top, stats de conciertos con desglose y artista top | done (6/6 en verde: AC-E08 con clases reales extraídas de `experiencesView.js` (`experiences-flag flag--visited`, `is-visited`, `aria-disabled="true"`), AC-E09 resumen de país con ciudades dedupe y «420,50 €», AC-E10 «2 países visitados (1%)» y AC-E11 «95,00 € en entradas» con artista top; 1 ronda de fixes (1 MEDIUM de espejo local + 1 LOW de bloques exactos redundantes); code-reviewer APPROVED; issue #230 cerrada) |
 | T-E19 | qa-engineer | `tests/experiences/experiencesView.test.mjs` | REQ-E11, AC-E03, AC-E12, AC-E14 | T-E10 | Suite de la vista con mocks ligeros: dispatch del `#experience-dialog` por `modalType` (3 formularios), filtros combinables aplicados a la lista renderizada, ruleta con pool filtrado por presupuesto, resultado inmediato con `prefers-reduced-motion` simulado y acciones «Ver / Editar»/«Marcar como realizada» invocando el repo con `setExperienceStatus` | done (suite nueva 7/7 —AC-E03 ×2, AC-E14 ×2, AC-E12 ×3—; glob `tests/experiences/` 68/68 en verde; DOM falso ligero + `mock.module` de repository/apiClient a nivel de vista, timers simulados, doble de `window.matchMedia` (Q-E03) y `Math.random` con `t.after()` (ALG-E09); UTF-8 sin BOM; code-reviewer APPROVED con 2 LOW corregidos) |
-| T-E20 | qa-engineer | `tests/experiences/ac-e18-language-encoding.test.mjs` | REQ-E11, AC-E18, NFR-E01 | T-E01…T-E19 | Suite de idioma y codificación (AC-E18/NFR-E01): todos los ficheros nuevos en UTF-8 sin BOM con tildes/enes correctas en toda la UI y documentación («Gastronomía», «Modo Ruleta», «¿Qué hacemos hoy?» y los `name` del seed DB-E01), identificadores, campos y valores internos en inglés (`experiences`, `cat_travel`, `pending_ticket`, `startDate`), `npm test` no se rompe y no se añaden dependencias ni build step | done (suite nueva 9/9; glob 77/77 en verde; 21 ficheros del delta UTF-8 sin BOM sin mojibake, seed D-E02 con tildes exactas, textos es verbatim, literales ingleses y sin dependencias/build step. Waiver: `package.json` sin `scripts.test` preexistente —effective runner comando REQ-E11—; code-reviewer APPROVED con 2 LOW corregidos) |
+| T-E20 | qa-engineer | `tests/experiences/ac-e18-language-encoding.test.mjs` | REQ-E11, AC-E18, NFR-E01 | T-E01…T-E19 | Suite de idioma y codificación (AC-E18/NFR-E01): todos los ficheros nuevos en UTF-8 sin BOM con tildes/enes correctas en toda la UI y documentación («Gastronomía», «Modo Ruleta», «¿Qué hacemos hoy?» y los `name` del seed DB-E01), identificadores, campos y valores internos en inglés (`experiences`, `cat_travel`, `pending_ticket`, `startDate`), la suite `tests/experiences/` pasa en verde con `node --test --experimental-test-module-mocks` (waiver: no existe script `npm test` en `package.json`) y no se añaden dependencias | done (suite nueva 9/9; glob 77/77 en verde; 21 ficheros del delta UTF-8 sin BOM sin mojibake, seed D-E02 con tildes exactas, textos es verbatim, literales ingleses y sin dependencias/build step. Waiver: `package.json` sin `scripts.test` preexistente —effective runner comando REQ-E11—; code-reviewer APPROVED con 2 LOW corregidos) |
 | T-E21 | code-reviewer | `openspec/changes/experiences/` | todos los `*-E*` (incl. AC-E17, NFR-E01) | T-E01…T-E20 | Auditoría final del cambio sobre los 3 ficheros (`proposal.md`, `specs-delta.md`, `tasks.md`): ambigüedad, IDs huérfanos, criterios no testables (incl. AC-E16, AC-E17, AC-E18 y NFR-E01) y coherencia propuesta↔specs↔tareas; veredicto de cierre en `tasks.md` (sin crear issues ni código de aplicación) | done (veredicto APPROVED WITH FIXES: 1 MAJOR + 3 MINOR + 2 LOW, todos de documentación. Aplicados en ambas tablas tasks.md —citas de AC-E17/NFR-E01 en T-E21, sincronía de estados del §Estado, paréntesis de T-E12, cabecera de la tabla raíz—. Las 3 ediciones de `specs-delta.md` (comentario `isSystem` del contrato 4.1, errata «contenter»→«contener» en DB-E01, nota waiver `scripts.test` en NFR-E01) quedan definitivamente aplazadas por restricción de permisos del entorno (solo `tasks.md` es editable en esta sesión); waiver documentado en el §Estado, sin impacto en implementación ni tests. Sin hallazgos de código ni de tests: `tests/experiences/` 77/77, reglas owner-only sin `isValid*()` (`firestore.rules:316`), 3 índices de DB-E02 intactos, cobertura AC-E01..AC-E19 con tarea propietaria) |
 
 ## Reglas de ejecución
@@ -64,43 +64,4 @@ aprobar el spec (puerta humana).
 
 ## Estado
 
-- **Fase actual**: delta redactado y **ronda de fixes aplicada** en
-  `proposal.md` (reglas: 1 match preexistente + 1 nuevo; migración legado
-  ALG-E10 en §2.1/§6) y en `tasks.md` (citas de contratos 4.3/4.4/4.5 y de
-  D-E01/D-E02/D-E05/ALG-E10, `migrateLegacyExperiences` y límite
-  ≤ 120·1024 bytes unificado en T-E05, T-E11 reescrita, T-E15 ampliada con
-   AC-E19 y el reverso `attended → ticket_bought`, nueva suite T-E20 y
-   auditoría renumerada a T-E21). T-E01..T-E20 en `done` (implementación
-   completa; suites `tests/experiences/` 77/77 en verde).
-- **Puerta humana**: `specs-delta.md` requiere aprobación del usuario antes de
-  ejecutar T-E01…T-E20; después el `orchestrator` crea las micro-issues y
-  asigna owners siguiendo la columna Owner.
-- **Auditoría T-E21**: `code-reviewer` revisa este delta una vez (ambigüedad,
-  testabilidad de AC-E01..AC-E19, IDs huérfanos y coherencia) antes del
-  arranque de implementación; máx. 1 ronda de revisión.
-- **Veredicto T-E21 (pre-implementación, ronda de fixes)**: `APPROVED`
-  — 0 hallazgos bloqueantes, 4 menores, todos aplicados tras la auditoría sin
-  reabrir el delta: REQ-F2 sin huella de «2 matches», wildcard real
-  `{itemId}` (`firestore.rules:302`) escrito «tal cual» en proposal §2.1/§3 y
-  T-E11, comentario de `rating` aclarado (se fija solo en `done`; heredado en
-  `wishlist` si `isRepeatable:true`, D-E05/AC-E06) y regla de suites excluyendo
-  `helpers.mjs` (T-E13) de T-E14..T-E20. Próximo paso: puerta humana y
-  arranque de T-E01…T-E20.
-- **Veredicto T-E21 (cierre post-implementación, 01/12/2026)**:
-  `APPROVED WITH FIXES` — 1 MAJOR + 3 MINOR + 2 LOW, todos de documentación.
-  Cobertura AC-E01..AC-E19 con tarea propietaria; cero IDs huérfanos tras
-  citar AC-E17/NFR-E01 en la fila T-E21; reglas owner-only sin `isValid*()`
-  (`firestore.rules:316`, legado `:302` intacto); 3 índices de DB-E02
-  presentes sin duplicados; suites `tests/experiences/` 77/77; ficheros del
-  delta UTF-8 sin BOM sin mojibake. Fix de tasks.md: citas de AC-E17/NFR-E01
-  en T-E21, sincronía de estados del §Estado, paréntesis de T-E12 y cabecera
-   de la tabla raíz actualizadas. Aplazamiento final (restricción de
-   permisos del entorno, solo `tasks.md` es editable): las 3 ediciones de
-   una línea en `specs-delta.md` — comentario `isSystem` del contrato 4.1
-   (2 de seed con `isSystem:true`, no las 6), errata «contenter»→«contener»
-   en DB-E01 y nota waiver `scripts.test` en NFR-E01 — quedan sin aplicar,
-   documentadas como waiver: son documentación no ejecutable y no afectan a
-   la implementación ni a los tests. Delta `experiences` completo:
-   T-E01..T-E21 `done`, issues #214-#233 cerradas, suites `tests/experiences/`
-   77/77 en verde (ficheros de T-E19 y T-E20 incluidos en el commit de
-   cierre), commit local sin `git push`.
+- **Estado de cierre**: fase actual = delta completado; T-E01..T-E21 `done`; QA `tests/experiences/` 77/77 y regresión `tests/wishlist/` 44/44; auditoría T-E21 `APPROVED` tras 2 rondas (ronda 1: 3 MINOR de documentación aplicados —comentario `isSystem`, typo «contenter», waivers `npm test`—; LOW coma de `proposal.md` descartado como falso positivo; ronda 2: PASS en AC-E15 reglas byte a byte, AC-E16 3 índices, AC-E18 BOM/tildes y un escritor por fichero; 2 LOW de documentación resueltos en el cierre).
