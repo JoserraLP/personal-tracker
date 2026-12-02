@@ -1,15 +1,19 @@
 // T-E18 (issue #230) — Suite del atlas de países y estadísticas, sin DOM
-// real de mapa: solo datos puros de `worldCountriesData.js`.
+// real de mapa: solo datos puros de `worldCountriesData.js` y
+// `worldCountriesGeoJson.js`.
 //
 // REQ-E11: tests automatizados ejecutables con
 //          `node --test --experimental-test-module-mocks
 //           tests/experiences/experiencesAtlas.test.mjs`.
-// AC-E08: códigos visitados derivados de los viajes `done` (mayúsculas,
-//         dedupe, ALG-E08 vía `getVisitedCountryCodes`) y clases de
-//         estado coherentes con `WORLD_COUNTRIES` / `WORLD_MAP_PATHS`
-//         (todo país del mapa tiene entrada de bandera y viceversa;
-//         las clases se extraen de la fuente real de `experiencesView.js`
-//         en solo lectura, sin crear ningún nodo DOM/SVG).
+// AC-E08 (MODIFIED): códigos visitados derivados de los viajes `done`
+//         (mayúsculas, dedupe, ALG-E08 vía `getVisitedCountryCodes`) y
+//         paridad bitónica `WORLD_COUNTRIES` ↔ `WORLD_COUNTRIES_GEO_JSON`
+//         (`iso_a2` en mayúsculas, geometrías `Polygon`/`MultiPolygon`
+//         WGS84 válidas, Q-E09): todo país del mapa tiene entrada de
+//         bandera y viceversa; las clases y el `aria-disabled` se
+//         extraen de la fuente real de `experiencesView.js` y las del
+//         render nuevo de `mapViewport.js`, en solo lectura, sin crear
+//         ningún nodo DOM/SVG (Q-E04, Q-E10).
 // AC-E09: `deriveCountrySummaries` con recuento de viajes, ciudades
 //         deduplicadas, días y gasto (dialog de país).
 // AC-E10: stats de viajes con «2 realizados · 1 pendientes», «2 países
@@ -37,8 +41,8 @@ import {
 import {
   WORLD_COUNTRIES,
   WORLD_COUNTRY_COUNT,
-  WORLD_MAP_PATHS,
 } from "../../js/experiences/worldCountriesData.js";
+import { WORLD_COUNTRIES_GEO_JSON } from "../../js/experiences/worldCountriesGeoJson.js";
 
 /** Mismo formateador que usa el panel de estadísticas (UI-E10, D-E09). */
 const eur = new Intl.NumberFormat("es-ES", {
@@ -127,6 +131,12 @@ const VIEW_SOURCE = readFileSync(
   "utf8"
 );
 
+/** Fuente real de `mapViewport.js` (solo lectura, Q-E10). */
+const MAP_SOURCE = readFileSync(
+  new URL("../../js/experiences/mapViewport.js", import.meta.url),
+  "utf8"
+);
+
 /**
  * Extrae de la fuente de la vista una clase que la vista escribe
  * realmente. El patrón exige la estructura exacta del código de la
@@ -143,6 +153,20 @@ function viewClass(pattern, what, base = "") {
   return base ? `${base} ${match[1]}` : match[1];
 }
 
+/**
+ * Extrae de la fuente real de `mapViewport.js` un identificador del
+ * render nuevo (Q-E10): si desaparece, la extracción falla en lugar
+ * de dejar un espejo local desfasado.
+ * @param {RegExp} pattern Debe capturar el grupo 1 = identificador.
+ * @param {string} what Descripción del identificador esperado.
+ * @returns {string} El identificador capturado.
+ */
+function mapSource(pattern, what) {
+  const match = MAP_SOURCE.match(pattern);
+  assert.ok(match, `AC-E08 · mapViewport.js define ${what}`);
+  return match[1];
+}
+
 // `createFlagEntry`: writeClassNames(button, isVisited
 //   ? ["experiences-flag", "flag--visited"]
 //   : ["experiences-flag", "flag--unvisited"], …)
@@ -156,15 +180,22 @@ const FLAG_UNVISITED_CLASS = viewClass(
   '["experiences-flag", "flag--unvisited"]',
   "experiences-flag"
 );
-// `renderWorldMap`: writeClassNames(path, isVisited ? ["is-visited"] …)
-// y, para los pendientes, path.setAttribute("aria-disabled", "true").
-const PATH_VISITED_CLASS = viewClass(
-  /isVisited\s*\?\s*\[\s*"(is-visited)"\s*\]/,
-  'isVisited ? ["is-visited"]'
+// `createFlagEntry`: para los pendientes,
+// button.setAttribute("aria-disabled", "true") — el mapa ya no pinta
+// `<path>`, así que el `aria-disabled` de banderas sale de aquí (Q-E04).
+const FLAG_ARIA_DISABLED = viewClass(
+  /button\.setAttribute\(\s*"aria-disabled"\s*,\s*"(true)"\s*\)/,
+  'button.setAttribute("aria-disabled", "true")'
 );
-const PATH_ARIA_DISABLED = viewClass(
-  /path\.setAttribute\(\s*"aria-disabled"\s*,\s*"(true)"\s*\)/,
-  'path.setAttribute("aria-disabled", "true")'
+// `mapViewport.js` (Q-E10): `styleForFeature` resuelve el estilo real
+// de la capa GeoJSON por estado de visita (D-E16, AC-E28).
+const MAP_VISITED_STYLE = mapSource(
+  /\?\s*(MAP_GEOJSON_STYLE_VISITED)\b/,
+  "MAP_GEOJSON_STYLE_VISITED"
+);
+const MAP_UNVISITED_STYLE = mapSource(
+  /:\s*(MAP_GEOJSON_STYLE_UNVISITED)\b/,
+  "MAP_GEOJSON_STYLE_UNVISITED"
 );
 
 // -------------------------------------------------------------
@@ -196,25 +227,40 @@ test("AC-E08 · getVisitedCountryCodes deriva códigos de viajes done en mayúsc
   ]);
 });
 
-test("AC-E08 · clases de país coherentes con WORLD_COUNTRIES y WORLD_MAP_PATHS", () => {
-  const mapCodes = Object.keys(WORLD_MAP_PATHS);
+test("AC-E08 · clases de país coherentes con WORLD_COUNTRIES y WORLD_COUNTRIES_GEO_JSON", () => {
+  const geoCodes = WORLD_COUNTRIES_GEO_JSON.features.map(
+    (feature) => feature.properties.iso_a2
+  );
   const flagCodes = WORLD_COUNTRIES.map((country) => country.code);
 
-  // 1) Bidireccional: todo país del mapa tiene entrada de bandera y
-  //    viceversa (mismo conjunto de códigos ISO-2 en mayúsculas).
+  // 1) Bidireccional (Q-E09): todo país del catálogo tiene feature y
+  //    viceversa (mismo conjunto de códigos ISO-2 en mayúsculas), sin
+  //    huérfanos ni duplicados.
   assert.deepEqual(
     [...new Set(flagCodes)].sort(),
-    [...new Set(mapCodes)].sort(),
-    "AC-E08 · WORLD_COUNTRIES y WORLD_MAP_PATHS comparten códigos"
+    [...new Set(geoCodes)].sort(),
+    "AC-E08 · WORLD_COUNTRIES y WORLD_COUNTRIES_GEO_JSON comparten códigos"
   );
   assert.equal(flagCodes.length, WORLD_COUNTRY_COUNT, "AC-E08 · recuento del catálogo");
-  assert.equal(mapCodes.length, WORLD_COUNTRY_COUNT, "AC-E08 · un <path> por país");
+  assert.equal(
+    geoCodes.length,
+    WORLD_COUNTRY_COUNT,
+    "AC-E08 · una feature por país"
+  );
+  assert.equal(
+    new Set(geoCodes).size,
+    geoCodes.length,
+    "AC-E08 · sin iso_a2 duplicados en el GeoJSON"
+  );
   for (const code of flagCodes) {
     assert.match(code, /^[A-Z]{2}$/, `AC-E08 · código normalizado ${code}`);
   }
+  for (const code of geoCodes) {
+    assert.match(code, /^[A-Z]{2}$/, `AC-E08 · iso_a2 ${code} en mayúsculas`);
+  }
 
   // 2) Datos utilizables sin DOM: cada país tiene bandera D-E04 y un
-  //    `d` SVG no vacío que empieza por «M».
+  //    nombre en español.
   for (const country of WORLD_COUNTRIES) {
     assert.equal(
       country.flagUrl,
@@ -224,48 +270,79 @@ test("AC-E08 · clases de país coherentes con WORLD_COUNTRIES y WORLD_MAP_PATHS
     assert.equal(typeof country.nameEs, "string");
     assert.ok(country.nameEs.length > 0, `AC-E08 · nombre de ${country.code}`);
   }
-  for (const [code, d] of Object.entries(WORLD_MAP_PATHS)) {
-    assert.equal(typeof d, "string");
-    assert.ok(
-      d.startsWith("M") && d.length > 10,
-      `AC-E08 · trazo de ${code} no vacío`
-    );
-  }
 
-  // 3) Coherencia de las clases REALES que la vista escribe (AC-E08,
-  //    extraídas de `experiencesView.js` sin DOM): la vista pinta el
-  //    mapa desde `WORLD_MAP_PATHS` y el atlas desde `WORLD_COUNTRIES`,
+  // 3) Coherencia de las fuentes REALES del nuevo render (AC-E08,
+  //    Q-E10, extraídas sin DOM): la capa GeoJSON se construye desde
+  //    `WORLD_COUNTRIES_GEO_JSON` y el atlas desde `WORLD_COUNTRIES`,
   //    así que todo código tiene sus dos nodos reales para la clase.
-  assert.match(
-    VIEW_SOURCE,
-    /Object\.keys\(WORLD_MAP_PATHS\)/,
-    "AC-E08 · renderWorldMap itera WORLD_MAP_PATHS"
-  );
   assert.match(
     VIEW_SOURCE,
     /for \(const country of WORLD_COUNTRIES\)/,
     "AC-E08 · renderAtlas itera WORLD_COUNTRIES"
   );
+  assert.match(
+    VIEW_SOURCE,
+    /collectCityMarkers\(/,
+    "AC-E08 · la vista entrega marcadores con collectCityMarkers"
+  );
+  assert.match(
+    VIEW_SOURCE,
+    /onCountryClick:\s*openCountryDialog/,
+    "AC-E08 · clic de país ⇒ openCountryDialog"
+  );
+  assert.match(
+    VIEW_SOURCE,
+    /openCountryDialog\(code\)/,
+    "AC-E08 · la cuadrícula de banderas abre openCountryDialog"
+  );
+  assert.doesNotMatch(
+    VIEW_SOURCE,
+    /WORLD_MAP_PATHS|renderWorldMap/,
+    "AC-E08 · la vista ya no renderiza paths SVG"
+  );
+  assert.match(
+    MAP_SOURCE,
+    /import \{ WORLD_COUNTRIES_GEO_JSON \} from\s+"\.\//,
+    "AC-E08 · import de worldCountriesGeoJson.js en mapViewport.js"
+  );
+  assert.match(
+    MAP_SOURCE,
+    /L\.geoJSON\(WORLD_COUNTRIES_GEO_JSON/,
+    "AC-E08 · la capa se construye desde WORLD_COUNTRIES_GEO_JSON"
+  );
+  assert.match(
+    MAP_SOURCE,
+    /geoLayer\.setStyle\(/,
+    "AC-E08 · re-render con setStyle sin recrear el mapa"
+  );
+  assert.match(
+    MAP_SOURCE,
+    /MAP_GEOJSON_STYLE_VISITED/,
+    "AC-E08 · estilo visitado real del controlador"
+  );
 
   const visited = new Set(getVisitedCountryCodes(ATLAS_ITEMS));
+  const geoByCode = new Map(
+    WORLD_COUNTRIES_GEO_JSON.features.map((feature) => [
+      feature.properties.iso_a2,
+      feature,
+    ])
+  );
 
   for (const code of ["FR", "JP"]) {
     const isVisited = visited.has(code);
     assert.equal(isVisited, true, `AC-E08 · ${code} visitado`);
-    // Los nodos existen y la vista les aplica las clases extraídas.
-    assert.equal(
-      typeof WORLD_MAP_PATHS[code],
-      "string",
-      `AC-E08 · <path> ${code} en el mapa`
-    );
+    // La feature GeoJSON existe y el controlador les aplica el estilo
+    // real extraído de su fuente.
+    assert.ok(geoByCode.has(code), `AC-E08 · feature ${code} en el mapa`);
     assert.ok(
       WORLD_COUNTRIES.some((country) => country.code === code),
       `AC-E08 · bandera ${code} en el atlas`
     );
     assert.equal(
-      isVisited ? PATH_VISITED_CLASS : "",
-      PATH_VISITED_CLASS,
-      `AC-E08 · <path> ${code} resaltado con «${PATH_VISITED_CLASS}»`
+      isVisited ? MAP_VISITED_STYLE : "",
+      MAP_VISITED_STYLE,
+      `AC-E08 · feature ${code} resaltada con «${MAP_VISITED_STYLE}»`
     );
     assert.equal(
       isVisited ? FLAG_VISITED_CLASS : FLAG_UNVISITED_CLASS,
@@ -273,7 +350,7 @@ test("AC-E08 · clases de país coherentes con WORLD_COUNTRIES y WORLD_MAP_PATHS
       `AC-E08 · bandera ${code} «${FLAG_VISITED_CLASS}»`
     );
     assert.equal(
-      isVisited ? null : `aria-disabled="${PATH_ARIA_DISABLED}"`,
+      isVisited ? null : `aria-disabled="${FLAG_ARIA_DISABLED}"`,
       null,
       `AC-E08 · bandera ${code} habilitada`
     );
@@ -282,19 +359,15 @@ test("AC-E08 · clases de país coherentes con WORLD_COUNTRIES y WORLD_MAP_PATHS
   for (const code of ["IT", "DE"]) {
     const isVisited = visited.has(code);
     assert.equal(isVisited, false, `AC-E08 · ${code} pendiente`);
-    assert.equal(
-      typeof WORLD_MAP_PATHS[code],
-      "string",
-      `AC-E08 · <path> ${code} en el mapa`
-    );
+    assert.ok(geoByCode.has(code), `AC-E08 · feature ${code} en el mapa`);
     assert.ok(
       WORLD_COUNTRIES.some((country) => country.code === code),
       `AC-E08 · bandera ${code} en el atlas`
     );
     assert.equal(
-      isVisited ? PATH_VISITED_CLASS : "",
-      "",
-      `AC-E08 · <path> ${code} sin «${PATH_VISITED_CLASS}»`
+      isVisited ? MAP_VISITED_STYLE : MAP_UNVISITED_STYLE,
+      MAP_UNVISITED_STYLE,
+      `AC-E08 · feature ${code} con «${MAP_UNVISITED_STYLE}»`
     );
     assert.equal(
       isVisited ? FLAG_VISITED_CLASS : FLAG_UNVISITED_CLASS,
@@ -302,8 +375,8 @@ test("AC-E08 · clases de país coherentes con WORLD_COUNTRIES y WORLD_MAP_PATHS
       `AC-E08 · bandera ${code} «${FLAG_UNVISITED_CLASS}»`
     );
     assert.equal(
-      isVisited ? null : `aria-disabled="${PATH_ARIA_DISABLED}"`,
-      `aria-disabled="${PATH_ARIA_DISABLED}"`,
+      isVisited ? null : `aria-disabled="${FLAG_ARIA_DISABLED}"`,
+      `aria-disabled="${FLAG_ARIA_DISABLED}"`,
       `AC-E08 · bandera ${code} aria-disabled`
     );
     assert.equal(isVisited, false, `AC-E08 · ${code} no abre modal`);
@@ -313,7 +386,7 @@ test("AC-E08 · clases de país coherentes con WORLD_COUNTRIES y WORLD_MAP_PATHS
   //    a la vez en el mapa y en el catálogo de banderas.
   for (const code of visited) {
     assert.ok(WORLD_COUNTRIES.some((country) => country.code === code));
-    assert.equal(typeof WORLD_MAP_PATHS[code], "string");
+    assert.ok(geoByCode.has(code));
   }
 
   // 5) Filtro «Visitados» del atlas y del mapa: solo los códigos
@@ -326,7 +399,7 @@ test("AC-E08 · clases de país coherentes con WORLD_COUNTRIES y WORLD_MAP_PATHS
       : FLAG_UNVISITED_CLASS,
     ariaDisabled: visited.has(country.code)
       ? null
-      : `aria-disabled="${PATH_ARIA_DISABLED}"`,
+      : `aria-disabled="${FLAG_ARIA_DISABLED}"`,
   }));
   const visitedFlags = atlas.filter(
     (entry) => entry.flagClass === FLAG_VISITED_CLASS
@@ -341,27 +414,99 @@ test("AC-E08 · clases de país coherentes con WORLD_COUNTRIES y WORLD_MAP_PATHS
   );
   assert.equal(
     atlas.filter(
-      (entry) => entry.ariaDisabled === `aria-disabled="${PATH_ARIA_DISABLED}"`
+      (entry) => entry.ariaDisabled === `aria-disabled="${FLAG_ARIA_DISABLED}"`
     ).length,
     WORLD_COUNTRY_COUNT - 2
   );
 
-  const map = Object.keys(WORLD_MAP_PATHS).map((code) => ({
+  const map = geoCodes.map((code) => ({
     code,
-    pathClass: visited.has(code) ? PATH_VISITED_CLASS : "",
-    ariaDisabled: visited.has(code) ? null : PATH_ARIA_DISABLED,
+    featureStyle: visited.has(code) ? MAP_VISITED_STYLE : MAP_UNVISITED_STYLE,
   }));
   assert.deepEqual(
     map
-      .filter((entry) => entry.pathClass === PATH_VISITED_CLASS)
+      .filter((entry) => entry.featureStyle === MAP_VISITED_STYLE)
       .map((entry) => entry.code),
     ["FR", "JP"],
-    "AC-E08 · <path> visitados con la clase real de la vista"
+    "AC-E08 · features visitadas con el estilo real del controlador"
   );
   assert.equal(
-    map.filter((entry) => entry.ariaDisabled === PATH_ARIA_DISABLED).length,
+    map.filter((entry) => entry.featureStyle === MAP_UNVISITED_STYLE).length,
     WORLD_COUNTRY_COUNT - 2
   );
+});
+
+// -------------------------------------------------------------
+// AC-E08 (Q-E09, D-E18) — geometrías WGS84 válidas del GeoJSON
+// -------------------------------------------------------------
+
+test("AC-E08 · geometrías WGS84 válidas: Polygon/MultiPolygon, anillos cerrados y coordenadas en rango", () => {
+  assert.equal(WORLD_COUNTRIES_GEO_JSON.type, "FeatureCollection");
+  const features = WORLD_COUNTRIES_GEO_JSON.features;
+  assert.equal(
+    features.length,
+    WORLD_COUNTRY_COUNT,
+    "AC-E08 · una feature por país"
+  );
+
+  /**
+   * Criterio por vértice de D-E18: anillo cerrado (primera = última
+   * posición), ≥ 4 posiciones y coordenadas dentro de WGS84.
+   * @param {unknown[]} ring Anillo de un `Polygon` (`[lon, lat]`).
+   * @param {string} label Etiqueta del fallo.
+   * @returns {void}
+   */
+  const checkRing = (ring, label) => {
+    assert.ok(
+      Array.isArray(ring) && ring.length >= 4,
+      `${label}: ≥ 4 posiciones`
+    );
+    assert.deepEqual(
+      ring[0],
+      ring[ring.length - 1],
+      `${label}: anillo cerrado (primera = última posición)`
+    );
+    for (const position of ring) {
+      assert.ok(
+        Array.isArray(position) && position.length >= 2,
+        `${label}: posición [lon, lat]`
+      );
+      const [lon, lat] = position;
+      assert.equal(Number.isFinite(lon), true, `${label}: lon finita`);
+      assert.equal(Number.isFinite(lat), true, `${label}: lat finita`);
+      assert.ok(lon >= -180 && lon <= 180, `${label}: lon ${lon} ∈ [-180, 180]`);
+      assert.ok(lat >= -90 && lat <= 90, `${label}: lat ${lat} ∈ [-90, 90]`);
+    }
+  };
+
+  for (const feature of features) {
+    const code =
+      feature && feature.properties ? feature.properties.iso_a2 : "(sin iso_a2)";
+    const label = `AC-E08 · ${code}`;
+    assert.equal(feature.type, "Feature", `${label}: tipo Feature`);
+    const geometry = feature.geometry;
+    assert.ok(geometry, `${label}: geometría presente`);
+    assert.ok(
+      geometry.type === "Polygon" || geometry.type === "MultiPolygon",
+      `${label}: tipo ${geometry.type}`
+    );
+
+    const polygons =
+      geometry.type === "Polygon" ? [geometry.coordinates] : geometry.coordinates;
+    assert.ok(
+      Array.isArray(polygons) && polygons.length >= 1,
+      `${label}: ≥ 1 polígono`
+    );
+    polygons.forEach((rings, polygonIndex) => {
+      assert.ok(
+        Array.isArray(rings) && rings.length >= 1,
+        `${label} · polígono ${polygonIndex}: anillos`
+      );
+      rings.forEach((ring, ringIndex) => {
+        checkRing(ring, `${label} · polígono ${polygonIndex} · anillo ${ringIndex}`);
+      });
+    });
+  }
 });
 
 // -------------------------------------------------------------

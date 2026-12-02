@@ -26,6 +26,15 @@
 // asserted here is the Spanish (es-ES) text rendered by the view or
 // declared in `index.html`. UTF-8 without BOM. No application file is
 // modified.
+//
+// OSM-T07 (waiver Q-E07): Node has no real Leaflet DOM, so the map is
+// observed through an observable `window.L` double (L.map / tileLayer /
+// geoJSON / marker / layerGroup / control.zoom with spies for setStyle,
+// bindTooltip, invalidateSize and remove). The former AC-E21/AC-E22
+// blocks (own controls, passive wheel, scale(1.2)) lost validity and
+// are replaced by AC-E26…AC-E29; the real tile alignment, gestures and
+// the native popup stay manual verification (AC-E31). AC-E23 (travel
+// dates) is untouched.
 // =============================================================
 
 import assert from "node:assert/strict";
@@ -987,7 +996,9 @@ function buildDom() {
   section.appendChild(make("experiences-tab-map", "button"));
   section.appendChild(make("experiences-panel-list", "section"));
   section.appendChild(make("experiences-panel-map", "section", { hidden: true }));
-  section.appendChild(make("experiences-map-svg", "svg"));
+  // OSM-T07: the old SVG map is gone; the Leaflet container of the
+  // production DOM is #experiences-map (UI-E06, REQ-E17).
+  section.appendChild(make("experiences-map", "div"));
   section.appendChild(make("experiences-flags", "div"));
   filters.appendChild(make("experiences-flag-search", "input"));
   filters.appendChild(make("experiences-flag-filter", "select"));
@@ -1744,125 +1755,271 @@ test("AC-E14 · «Ver / Editar» reopens the dialog and the card actions call se
 });
 
 /* ------------------------------------------------------------------ */
-/* MP-T04 (AC-E21 · AC-E22 · AC-E23): viewport del mapa y viaje       */
+/* OSM-T07 (AC-E26 · AC-E27 · AC-E28): mapa Leaflet y degradación con doble `window.L` (Q-E07)                */
 /* ------------------------------------------------------------------ */
 
-test("AC-E21: el arrastre del mapa (>=5px) suprime el siguiente clic del país y pointercancel no deja supresión", async () => {
+/**
+ * Leaflet double of the view suite: `L.map` records the container and
+ * the 6 options, `setView` / `invalidateSize` / `remove` are spies and
+ * `L.geoJSON` keeps every feature layer with its click handlers, so
+ * the wiring of §4.3 is observable without a real Leaflet DOM (Q-E07).
+ * @returns {{ state: any, L: any }}
+ */
+function createLeafletDouble() {
+  const state = {
+    mapCalls: [],
+    setViewCalls: [],
+    invalidateSizeCalls: 0,
+    invalidateSizePanelHidden: null,
+    removeCalls: 0,
+    featureLayers: [],
+  };
+
+  /** Layer double of one GeoJSON feature: handlers + light popup. */
+  const makeFeatureLayer = (feature) => {
+    const handlers = new Map();
+    const layer = {
+      feature,
+      appliedStyle: null,
+      popupLabel: null,
+      popupOpenCount: 0,
+      on(type, handler) {
+        if (!handlers.has(type)) handlers.set(type, []);
+        handlers.get(type).push(handler);
+      },
+      bindPopup(label) {
+        layer.popupLabel = label;
+        return {
+          openPopup() {
+            layer.popupOpenCount += 1;
+            return this;
+          },
+        };
+      },
+      fire(type) {
+        for (const handler of handlers.get(type) ?? []) handler();
+      },
+    };
+    state.featureLayers.push(layer);
+    return layer;
+  };
+
+  const L = {
+    map(container, options) {
+      state.mapCalls.push({ container, options });
+      return {
+        setView(center, zoom) {
+          state.setViewCalls.push({ center: [...center], zoom });
+          return this;
+        },
+        invalidateSize() {
+          state.invalidateSizeCalls += 1;
+          // Q-E08: recorded once the panel is already visible.
+          const panel = byId("experiences-panel-map");
+          state.invalidateSizePanelHidden = panel ? panel.hidden : null;
+          return this;
+        },
+        remove() {
+          state.removeCalls += 1;
+          return this;
+        },
+      };
+    },
+    tileLayer: () => ({ addTo: () => undefined }),
+    control: { zoom: () => ({ addTo: () => undefined }) },
+    marker: () => ({ bindTooltip: () => undefined, on: () => undefined }),
+    layerGroup: () => ({
+      addTo: () => undefined,
+      addLayer: () => undefined,
+      clearLayers: () => undefined,
+    }),
+    geoJSON(data, options = {}) {
+      const layers = [];
+      for (const feature of (data && data.features) || []) {
+        const layer = makeFeatureLayer(feature);
+        if (typeof options.style === "function") {
+          layer.appliedStyle = options.style(feature);
+        }
+        layers.push(layer);
+        if (typeof options.onEachFeature === "function") {
+          options.onEachFeature(feature, layer);
+        }
+      }
+      return {
+        addTo: () => undefined,
+        setStyle: (styleFn) => {
+          for (const layer of layers) layer.appliedStyle = styleFn(layer.feature);
+        },
+        eachLayer: (callback) => {
+          for (const layer of layers) callback(layer);
+        },
+      };
+    },
+  };
+
+  return { state, L };
+}
+
+/**
+ * Installs the double as `window.L` and restores the previous value
+ * when the test finishes (waiver Q-E07).
+ * @param {import("node:test").TestContext} t
+ * @returns {{ state: any, L: any }}
+ */
+function installLeafletDouble(t) {
+  const double = createLeafletDouble();
+  const previous = globalThis.window.L;
+  globalThis.window.L = double.L;
+  t.after(() => {
+    if (previous === undefined) delete globalThis.window.L;
+    else globalThis.window.L = previous;
+  });
+  return double;
+}
+
+test("AC-E27 · L.map se invoca una sola vez con las 6 opciones e invalidateSize() tras activar la pestaña", async (t) => {
+  const double = installLeafletDouble(t);
   reducedMotion = true;
   await mountView({ experiences: MIXED });
 
   fire(byId("experiences-tab-map"), "click");
 
-  const svg = byId("experiences-map-svg");
-  const path = findDescendant(
-    svg,
-    (node) => node.dataset && node.dataset.country === "FR"
-  );
-  assert.ok(path, "la ruta de Francia (país visitado) está pintada");
-
-  // Drag de 10px: supera el umbral de 5px y el pointerup deja la
-  // supresión activada para el siguiente clic.
-  fire(svg, "pointerdown", { clientX: 100, clientY: 100, pointerId: 1 });
-  fire(svg, "pointermove", { clientX: 110, clientY: 100, pointerId: 1 });
+  assert.equal(double.state.mapCalls.length, 1, "un solo L.map al activar la pestaña");
   assert.equal(
-    svg.classList.contains("experiences-map--panning"),
-    true,
-    "la clase de paneo está activa durante el arrastre"
+    double.state.mapCalls[0].container,
+    byId("experiences-map"),
+    "montado sobre #experiences-map"
   );
-  fire(svg, "pointerup", { clientX: 110, clientY: 100, pointerId: 1 });
+  assert.deepEqual(
+    double.state.mapCalls[0].options,
+    {
+      maxBounds: [
+        [-85, -180],
+        [85, 180],
+      ],
+      maxBoundsViscosity: 1.0,
+      minZoom: 2,
+      maxZoom: 12,
+      worldCopyJump: false,
+      zoomControl: false,
+    },
+    "las 6 opciones exactas de L.map (REQ-E17)"
+  );
+  assert.equal(double.state.setViewCalls.length, 1, "setView exactamente una vez");
+  assert.deepEqual(
+    double.state.setViewCalls[0],
+    { center: [20, 0], zoom: 2 },
+    "vista inicial [20, 0] zoom 2"
+  );
+  assert.ok(
+    double.state.invalidateSizeCalls >= 1,
+    "invalidateSize() tras activar la pestaña (Q-E08)"
+  );
   assert.equal(
-    svg.classList.contains("experiences-map--panning"),
+    double.state.invalidateSizePanelHidden,
     false,
-    "la clase de paneo se retira al soltar"
+    "invalidateSize() se llama con el panel ya visible"
   );
+
+  // Reactivar la pestaña no recrea el mapa ni resetea la vista.
+  fire(byId("experiences-tab-map"), "click");
+  assert.equal(double.state.mapCalls.length, 1, "sigue habiendo un solo L.map");
+  assert.equal(double.state.setViewCalls.length, 1, "la vista no se resetea");
+
+  unmountExperiences();
+  assert.equal(double.state.removeCalls, 1, "unmountExperiences llama a map.remove()");
+  mounted = false;
+});
+
+test("AC-E26 · con window.L undefined la vista muestra el aviso de degradación sin excepción", async (t) => {
+  delete globalThis.window.L;
+  t.after(() => {
+    delete globalThis.window.L;
+  });
+  reducedMotion = true;
+  await mountView({ experiences: MIXED });
+
+  // Sin ninguna excepción al abrir «Mapa y Países» (CDN caído/bloqueado).
+  fire(byId("experiences-tab-map"), "click");
+
+  const container = byId("experiences-map");
+  assert.ok(container, "el contenedor del mapa existe");
+  const notices = container.querySelectorAll('[role="status"]');
+  assert.equal(notices.length, 1, "un único aviso de degradación");
+  assert.equal(
+    notices[0].textContent,
+    "El mapa no está disponible en este momento",
+    "aviso en español (UI-E13)"
+  );
+
+  // El atlas de banderas y las estadísticas siguen operativos.
+  assert.ok(
+    byId("experiences-flags").children.length > 0,
+    "el atlas de banderas sigue pintado"
+  );
+  assert.notEqual(
+    byId("experiences-stats-travel-countries").textContent,
+    "",
+    "las estadísticas siguen pintadas"
+  );
+
+  // Y el modal del país sigue abriéndose desde una bandera visitada.
+  const flag = byId("experiences-flags").querySelectorAll(
+    '[data-country-code="FR"]'
+  )[0];
+  assert.ok(flag, "la bandera de Francia está en el atlas");
+  fire(flag, "click");
+  assert.equal(
+    byId("experiences-country-dialog").open,
+    true,
+    "el modal se abre desde la bandera visitada"
+  );
+  assert.equal(byId("experiences-country-name").textContent, "Francia");
+
+  unmountExperiences();
+  mounted = false;
+});
+
+test("AC-E28 · el clic de una feature visitada llama a openCountryDialog y el de una pendiente no", async (t) => {
+  const double = installLeafletDouble(t);
+  reducedMotion = true;
+  await mountView({ experiences: MIXED });
+
+  fire(byId("experiences-tab-map"), "click");
+  assert.equal(double.state.mapCalls.length, 1, "el mapa está montado");
+
+  const layerOf = (iso) =>
+    double.state.featureLayers.find(
+      (layer) =>
+        layer.feature &&
+        layer.feature.properties &&
+        layer.feature.properties.iso_a2 === iso
+    );
+  const fr = layerOf("FR");
+  const de = layerOf("DE");
+  assert.ok(fr && de, "las features FR y DE registraron su handler de clic");
 
   const dialog = byId("experiences-country-dialog");
-  fire(path, "click");
-  assert.equal(
-    dialog.open,
-    false,
-    "el clic posterior al arrastre está suprimido"
-  );
 
-  // Drag de 2px: por debajo del umbral ⇒ sin supresión y el clic
-  // sobre la ruta visitada abre el detalle del país.
-  fire(svg, "pointerdown", { clientX: 100, clientY: 100, pointerId: 1 });
-  fire(svg, "pointermove", { clientX: 102, clientY: 100, pointerId: 1 });
-  fire(svg, "pointerup", { clientX: 102, clientY: 100, pointerId: 1 });
-  fire(path, "click");
-  assert.equal(
-    dialog.open,
-    true,
-    "un toque sin arrastre real abre #experiences-country-dialog"
-  );
+  // Visitado ⇒ el clic enlaza con el detalle del país (§4.3, UI-E14).
+  fr.fire("click");
+  assert.equal(dialog.open, true, "el clic visitado abre #experiences-country-dialog");
+  assert.equal(byId("experiences-country-name").textContent, "Francia");
   dialog.close();
 
-  // pointercancel (arrastre interrumpido) no activa la supresión.
-  fire(svg, "pointerdown", { clientX: 100, clientY: 100, pointerId: 1 });
-  fire(svg, "pointermove", { clientX: 110, clientY: 100, pointerId: 1 });
-  fire(svg, "pointercancel", { clientX: 110, clientY: 100, pointerId: 1 });
-  assert.equal(
-    svg.classList.contains("experiences-map--panning"),
-    false,
-    "pointercancel retira la clase de paneo"
-  );
-  fire(path, "click");
-  assert.equal(
-    dialog.open,
-    true,
-    "pointercancel no deja supresión residual: el clic abre el diálogo"
-  );
+  // Pendiente ⇒ popup ligero, sin abrir el modal.
+  de.fire("click");
+  assert.equal(dialog.open, false, "el clic pendiente NO abre el modal");
+  assert.equal(de.popupLabel, "Alemania", "popup ligero con el nombre en español");
+  assert.equal(de.popupOpenCount, 1, "el popup ligero se abre");
 
   unmountExperiences();
   mounted = false;
 });
 
-test("AC-E22: controles de zoom del mapa (textos, aria, type=button, transform y rueda pasiva)", async () => {
-  reducedMotion = true;
-  await mountView({ experiences: MIXED });
-
-  fire(byId("experiences-tab-map"), "click");
-
-  const svg = byId("experiences-map-svg");
-  const zoomIn = byId("experiences-map-zoom-in");
-  const zoomOut = byId("experiences-map-zoom-out");
-  const zoomReset = byId("experiences-map-zoom-reset");
-
-  assert.ok(zoomIn && zoomOut && zoomReset, "los tres controles existen");
-  assert.equal(zoomIn.textContent, "+");
-  assert.equal(zoomIn.getAttribute("aria-label"), "Acercar");
-  assert.equal(zoomOut.textContent, "−");
-  assert.equal(zoomOut.getAttribute("aria-label"), "Alejar");
-  assert.equal(zoomReset.textContent, "Restablecer vista");
-  assert.equal(zoomReset.getAttribute("aria-label"), "Restablecer vista");
-  for (const control of [zoomIn, zoomOut, zoomReset]) {
-    assert.equal(control.type, "button", control.id + ' es type="button"');
-  }
-
-  fire(zoomIn, "click");
-  assert.ok(
-    String(svg.getAttribute("style") ?? "").includes("scale(1.2)"),
-    "el zoom-in aplica scale(1.2) al atributo style"
-  );
-
-  fire(zoomReset, "click");
-  assert.ok(
-    String(svg.getAttribute("style") ?? "").includes(
-      "translate(0px, 0px) scale(1)"
-    ),
-    "el restablecer vuelve a translate(0px, 0px) scale(1)"
-  );
-
-  const wheelOptions = svg.listenerOptions.get("wheel");
-  assert.ok(
-    Array.isArray(wheelOptions) &&
-      wheelOptions.some((options) => options && options.passive === false),
-    "la rueda del mapa se registra con { passive: false }"
-  );
-
-  unmountExperiences();
-  mounted = false;
-});
+/* ------------------------------------------------------------------ */
+/* AC-E23 (intacto): fechas del formulario de viaje                     */
+/* ------------------------------------------------------------------ */
 
 test("AC-E23: el formulario de viaje agrupa las fechas, avisa «6 días» y rechaza el rango invertido", async () => {
   reducedMotion = true;

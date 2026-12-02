@@ -1330,3 +1330,60 @@ Specs citadas por ID (`rg "REQ-E13" openspec/changes/experiences-map-pan-zoom/`)
   se liberan cerrando su dependencia). MP-T01..MP-T03 delegadas a
   `dev-frontend`; MP-T04 a `qa-engineer` y MP-T05 a `code-reviewer`
   tras la implementación. Commit final previsto en la rama `dev`.
+
+## Cambio «experiences-osm-map» (Leaflet + mapa OSM) — delta aprobado
+
+Fuente de verdad: `openspec/changes/experiences-osm-map/specs-delta.md`
+(namespace `OSM`; delta ADDED/MODIFIED sobre los cambios `experiences` y
+`experiences-map-pan-zoom`, ambos aplicados: REQ-E16..E20, REQ-E06/E13/E15,
+UI-E06/E13/E14, ALG-E08/E11/E12, ALG-E13, AC-E08, AC-E20..E25, AC-E26..E31,
+NFR-E02/E03, Q-E04..E10, D-E12..E19). Micro-tareas de 1–2 ficheros, un solo
+escritor por fichero, dependencias explícitas. Reflejo de
+`openspec/changes/experiences-osm-map/tasks.md` (OSM-T01..OSM-T09). Specs
+citadas por ID (`rg "REQ-E16" openspec/changes/experiences-osm-map/`).
+Sustituye el render SVG y la matemática de viewport por Leaflet 1.9.4 (CDN con
+SRI) + teselas OpenStreetMap + capa GeoJSON; `worldCountriesData.js` queda
+byte-idéntico (D-E19). Ejecución de suites:
+`node --test --experimental-test-module-mocks "tests/experiences/*.test.mjs"`.
+
+| Task | Owner | Files | Spec refs | Depends | Done when (resumen BDD) | Status |
+|---|---|---|---|---|---|---|
+| OSM-T01 | dev-frontend | `js/experiences/worldCountriesGeoJson.js` (nuevo) | REQ-E18, §4.2, D-E18, Q-E09 | — | Módulo de datos puros sin red con `WORLD_COUNTRIES_GEO_JSON`: fuente única = conversión determinista de `WORLD_MAP_PATHS` (`lon = x·0.36 − 180`, `lat = 90 − y·0.36`); `FeatureCollection` con exactamente `WORLD_COUNTRY_COUNT` features, `properties.iso_a2` `^[A-Z]{2}$` en paridad con `WORLD_COUNTRIES`; geometrías solo `Polygon`/`MultiPolygon` WGS84 (anillo cerrado, ≥ 4 posiciones, coordenadas en rango; paths abiertos se cierran); `node --check` OK; UTF-8 sin BOM | done (fallback degenerado con clamp WGS84 —corrige Tuvalu con `lon` 180,072→≤180—; 249 features, paridad Q-E09, 173 Polygon/76 MultiPolygon, anillos cerrados ≥ 4 posiciones; `node --check` OK; sin BOM) |
+| OSM-T02 | dev-frontend | `index.html` | REQ-E16, UI-E06, UI-E13, D-E12, Q-E07 | — | `<link>` de `leaflet.css` tras `css/experiences.css` (línea 22) y `<script>` clásico sin `defer` de `leaflet.js` antes de `js/app.js` (línea 3238), versión fijada 1.9.4 con `integrity` sha384 y `crossorigin="anonymous"` (hashes verificados por el orquestador contra fuentes publicadas: QGIS, LINZ basemaps, Leaflet.TileLayer.Swiss); `<svg id="experiences-map-svg">` retirado y comentario UI-E06 reescrito, `#experiences-map` vacío; resto byte-idéntico; UTF-8 sin BOM | done (etiquetas CDN con los SRI de #240; script clásico antes de `app.js`; diff 8+/4− con el resto byte-idéntico; `#experiences-map` vacío; UTF-8 sin BOM) |
+| OSM-T03 | dev-frontend | `js/experiences/mapViewport.js` | REQ-E13, REQ-E17..E19, ALG-E11/E12/E13, §4.1, D-E13/E14/E16/E17, NFR-E02 | OSM-T01 | Refactor completo a controlador Leaflet con el contrato §4.1 exacto: sin matemática de viewport; exports `MAP_INIT_OPTIONS`, `MAP_INITIAL_VIEW`, `MAP_TILE_URL`, `MAP_TILE_ATTRIBUTION`, `MAP_FALLBACK_MESSAGE`, `MAP_GEOJSON_STYLE_VISITED/_UNVISITED` (hex exactos D-E16), `isLeafletAvailable()`, `collectCityMarkers()` (ALG-E13, dedupe local `markerCityKey`, primera ocurrencia) y `createMapController()` con `mount()` (setView único del módulo, tileLayer OSM, zoom topright «Acercar»/«Alejar», `L.geoJSON` con `style` por `iso_a2 ∈ currentVisited`, clics resueltos en el momento, popup ligero solo en no visitados) + `render()` (setStyle + rebuild de marcadores, sin `L.map`/`setView`) + `invalidateSize()` + `destroy()` idempotente; `node --check` OK | done (497 líneas, los 10 exports exactos del §4.1; setView único en `mount()`, clics contra `currentVisited` mutable, popup `nameEs` solo no visitados, `markerCityKey` local sin importar `experiencesState.js`; `node --check` OK; sin BOM) |
+| OSM-T04 | dev-frontend | `css/experiences.css` | REQ-E13, UI-E11, UI-E13, UI-E14, D-E16 | OSM-T02 | `.experiences-map` con `height: 60vh; min-height: 320px;`, estilos de `.leaflet-container` y del `<p role="status">` de degradación; retiradas las reglas `.experiences-map__svg*` (676-707), `.experiences-map__controls*`, `.experiences-map--panning`, el bloque de pan/zoom propio (1105-1175) y la referencia en `prefers-reduced-motion` (1098); tokens `--experiences-map-fill/-muted/-stroke` sin uso retirados; reglas `.experiences-flags*/.experiences-flag*` byte-idénticas; UTF-8 sin BOM | done (60vh/320px + `#experiences-map.leaflet-container` + `p[role="status"]`; 0 restos de reglas/tokens retirados; banderas byte-idénticas salvo el terminador obligatorio del selector en `prefers-reduced-motion`; llaves 124/124; UTF-8 sin BOM) |
+| OSM-T05 | dev-frontend | `js/experiences/experiencesView.js` | REQ-E06, REQ-E13, REQ-E17..E19, UI-E06/E11/E13/E14, ALG-E08, §4.3, D-E15, NFR-E02/E03 | OSM-T02, OSM-T03 | Wiring: imports de `createMapController`/`collectCityMarkers`/`MAP_FALLBACK_MESSAGE` y `WORLD_COUNTRIES_GEO_JSON`; eliminados el import/consumo de `WORLD_MAP_PATHS` y todo el código SVG (renderWorldMap, mapTransform, pinch, controles, suppressNextMapClick); `activateTab("map")` ⇒ renderMapTab() → ensureMapMounted() (mount con datos iniciales; `MAP_FALLBACK_MESSAGE` si no hay `window.L`) → invalidateMapSize(); callbacks `openCountryDialog` (línea 2052 intacta); `unmountExperiences` ⇒ `mapController?.destroy()`; `createFlagEntry` byte-idéntica; `node --check` OK | done (wiring §4.3 completo con orden único renderMapTab→ensureMapMounted→invalidateMapSize; `showMapFallback()` con `p role="status"`; unmount con `destroy()`; `eventCountryCode` conservado porque lo usan los handlers de banderas byte-idénticos —decisión Q-E10—; 0 referencias muertas; `node --check` OK; sin BOM) |
+| OSM-T06 | qa-engineer | `tests/experiences/experiencesAtlas.test.mjs` | AC-E08 (MOD), AC-E28, AC-E30, Q-E04, Q-E09, Q-E10 | OSM-T01, OSM-T05 | Suite en verde: importa `WORLD_COUNTRIES_GEO_JSON`; paridad bitónica con `WORLD_COUNTRIES` y geometrías WGS84 válidas; regex de fuente sustituidas (`WORLD_COUNTRIES_GEO_JSON`, `MAP_GEOJSON_STYLE_VISITED`, `collectCityMarkers`, `openCountryDialog`); `aria-disabled` de banderas extraído de `createFlagEntry`; aserciones de la cuadrícula y AC-E09/E10/E11 byte-idénticas; sin imports muertos | done (7/7 en verde: paridad bitónica Q-E09, test WGS84 nuevo, regex de fuente nuevas, `FLAG_ARIA_DISABLED` de `createFlagEntry`, `MAP_VISITED_STYLE/_UNVISITED` de `styleForFeature`; cuadrícula byte-idéntica; `ac-e18` 9/9) |
+| OSM-T07 | qa-engineer | `tests/experiences/mapViewport.test.mjs`, `tests/experiences/experiencesView.test.mjs` | REQ-E15, REQ-E20, AC-E20..E22, AC-E24, AC-E25, AC-E26..E29, Q-E05..E08 | OSM-T03, OSM-T05 | Doble observable de `window.L` (spies setStyle/bindTooltip/invalidateSize/remove): constantes exactas, `collectCityMarkers` puro, mount idempotente con `setView([20,0],2)` exactamente una vez, render sin `L.map`/`setView`, destroy idempotente, clic dinámico contra `currentVisited` vigente; en la vista: `L.map` una vez con las 6 opciones, `invalidateSize()` tras activar la pestaña, degradación con `window.L === undefined` sin excepción, clic visitado ⇒ `openCountryDialog`; AC-E23 intacto; waiver Q-E07 en cabecera | done (18/18 en verde: setView count === 1 en mount y 0 en render/invalidate/destroy, AC-E26..E29 PASS, clic dinámico contra `currentVisited` vivo con popup solo en no visitados, AC-E21/22 eliminados por sin vigencia, AC-E23 intacto, waiver Q-E07 anotado) |
+| OSM-T08 | qa-engineer | (verificación) `tests/experiences/*.test.mjs` + `git diff` | REQ-E15, AC-E30, NFR-E03 | OSM-T06, OSM-T07 | Batería completa en verde; `git diff --name-only` sin `js/vinyls|movies|series|games|books|wishlist/`, `firestore.*` ni `js/app.js`; `worldCountriesData.js` byte-idéntico (D-E19); `node --check` de los 3 JS; sin BOM (AC-E18 en verde); verificación manual AC-E31 anotada | done (batería 89/89; diff solo en los 6 ficheros del delta + 3 suites; D-E19 verificado; `node --check` 3/3; sin BOM; AC-E31 queda como verificación manual del usuario, waiver Q-E07) |
+| OSM-T09 | code-reviewer | (solo lectura) `openspec/changes/experiences-osm-map/*.md` + `git diff` | todos los IDs del delta | OSM-T08 | Auditoría sin hallazgos abiertos: cobertura AC-E26..AC-E31 con tarea propietaria, cero inconsistencias de IDs, paridad Q-E09, SRI Q-E07, idempotencia Q-E08, banderas intactas Q-E10, D-E19 y waivers Q-E07/AC-E31 anotados | done (cobertura AC-E26..E31 verificada; D-E19; SRI colocado según #240. 3 LOW: errata OSM-T07→OSM-T09 en proposal.md:112 y enumeración de 5/6 opciones en AC-E27 de specs-delta.md:193 —aplazadas por restricción de permisos, solo tasks.md editable, patrón T-E21—; artefactos sueltos `.probe.txt`/`firestore-debug.log` excluidos del commit) |
+
+### Issues
+
+Mapa de issues (cambio `experiences-osm-map`): OSM-T01=#241, OSM-T02=#240,
+OSM-T03=#242, OSM-T04=#244, OSM-T05=#243, OSM-T06=#245, OSM-T07=#246,
+OSM-T08=#248, OSM-T09=#247 (`blocked` por OSM-T08). Las issues bloqueadas se
+liberan cerrando su dependencia. SRI sha384 de Leaflet 1.9.4 verificado por el
+orquestador contra fuentes publicadas (QGIS developersmap, LINZ basemaps,
+Leaflet.TileLayer.Swiss) e incluido en #240 (Q-E07). Verificación manual de
+AC-E31 (waiver Q-E07) anotada en `openspec/changes/experiences-osm-map/tasks.md`.
+
+### Estado (experiences-osm-map)
+
+- Delta `experiences-osm-map` completado (02/12/2026): OSM-T01..OSM-T09 `done`
+  en las dos tablas; issues #240-#248 cerradas. Implementación delegada a
+  `dev-frontend` en 4 sesiones (OSM-T01/T02 con fix del fallback degenerado de
+  Tuvalu; OSM-T03; OSM-T04; OSM-T05 con `eventCountryCode` conservado porque lo
+  usan los handlers de banderas byte-idénticos, Q-E10). QA: atlas 7/7,
+  controlador/vista 18/18 y batería completa 89/89 en verde con
+  `node --test --experimental-test-module-mocks "tests/experiences/*.test.mjs"`.
+- Auditoría OSM-T09 (code-reviewer): 3 LOW. Los 2 de documentación (errata
+  OSM-T07→OSM-T09 en `proposal.md:112` y enumeración de 5/6 opciones en AC-E27
+  de `specs-delta.md:193`) quedan aplazados por restricción de permisos del
+  entorno (solo `tasks.md` editable), patrón T-E21; waiver documentado aquí.
+  El 3.º (artefactos sueltos `.probe.txt`/`firestore-debug.log`) se resuelve
+  excluyéndolos del commit. Resto del delta verificado por T01..T08 (paridad
+  Q-E09, SRI vs #240 Q-E07, setView único Q-E08, banderas Q-E10, D-E19).
+- AC-E31 (verificación manual: teselas OSM reales, zoom en español, popups,
+  marcadores y CDN bloqueado) pendiente de comprobación por el usuario en
+  `http://localhost:5500`; waiver Q-E07 anotado.

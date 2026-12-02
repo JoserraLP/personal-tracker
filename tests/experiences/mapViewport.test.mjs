@@ -1,306 +1,615 @@
 // =============================================================
-// MP-T04 — pure viewport maths of `js/experiences/mapViewport.js`
-// (AC-E20, AC-E21, AC-E22, AC-E25; ALG-E11).
+// OSM-T07 — Leaflet controller of `js/experiences/mapViewport.js`
+// (REQ-E15, REQ-E20, ALG-E12, ALG-E13, contract §4.1, wiring §4.3).
 //
-// The module is plain ESM with no DOM access, so the tests import it
-// for real and exercise only its maths: anchored zoom, wheel-step
-// scaling, the scale/translation clamps, the drag threshold constant,
-// the button maths (×1.2 / ÷1.2 around the container centre and the
-// reset) and the pinch ratio around the midpoint of two pointers.
+// Waiver Q-E07: Node has no real Leaflet DOM, so the controller is
+// driven through an observable `window.L` double (L.map / L.tileLayer /
+// L.geoJSON / L.marker / L.layerGroup / L.control.zoom, with spies for
+// setStyle, bindTooltip, invalidateSize and remove). The former
+// AC-E20/AC-E21/AC-E22/AC-E24/AC-E25 (anchored wheel, drag threshold,
+// own controls, scale(1.2), pinch) lost validity with ALG-E11: those
+// behaviours are Leaflet's now and are covered here by AC-E26…AC-E29.
+// Real tiles, gestures and the native popup remain manual (AC-E31).
 //
-// No FakeElement harness is needed here, so waiver Q-E06 does not
-// apply to this file. The manual wiring of real two-pointer hardware
-// events is out of scope for automation (AC-E25 waiver: the pinch is
-// covered by the pure maths below, not by synthetic hardware events).
+// Q-E05/Q-E08: init idempotente — exactly one `L.map` and one
+// `setView([20, 0], 2)` per mount, zero calls from `render()`,
+// `invalidateSize()` and `destroy()`.
 //
-// Code and identifiers are English; UTF-8 without BOM; no application
-// file is modified.
+// Code and identifiers are English; every user-facing string asserted
+// here is the Spanish (es-ES) text declared in the module. UTF-8
+// without BOM. No application file is modified.
 // =============================================================
 
 import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  MAP_DRAG_THRESHOLD_PX,
-  MAP_WHEEL_FACTOR,
-  MAP_ZOOM_MAX,
-  MAP_ZOOM_MIN,
-  clampMapScale,
-  clampMapTranslation,
-  initialMapTransform,
-  panBy,
-  zoomAtPoint,
+  MAP_INIT_OPTIONS,
+  MAP_INITIAL_VIEW,
+  MAP_TILE_URL,
+  MAP_TILE_ATTRIBUTION,
+  MAP_FALLBACK_MESSAGE,
+  MAP_GEOJSON_STYLE_VISITED,
+  MAP_GEOJSON_STYLE_UNVISITED,
+  isLeafletAvailable,
+  collectCityMarkers,
+  createMapController,
 } from "../../js/experiences/mapViewport.js";
+import { WORLD_COUNTRIES_GEO_JSON } from "../../js/experiences/worldCountriesGeoJson.js";
 
-/** Viewport == intrinsic map ⇒ the `w2 >= vw` regime (tx ∈ [vw−w2, 0]). */
-const VW = 1000;
-const VH = 500;
-const MW = 1000;
-const MH = 500;
+/** Minimal host: the controller only reads `window.L` (waiver Q-E07). */
+if (typeof globalThis.window === "undefined") globalThis.window = {};
 
-/** Map point (1-D) that sits under `origin` for a given transform. */
-function pointUnder(t, origin, axis = "x") {
-  const offset = axis === "y" ? t.ty : t.tx;
-  return (origin - offset) / t.scale;
+/* ------------------------------------------------------------------ */
+/* Observable `window.L` double (Q-E07)                                */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Builds a spy-laden Leaflet double: `L.map` / `L.tileLayer` /
+ * `L.geoJSON` / `L.marker` / `L.layerGroup` / `L.control.zoom`, with
+ * recorded `setView`, `setStyle`, `bindTooltip`, `invalidateSize` and
+ * `remove` calls plus the feature/marker layers with their handlers.
+ * @returns {{ state: any, L: any }}
+ */
+function createLeafletDouble() {
+  const state = {
+    mapCalls: [],
+    setViewCalls: [],
+    tileLayerCalls: [],
+    zoomControlCalls: [],
+    geoJSONCalls: [],
+    markerCalls: [],
+    bindTooltipCalls: [],
+    layerGroupCalls: 0,
+    setStyleCalls: [],
+    clearLayersCalls: 0,
+    invalidateSizeCalls: 0,
+    removeCalls: 0,
+    featureLayers: [],
+    markerLayers: [],
+    markerGroups: [],
+  };
+
+  /** Layer double of one GeoJSON feature: handlers + light popup. */
+  const makeFeatureLayer = (feature) => {
+    const handlers = new Map();
+    const layer = {
+      feature,
+      appliedStyle: null,
+      popupLabel: null,
+      popupOpenCount: 0,
+      on(type, handler) {
+        if (!handlers.has(type)) handlers.set(type, []);
+        handlers.get(type).push(handler);
+      },
+      bindPopup(label) {
+        layer.popupLabel = label;
+        return {
+          openPopup() {
+            layer.popupOpenCount += 1;
+            return this;
+          },
+        };
+      },
+      setStyle(style) {
+        layer.appliedStyle = style;
+      },
+      fire(type) {
+        for (const handler of handlers.get(type) ?? []) handler();
+      },
+    };
+    state.featureLayers.push(layer);
+    return layer;
+  };
+
+  const L = {
+    map(container, options) {
+      state.mapCalls.push({ container, options });
+      return {
+        setView(center, zoom) {
+          state.setViewCalls.push({ center: [...center], zoom });
+          return this;
+        },
+        invalidateSize() {
+          state.invalidateSizeCalls += 1;
+          return this;
+        },
+        remove() {
+          state.removeCalls += 1;
+          return this;
+        },
+      };
+    },
+    tileLayer(url, options) {
+      state.tileLayerCalls.push({ url, options });
+      return { addTo: () => undefined };
+    },
+    control: {
+      zoom(options) {
+        state.zoomControlCalls.push(options);
+        return { addTo: () => undefined };
+      },
+    },
+    geoJSON(data, options = {}) {
+      state.geoJSONCalls.push({ data, options });
+      const layers = [];
+      for (const feature of (data && data.features) || []) {
+        const layer = makeFeatureLayer(feature);
+        if (typeof options.style === "function") {
+          layer.appliedStyle = options.style(feature);
+        }
+        layers.push(layer);
+        if (typeof options.onEachFeature === "function") {
+          options.onEachFeature(feature, layer);
+        }
+      }
+      return {
+        addTo: () => undefined,
+        setStyle(styleFn) {
+          state.setStyleCalls.push(styleFn);
+          for (const layer of layers) layer.appliedStyle = styleFn(layer.feature);
+        },
+        eachLayer(callback) {
+          for (const layer of layers) callback(layer);
+        },
+      };
+    },
+    marker(latlng) {
+      state.markerCalls.push({ latlng: [...latlng] });
+      const handlers = new Map();
+      const layer = {
+        latlng: [...latlng],
+        tooltip: null,
+        on(type, handler) {
+          if (!handlers.has(type)) handlers.set(type, []);
+          handlers.get(type).push(handler);
+        },
+        bindTooltip(label) {
+          state.bindTooltipCalls.push(label);
+          layer.tooltip = label;
+          return layer;
+        },
+        fire(type) {
+          for (const handler of handlers.get(type) ?? []) handler();
+        },
+      };
+      state.markerLayers.push(layer);
+      return layer;
+    },
+    layerGroup() {
+      state.layerGroupCalls += 1;
+      const group = {
+        layers: [],
+        addTo: () => group,
+        addLayer(layer) {
+          group.layers.push(layer);
+        },
+        clearLayers() {
+          state.clearLayersCalls += 1;
+          group.layers.length = 0;
+        },
+      };
+      state.markerGroups.push(group);
+      return group;
+    },
+  };
+
+  return { state, L };
+}
+
+/**
+ * Installs the double as `window.L` and restores the previous value
+ * when the test finishes.
+ * @param {import("node:test").TestContext} t
+ * @returns {{ state: any, L: any }}
+ */
+function installLeaflet(t) {
+  const double = createLeafletDouble();
+  const previous = globalThis.window.L;
+  globalThis.window.L = double.L;
+  t.after(() => {
+    if (previous === undefined) delete globalThis.window.L;
+    else globalThis.window.L = previous;
+  });
+  return double;
+}
+
+/** Fresh controller over a plain container (no DOM needed). */
+function makeController(onCountryClick, onCityClick) {
+  return createMapController({
+    container: { id: "experiences-map" },
+    onCountryClick,
+    onCityClick,
+  });
 }
 
 /* ------------------------------------------------------------------ */
-/* Declared constants                                                  */
+/* AC-E27 — declared constants                                         */
 /* ------------------------------------------------------------------ */
 
-test("AC-E20/AC-E21/AC-E22 · declared constants: zoom [1,8], wheel ×1.2, drag threshold 5 px", () => {
-  assert.equal(MAP_ZOOM_MIN, 1, "escala mínima");
-  assert.equal(MAP_ZOOM_MAX, 8, "escala máxima");
-  assert.equal(MAP_WHEEL_FACTOR, 1.2, "factor por muesca (AC-E22)");
-  assert.equal(MAP_DRAG_THRESHOLD_PX, 5, "umbral de arrastre (AC-E21)");
-});
-
-/* ------------------------------------------------------------------ */
-/* AC-E20 — anchored zoom, scaling and clamps                          */
-/* ------------------------------------------------------------------ */
-
-test("AC-E20 · zoomAtPoint keeps the anchored point fixed (tx′ = origin − (origin − tx)·ratio)", () => {
-  const before = initialMapTransform();
-  const originX = 300;
-  const originY = 200;
-  const ratio = MAP_WHEEL_FACTOR; // base scale 1 ⇒ ratio == factor
-
-  const after = zoomAtPoint(before, originX, originY, MAP_WHEEL_FACTOR, VW, VH, MW, MH);
-
-  // The translation follows the anchor formula exactly (no clamp bites:
-  // tx′ = −60 ∈ [VW − MW·1.2, 0] = [−200, 0]).
-  assert.equal(after.scale, MAP_WHEEL_FACTOR, "una muesca = ×1.2");
-  assert.equal(after.tx, originX - (originX - before.tx) * ratio, "fórmula del ancla en X");
-  assert.equal(after.ty, originY - (originY - before.ty) * ratio, "fórmula del ancla en Y");
-  assert.equal(after.tx, -60);
-  assert.equal(after.ty, -40);
-
-  // The map point under the origin stays at the same screen position.
-  assert.ok(
-    Math.abs(pointUnder(after, originX) - pointUnder(before, originX)) < 1e-9,
-    "el punto anclado no se mueve en X"
-  );
-  assert.ok(
-    Math.abs(pointUnder(after, originY, "y") - pointUnder(before, originY, "y")) <
-      1e-9,
-    "el punto anclado no se mueve en Y"
-  );
-});
-
-test("AC-E20 · one notch scales ×1.2 up and ÷1.2 down (round trip returns to scale 1)", () => {
-  const center = { x: VW / 2, y: VH / 2 };
-
-  const up = zoomAtPoint(initialMapTransform(), center.x, center.y, MAP_WHEEL_FACTOR, VW, VH, MW, MH);
-  assert.equal(up.scale, MAP_WHEEL_FACTOR, "sube a 1.2");
-  assert.equal(up.tx, -100, "ancla en el centro: 500 − 500·1.2");
-  assert.equal(up.ty, -50);
-
-  const down = zoomAtPoint(up, center.x, center.y, 1 / MAP_WHEEL_FACTOR, VW, VH, MW, MH);
-  // IEEE-754 can leave a final bit on 1.2 × (1/1.2); the assertion
-  // allows it, the clamp still guarantees the [1, 8] range.
-  assert.ok(Math.abs(down.scale - MAP_ZOOM_MIN) < 1e-9, "vuelve a la escala mínima");
-  assert.ok(Math.abs(down.tx) < 1e-9 && Math.abs(down.ty) < 1e-9, "vuelve a la posición inicial");
-});
-
-test("AC-E20 · the scale stays clamped to [1,8] no matter how many notches", () => {
-  const center = { x: VW / 2, y: VH / 2 };
-
-  let zoomedIn = initialMapTransform();
-  for (let notch = 0; notch < 60; notch += 1) {
-    zoomedIn = zoomAtPoint(zoomedIn, center.x, center.y, MAP_WHEEL_FACTOR, VW, VH, MW, MH);
-  }
-  assert.equal(zoomedIn.scale, MAP_ZOOM_MAX, "60 muescas hacia arriba tocan el techo 8");
-  assert.ok(zoomedIn.tx >= VW - MW * MAP_ZOOM_MAX && zoomedIn.tx <= 0, "tx dentro de [vw−w2, 0]");
-  assert.ok(zoomedIn.ty >= VH - MH * MAP_ZOOM_MAX && zoomedIn.ty <= 0, "ty dentro de [vh−h2, 0]");
-
-  let zoomedOut = { scale: MAP_ZOOM_MAX, tx: -500, ty: -250 };
-  for (let notch = 0; notch < 60; notch += 1) {
-    zoomedOut = zoomAtPoint(zoomedOut, center.x, center.y, 1 / MAP_WHEEL_FACTOR, VW, VH, MW, MH);
-  }
-  assert.equal(zoomedOut.scale, MAP_ZOOM_MIN, "60 muescas hacia abajo tocan el suelo 1");
-});
-
-test("AC-E20 · clampMapScale: non-finite or non-number scale falls back to 1", () => {
-  assert.equal(clampMapScale(NaN), MAP_ZOOM_MIN, "NaN ⇒ mínimo");
-  assert.equal(clampMapScale(Infinity), MAP_ZOOM_MIN, "Infinity ⇒ mínimo");
-  assert.equal(clampMapScale(-Infinity), MAP_ZOOM_MIN);
-  assert.equal(clampMapScale("2"), MAP_ZOOM_MIN, "no numérico ⇒ mínimo");
-  assert.equal(clampMapScale(null), MAP_ZOOM_MIN);
-  assert.equal(clampMapScale(undefined), MAP_ZOOM_MIN);
-  assert.equal(clampMapScale(0.5), MAP_ZOOM_MIN, "por debajo del rango");
-  assert.equal(clampMapScale(99), MAP_ZOOM_MAX, "por encima del rango");
-  assert.equal(clampMapScale(4), 4, "dentro del rango se respeta");
-});
-
-test("AC-E20 · clampMapTranslation keeps the scaled map inside (regime w2 >= vw)", () => {
-  // scale 2 ⇒ scaled 2000×1000 > viewport 1000×500 ⇒ tx ∈ [−1000, 0], ty ∈ [−500, 0].
-  const over = clampMapTranslation({ scale: 2, tx: 500, ty: -999 }, VW, VH, MW, MH);
-  assert.equal(over.tx, 0, "por la derecha se detiene en 0");
-  assert.equal(over.ty, -500, "por arriba se detiene en vw−w2");
-  assert.equal(over.scale, 2, "la escala no cambia");
-
-  const under = clampMapTranslation({ scale: 2, tx: -9999, ty: -10 }, VW, VH, MW, MH);
-  assert.equal(under.tx, -1000, "por la izquierda se detiene en viewport−escalado");
-  assert.equal(under.ty, -10, "dentro del rango se respeta");
-});
-
-test("AC-E20 · clampMapTranslation keeps the scaled map inside (regime w2 < vw)", () => {
-  // Viewport 2000×800 > scaled 1000×500 ⇒ tx ∈ [0, 1000], ty ∈ [0, 300].
-  const vw = 2000;
-  const vh = 800;
-  const small = clampMapTranslation({ scale: 1, tx: -50, ty: 9999 }, vw, vh, MW, MH);
-  assert.equal(small.tx, 0, "no puede salir por la izquierda");
-  assert.equal(small.ty, 300, "no puede salir por abajo");
-
-  const far = clampMapTranslation({ scale: 1, tx: 5000, ty: -80 }, vw, vh, MW, MH);
-  assert.equal(far.tx, 1000, "no puede salir por la derecha");
-  assert.equal(far.ty, 0, "no puede salir por arriba");
-});
-
-test("AC-E20 · initialMapTransform satisfies its own clamp in every regime", () => {
-  const neutral = initialMapTransform();
-  assert.deepEqual(neutral, { scale: 1, tx: 0, ty: 0 }, "transformación neutra");
-
-  // w2 == vw (borde), w2 < vw and w2 > vw: the neutral transform is
-  // already inside the allowed range, so the clamp returns it as is.
-  const regimes = [
-    [1000, 500, 1000, 500],
-    [2000, 800, 1000, 500],
-    [500, 300, 1000, 500],
-  ];
-  for (const [vw, vh, mw, mh] of regimes) {
-    assert.deepEqual(
-      clampMapTranslation(neutral, vw, vh, mw, mh),
-      { scale: 1, tx: 0, ty: 0 },
-      `satisfacción de la autoclausa (${vw}×${vh} / ${mw}×${mh})`
-    );
-  }
-});
-
-test("AC-E20 · panBy moves the map and clamps at the container edges", () => {
-  // w2 < vw regime: the translation range is [0, viewport − scaled].
-  const vw = 2000;
-  const vh = 800;
-
-  const moved = panBy(initialMapTransform(), 30, 20, vw, vh, MW, MH);
-  assert.deepEqual(moved, { scale: 1, tx: 30, ty: 20 }, "pan libre dentro del rango");
-
-  const edge = panBy(moved, 5000, 5000, vw, vh, MW, MH);
-  assert.equal(edge.tx, vw - MW, "borde derecho");
-  assert.equal(edge.ty, vh - MH, "borde inferior");
-
-  const back = panBy(moved, -5000, -5000, vw, vh, MW, MH);
-  assert.equal(back.tx, 0, "borde izquierdo");
-  assert.equal(back.ty, 0, "borde superior");
-});
-
-/* ------------------------------------------------------------------ */
-/* AC-E21 — drag threshold semantics                                   */
-/* ------------------------------------------------------------------ */
-
-test("AC-E21 · MAP_DRAG_THRESHOLD_PX === 5 and 5 px is already a pan (boundary inclusive)", () => {
-  assert.equal(MAP_DRAG_THRESHOLD_PX, 5, "el umbral declarado es 5 px");
-
-  // The view compares `Math.hypot(totalDx, totalDy) >=
-  // MAP_DRAG_THRESHOLD_PX`, so the boundary is inclusive: a movement of
-  // exactly 5 px starts the pan and a smaller one does not. The pointer
-  // flow that applies this constant (suppress the click after a pan,
-  // clean state on pointercancel) is exercised at view level in
-  // `experiencesView.test.mjs` (waiver Q-E06 for the harness gaps).
-  assert.ok(Math.hypot(5, 0) >= MAP_DRAG_THRESHOLD_PX, "exactamente 5 px ⇒ pan");
-  assert.ok(Math.hypot(3, 4) >= MAP_DRAG_THRESHOLD_PX, "triángulo 3-4-5 ⇒ pan");
-  assert.ok(Math.hypot(4.99, 0) < MAP_DRAG_THRESHOLD_PX, "4.99 px ⇒ aún no");
-  assert.ok(
-    Math.hypot(3, 3) < MAP_DRAG_THRESHOLD_PX,
-    "diagonal de 3-3 (hypot ≈ 4.24) ⇒ aún no"
-  );
-});
-
-/* ------------------------------------------------------------------ */
-/* AC-E22 — button maths                                               */
-/* ------------------------------------------------------------------ */
-
-test("AC-E22 · ×1.2 / ÷1.2 anchored at the container centre and reset ⇒ {scale:1, tx:0, ty:0}", () => {
-  const centerX = VW / 2;
-  const centerY = VH / 2;
-
-  const zoomIn = zoomAtPoint(
-    initialMapTransform(),
-    centerX,
-    centerY,
-    MAP_WHEEL_FACTOR,
-    VW,
-    VH,
-    MW,
-    MH
-  );
-  assert.equal(zoomIn.scale, MAP_WHEEL_FACTOR, "«Acercar» = ×1.2");
-  assert.equal(zoomIn.tx, -100, "ancla en el centro en X");
-  assert.equal(zoomIn.ty, -50, "ancla en el centro en Y");
-  assert.ok(
-    Math.abs(pointUnder(zoomIn, centerX) - centerX) < 1e-9 &&
-      Math.abs(pointUnder(zoomIn, centerY, "y") - centerY) < 1e-9,
-    "el centro del contenedor queda fijo en pantalla"
-  );
-
-  const zoomOut = zoomAtPoint(zoomIn, centerX, centerY, 1 / MAP_WHEEL_FACTOR, VW, VH, MW, MH);
-  assert.ok(Math.abs(zoomOut.scale - MAP_ZOOM_MIN) < 1e-9, "«Alejar» = ÷1.2 de vuelta a 1");
-  assert.ok(Math.abs(zoomOut.tx) < 1e-9 && Math.abs(zoomOut.ty) < 1e-9, "vuelve al origen");
-
-  // «Restablecer vista» assigns the neutral transform directly.
-  const reset = initialMapTransform();
-  assert.deepEqual(reset, { scale: 1, tx: 0, ty: 0 }, "el restablecer devuelve exactamente el neutro");
+test("AC-E27 · declared constants: MAP_INIT_OPTIONS, MAP_INITIAL_VIEW, tiles, attribution and styles", () => {
   assert.deepEqual(
-    clampMapTranslation(reset, VW, VH, MW, MH),
-    reset,
-    "y ese neutro satisface la clusa de traducción"
+    MAP_INIT_OPTIONS,
+    {
+      maxBounds: [
+        [-85, -180],
+        [85, 180],
+      ],
+      maxBoundsViscosity: 1.0,
+      minZoom: 2,
+      maxZoom: 12,
+      worldCopyJump: false,
+      zoomControl: false,
+    },
+    "las 6 opciones exactas de L.map (REQ-E17)"
+  );
+  assert.deepEqual(MAP_INITIAL_VIEW, { center: [20, 0], zoom: 2 });
+  assert.equal(MAP_TILE_URL, "https://tile.openstreetmap.org/{z}/{x}/{y}.png");
+  assert.equal(MAP_TILE_ATTRIBUTION, "© OpenStreetMap contributors");
+  assert.equal(
+    MAP_FALLBACK_MESSAGE,
+    "El mapa no está disponible en este momento",
+    "aviso de degradación en español (UI-E13)"
+  );
+  assert.deepEqual(
+    MAP_GEOJSON_STYLE_VISITED,
+    {
+      fillColor: "#8ab4f8",
+      fillOpacity: 0.9,
+      color: "#f2efe9",
+      weight: 1,
+      fillRule: "evenodd",
+    },
+    "relleno de acento del visitado (D-E16)"
+  );
+  assert.deepEqual(
+    MAP_GEOJSON_STYLE_UNVISITED,
+    {
+      fillColor: "#201c16",
+      fillOpacity: 0.85,
+      color: "#756d61",
+      weight: 0.5,
+      fillRule: "evenodd",
+    },
+    "relleno tenue del pendiente (D-E16)"
   );
 });
 
 /* ------------------------------------------------------------------ */
-/* AC-E25 — pinch maths (ratio of distances at the midpoint)           */
+/* AC-E26 — isLeafletAvailable() and safe degradation                  */
 /* ------------------------------------------------------------------ */
 
-test("AC-E25 · pinch ratio is anchored at the pointer midpoint and clamped to [1,8]", () => {
-  // Two pointers 100 px apart with midpoint (150, 100); the fingers
-  // spread to 150 px ⇒ ratio 1.5 applied around the midpoint.
-  const ax = 100;
-  const ay = 100;
-  const bx = 200;
-  const by = 100;
-  const previousDistance = Math.hypot(bx - ax, by - ay);
-  const distance = 150;
-  const ratio = distance / previousDistance;
-  const midX = (ax + bx) / 2;
-  const midY = (ay + by) / 2;
+test("AC-E26 · isLeafletAvailable() y mount() degradan sin window.L y sin excepción", (t) => {
+  installLeaflet(t);
+  assert.equal(isLeafletAvailable(), true, "el doble expone L.map");
 
-  const pinched = zoomAtPoint(initialMapTransform(), midX, midY, ratio, VW, VH, MW, MH);
-  assert.equal(pinched.scale, 1.5, "la razón de distancias manda la escala");
-  assert.ok(
-    Math.abs(pointUnder(pinched, midX) - midX) < 1e-9 &&
-      Math.abs(pointUnder(pinched, midY, "y") - midY) < 1e-9,
-    "el punto medio queda fijo en pantalla"
+  const controller = makeController(
+    () => assert.fail("sin L no puede haber clic de país"),
+    () => assert.fail("sin L no puede haber clic de ciudad")
   );
-  assert.equal(pinched.tx, -75, "tx = 150 − 150·1.5");
-  assert.equal(pinched.ty, -50, "ty = 100 − 100·1.5");
 
-  // A huge spread clamps at the maximum zoom, still inside the container.
-  const spread = zoomAtPoint(initialMapTransform(), midX, midY, 100, VW, VH, MW, MH);
-  assert.equal(spread.scale, MAP_ZOOM_MAX, "tope superior 8");
-  assert.ok(spread.tx >= VW - MW * MAP_ZOOM_MAX && spread.tx <= 0, "tx clampado");
-  assert.ok(spread.ty >= VH - MH * MAP_ZOOM_MAX && spread.ty <= 0, "ty clampado");
-
-  // Pinching closed clamps at the minimum zoom (w2 < vw regime so the
-  // translation range is [0, viewport − scaled]).
-  const closed = zoomAtPoint(
-    { scale: 2, tx: -100, ty: -50 },
-    midX,
-    midY,
-    0.1,
-    2000,
-    800,
-    MW,
-    MH
+  // CDN caído/bloqueado: `window.L === undefined`.
+  delete globalThis.window.L;
+  assert.equal(isLeafletAvailable(), false, "sin L la vista se degrada");
+  assert.equal(
+    controller.mount(new Set(["FR"]), []),
+    false,
+    "mount() devuelve false sin lanzar (REQ-E16)"
   );
-  assert.equal(closed.scale, MAP_ZOOM_MIN, "tope inferior 1");
+  assert.equal(controller.isMounted(), false);
+  assert.doesNotThrow(() => {
+    controller.render(new Set(["FR"]), []);
+    controller.invalidateSize();
+    controller.destroy();
+  }, "el resto de métodos son no-op sin excepción");
+
+  // Objeto parcial sin `L.map` también cuenta como ausente.
+  globalThis.window.L = {};
+  assert.equal(isLeafletAvailable(), false, "L sin L.map no sirve");
+  assert.equal(controller.mount(new Set(["FR"]), []), false);
+});
+
+/* ------------------------------------------------------------------ */
+/* AC-E27 — idempotent mount, single setView                            */
+/* ------------------------------------------------------------------ */
+
+test("AC-E27 · mount() idempotente: L.map una vez con las 6 opciones y setView([20,0],2) exactamente una vez", (t) => {
+  const double = installLeaflet(t);
+  const controller = makeController(
+    () => {},
+    () => {}
+  );
+  const markers = [{ lat: 48.8566, lon: 2.3522, city: "París", countryCode: "FR" }];
+
+  assert.equal(controller.mount(new Set(["FR"]), markers), true);
+  assert.equal(double.state.mapCalls.length, 1, "un solo L.map por montaje");
+  assert.equal(
+    double.state.mapCalls[0].container.id,
+    "experiences-map",
+    "montado sobre #experiences-map"
+  );
+  assert.deepEqual(
+    double.state.mapCalls[0].options,
+    MAP_INIT_OPTIONS,
+    "las 6 opciones exactas"
+  );
+  assert.equal(double.state.setViewCalls.length, 1, "setView exactamente una vez");
+  assert.deepEqual(
+    double.state.setViewCalls[0],
+    { center: [20, 0], zoom: 2 },
+    "vista inicial MAP_INITIAL_VIEW (dentro de maxBounds)"
+  );
+  assert.deepEqual(double.state.tileLayerCalls[0], {
+    url: MAP_TILE_URL,
+    options: { maxZoom: 12, attribution: MAP_TILE_ATTRIBUTION },
+  });
+  assert.deepEqual(double.state.zoomControlCalls[0], {
+    position: "topright",
+    zoomInTitle: "Acercar",
+    zoomOutTitle: "Alejar",
+  }, "control de zoom nativo en español (UI-E13)");
+  assert.equal(
+    double.state.geoJSONCalls[0].data,
+    WORLD_COUNTRIES_GEO_JSON,
+    "la capa usa los datos GeoJSON empaquetados (D-E18)"
+  );
+  assert.equal(double.state.layerGroupCalls, 1, "grupo de marcadores");
+
+  // Segunda llamada: no-op; los datos nuevos entran por render().
+  assert.equal(controller.mount(new Set(["DE"]), []), true);
+  assert.equal(double.state.mapCalls.length, 1, "mount() idempotente");
+  assert.equal(double.state.setViewCalls.length, 1, "sin segundo setView");
+  assert.equal(double.state.layerGroupCalls, 1, "sin segundo grupo");
+});
+
+/* ------------------------------------------------------------------ */
+/* AC-E27 / Q-E08 — render, invalidateSize and destroy guards           */
+/* ------------------------------------------------------------------ */
+
+test("AC-E27 · render() sin L.map/setView, invalidateSize() con guard y destroy() idempotente con remontaje limpio", (t) => {
+  const double = installLeaflet(t);
+  const controller = makeController(
+    () => {},
+    () => {}
+  );
+
+  // Sin montar: todo es no-op (sin mapa, sin vista, sin remove).
+  controller.render(new Set(["FR"]), []);
+  controller.invalidateSize();
+  controller.destroy();
+  assert.equal(double.state.mapCalls.length, 0, "sin montaje no hay L.map");
+  assert.equal(double.state.setViewCalls.length, 0, "sin montaje no hay setView");
+  assert.equal(double.state.invalidateSizeCalls, 0, "invalidateSize() con guard");
+  assert.equal(double.state.removeCalls, 0);
+
+  controller.mount(new Set(["FR"]), []);
+  // `mount()` itself clears the empty group once: renders are counted
+  // as a delta over this baseline (one clear per `render()`).
+  const clearLayersAfterMount = double.state.clearLayersCalls;
+
+  // render(): actualiza datos, jamás crea mapa ni resetea la vista.
+  controller.render(new Set(["DE"]), [
+    { lat: 35.6895, lon: 139.6917, city: "Tokio", countryCode: "JP" },
+  ]);
+  assert.equal(double.state.mapCalls.length, 1, "render() no llama a L.map");
+  assert.equal(double.state.setViewCalls.length, 1, "render() no llama a setView");
+  assert.equal(double.state.setStyleCalls.length, 1, "render() aplica setStyle");
+  assert.equal(
+    double.state.clearLayersCalls,
+    clearLayersAfterMount + 1,
+    "el grupo se limpia y reconstruye en cada render"
+  );
+
+  // invalidateSize(): solo tras montar.
+  controller.invalidateSize();
+  assert.equal(double.state.invalidateSizeCalls, 1, "invalidateSize() montado");
+  assert.equal(double.state.setViewCalls.length, 1, "invalidateSize() no resetea la vista");
+
+  // destroy(): exactamente un map.remove(), idempotente.
+  controller.destroy();
+  assert.equal(double.state.removeCalls, 1, "map.remove() una vez");
+  assert.equal(double.state.invalidateSizeCalls, 1, "destroy() no toca invalidateSize");
+  controller.destroy();
+  assert.equal(double.state.removeCalls, 1, "destroy() idempotente");
+
+  // Tras destruir: de nuevo no-op.
+  controller.invalidateSize();
+  controller.render(new Set(["FR"]), []);
+  assert.equal(double.state.invalidateSizeCalls, 1, "invalidateSize() sin montar es no-op");
+  assert.equal(double.state.setStyleCalls.length, 1, "render() sin montar es no-op");
+  assert.equal(double.state.setViewCalls.length, 1, "setView sigue en 1");
+  assert.equal(double.state.mapCalls.length, 1, "L.map sigue en 1");
+
+  // Remontaje: mapa nuevo, cero estado residual (REQ-E17, NFR-E02).
+  assert.equal(controller.mount(new Set(["JP"]), []), true);
+  assert.equal(double.state.mapCalls.length, 2, "un mapa nuevo por montaje");
+  assert.equal(double.state.setViewCalls.length, 2, "cada montaje pinta su vista");
+  assert.equal(double.state.removeCalls, 1, "sin remove extra");
+});
+
+/* ------------------------------------------------------------------ */
+/* AC-E29 / ALG-E13 — pure collectCityMarkers                          */
+/* ------------------------------------------------------------------ */
+
+test("AC-E29 · collectCityMarkers es puro: dedupe con ciudad acentuada, filtros y primera ocurrencia", () => {
+  const trips = [
+    // 1 · París (FR), done, coordenadas válidas ⇒ marcador.
+    {
+      status: "done",
+      travelData: { city: "París", lat: 48.8566, lon: 2.3522, countryCode: "FR" },
+    },
+    // 2 · misma ciudad acentuada en otra forma (mayúsculas, sin tilde,
+    //     espacios): la clave normalizada la deduplica y gana la 1.ª.
+    {
+      status: "done",
+      travelData: { city: " PARIS ", lat: 48.8, lon: 2.4, countryCode: "FR" },
+    },
+    // 3 · misma ciudad en otro país ⇒ otra clave ⇒ sí marcador.
+    {
+      status: "done",
+      travelData: { city: "París", lat: 45.0, lon: -75.0, countryCode: "CA" },
+    },
+    // 4 · wishlist ⇒ fuera.
+    {
+      status: "wishlist",
+      travelData: { city: "Toledo", lat: 39.86, lon: -4.03, countryCode: "ES" },
+    },
+    // 5 · sin travelData ⇒ fuera.
+    { status: "done", travelData: null },
+    // 6 · countryCode null / no ISO-2 ⇒ fuera.
+    { status: "done", travelData: { city: "Sin país", lat: 1, lon: 1, countryCode: null } },
+    { status: "done", travelData: { city: "Tres letras", lat: 1, lon: 1, countryCode: "FRA" } },
+    // 7 · coordenadas no finitas o fuera de rango ⇒ fuera.
+    { status: "done", travelData: { city: "NaN", lat: NaN, lon: 2, countryCode: "FR" } },
+    { status: "done", travelData: { city: "Lat 91", lat: 91, lon: 2, countryCode: "FR" } },
+    { status: "done", travelData: { city: "Lon -181", lat: 1, lon: -181, countryCode: "FR" } },
+    { status: "done", travelData: { city: "Lon Inf", lat: 1, lon: Infinity, countryCode: "FR" } },
+    // 8 · Tokio (JP): conserva el orden estable de entrada.
+    {
+      status: "done",
+      travelData: { city: "Tokio", lat: 35.6895, lon: 139.6917, countryCode: "JP" },
+    },
+  ];
+  const snapshot = trips.map((trip) => ({
+    ...trip,
+    travelData: trip.travelData ? { ...trip.travelData } : trip.travelData,
+  }));
+
+  const expected = [
+    { lat: 48.8566, lon: 2.3522, city: "París", countryCode: "FR" },
+    { lat: 45.0, lon: -75.0, city: "París", countryCode: "CA" },
+    { lat: 35.6895, lon: 139.6917, city: "Tokio", countryCode: "JP" },
+  ];
+
+  assert.deepEqual(
+    collectCityMarkers(trips),
+    expected,
+    "dedupe con la 1.ª ocurrencia, filtros done/ISO-2/rango y orden estable"
+  );
+  assert.deepEqual(trips, snapshot, "no muta la entrada (pura)");
+
+  // Pura de verdad: no lee `window.L` ni el DOM.
+  const previousLeaflet = globalThis.window.L;
+  delete globalThis.window.L;
+  const withoutLeaflet = collectCityMarkers(trips);
+  if (previousLeaflet === undefined) delete globalThis.window.L;
+  else globalThis.window.L = previousLeaflet;
+  assert.deepEqual(withoutLeaflet, expected, "el resultado no depende de L");
+
+  assert.deepEqual(collectCityMarkers([]), [], "sin experiencias ⇒ []");
+  assert.deepEqual(collectCityMarkers(null), [], "entrada no array ⇒ []");
+});
+
+/* ------------------------------------------------------------------ */
+/* AC-E29 — markers inside the layer group                             */
+/* ------------------------------------------------------------------ */
+
+test("AC-E29 · los marcadores viven en L.layerGroup con bindTooltip y clic ⇒ onCityClick", (t) => {
+  const double = installLeaflet(t);
+  const cityClicks = [];
+  const controller = makeController(
+    () => assert.fail("el marcador no debe abrir el modal del país por sí solo"),
+    (code) => cityClicks.push(code)
+  );
+
+  controller.mount(new Set(["FR"]), [
+    { lat: 48.8566, lon: 2.3522, city: "París", countryCode: "FR" },
+  ]);
+
+  assert.equal(double.state.layerGroupCalls, 1, "un solo grupo de marcadores");
+  // `mount()` clears the group once before filling it: renders below are
+  // counted as a delta over this baseline (one clear per `render()`).
+  const clearLayersAfterMount = double.state.clearLayersCalls;
+  const group = double.state.markerGroups[0];
+  assert.equal(group.layers.length, 1, "un marcador por ciudad visitada");
+  assert.deepEqual(double.state.markerCalls[0].latlng, [48.8566, 2.3522]);
+  assert.deepEqual(
+    double.state.bindTooltipCalls,
+    ["París"],
+    "tooltip con el nombre de la ciudad (REQ-E19)"
+  );
+
+  group.layers[0].fire("click");
+  assert.deepEqual(cityClicks, ["FR"], "el clic del marcador llama a onCityClick");
+
+  // render() limpia y reconstruye el grupo sin recrear el mapa.
+  controller.render(new Set(["FR"]), [
+    { lat: 35.6895, lon: 139.6917, city: "Tokio", countryCode: "JP" },
+    { lat: 48.8566, lon: 2.3522, city: "París", countryCode: "FR" },
+  ]);
+  assert.equal(double.state.mapCalls.length, 1, "sin mapa nuevo");
+  assert.equal(double.state.setViewCalls.length, 1, "sin vista nueva");
+  assert.equal(double.state.clearLayersCalls, clearLayersAfterMount + 1, "clearLayers en cada render");
+  assert.equal(group.layers.length, 2, "el grupo se reconstruye");
+  assert.deepEqual(double.state.bindTooltipCalls, ["París", "Tokio", "París"]);
+
+  group.layers[0].fire("click");
+  group.layers[1].fire("click");
+  assert.deepEqual(cityClicks, ["FR", "JP", "FR"], "clic por marcador con su país");
+
+  controller.render(new Set(["FR"]), []);
+  assert.equal(group.layers.length, 0, "sin marcadores el grupo queda vacío");
+});
+
+/* ------------------------------------------------------------------ */
+/* AC-E28 — styles and dynamic click against the live visited set      */
+/* ------------------------------------------------------------------ */
+
+test("AC-E28 · estilos por iso_a2 y clic dinámico contra el visited vigente (popup ligero solo en no visitados)", (t) => {
+  const double = installLeaflet(t);
+  const countryClicks = [];
+  const controller = makeController(
+    (code) => countryClicks.push(code),
+    () => {}
+  );
+
+  const features = WORLD_COUNTRIES_GEO_JSON.features;
+  const fr = features.find((feature) => feature.properties.iso_a2 === "FR");
+  const de = features.find((feature) => feature.properties.iso_a2 === "DE");
+  assert.ok(fr && de, "las features FR y DE existen en la capa");
+
+  controller.mount(new Set(["FR"]), []);
+  const layerOf = (feature) =>
+    double.state.featureLayers.find((layer) => layer.feature === feature);
+  const frLayer = layerOf(fr);
+  const deLayer = layerOf(de);
+  assert.ok(frLayer && deLayer, "onEachFeature registró las dos features");
+
+  const styleFn = double.state.geoJSONCalls[0].options.style;
+  assert.equal(styleFn(fr), MAP_GEOJSON_STYLE_VISITED, "visitado ⇒ relleno de acento");
+  assert.equal(styleFn(de), MAP_GEOJSON_STYLE_UNVISITED, "pendiente ⇒ relleno tenue");
+  assert.equal(frLayer.appliedStyle, MAP_GEOJSON_STYLE_VISITED, "estilo aplicado al montar");
+  assert.equal(deLayer.appliedStyle, MAP_GEOJSON_STYLE_UNVISITED);
+
+  // Estado montado: FR visitado, DE pendiente.
+  frLayer.fire("click");
+  assert.deepEqual(countryClicks, ["FR"], "el visitado llama a openCountryDialog");
+  assert.equal(frLayer.popupLabel, null, "el visitado no abre popup");
+  assert.equal(frLayer.popupOpenCount, 0);
+
+  deLayer.fire("click");
+  assert.deepEqual(countryClicks, ["FR"], "el pendiente NO abre el modal");
+  assert.equal(deLayer.popupLabel, "Alemania", "popup ligero con el nombre en español");
+  assert.equal(deLayer.popupOpenCount, 1, "el popup ligero se abre");
+
+  // render() cambia el conjunto: ahora DE visitado y FR pendiente.
+  controller.render(new Set(["DE"]), []);
+  assert.equal(double.state.mapCalls.length, 1, "sin L.map nuevo");
+  assert.equal(double.state.setViewCalls.length, 1, "sin setView nuevo");
+  assert.equal(double.state.setStyleCalls.length, 1, "setStyle con el mismo criterio");
+  assert.equal(frLayer.appliedStyle, MAP_GEOJSON_STYLE_UNVISITED, "FR deja de estar visitado");
+  assert.equal(deLayer.appliedStyle, MAP_GEOJSON_STYLE_VISITED, "DE pasa a visitado");
+
+  // El handler resuelve contra el estado vigente, no el de mount().
+  frLayer.fire("click");
+  assert.deepEqual(countryClicks, ["FR"], "ahora FR es pendiente: no abre el modal");
+  assert.equal(frLayer.popupLabel, "Francia", "popup ligero para el recién pendiente");
+  assert.equal(frLayer.popupOpenCount, 1);
+
+  deLayer.fire("click");
+  assert.deepEqual(
+    countryClicks,
+    ["FR", "DE"],
+    "ahora DE abre el modal (estado vivo, nunca congelado)"
+  );
 });

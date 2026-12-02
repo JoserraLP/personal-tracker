@@ -20,6 +20,8 @@
   <link rel="stylesheet" href="./css/wishlist.css">
   <!-- Estilos de la sección de experiencias (T-E07 los define en `css/experiences.css`). -->
   <link rel="stylesheet" href="./css/experiences.css">
+  <!-- Leaflet 1.9.4 from CDN with SRI: styles of the experiences map (REQ-E16). -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H" crossorigin="anonymous">
 </head>
 <body>
   <main class="shell">
@@ -3087,11 +3089,10 @@
           <!-- Pestaña «Mapa y Países»: mapa mundial, atlas de banderas y
                estadísticas (UI-E06, UI-E07, UI-E10). -->
           <section id="experiences-panel-map" class="experiences-panel" role="tabpanel" aria-labelledby="experiences-tab-map" tabindex="0" hidden>
-            <!-- UI-E06: la vista (T-E09) inyecta los `<path data-country="XX">`
-                 de `WORLD_MAP_PATHS` dentro del `<svg>` y ajusta su
-                 `viewBox` si el sistema de coordenadas lo requiere. -->
+            <!-- UI-E06: the Leaflet map is mounted here by the view (T-E09); the
+                 country layer is built by the controller from the GeoJSON data
+                 in `worldCountriesGeoJson.js`. -->
             <div id="experiences-map" class="experiences-map" role="group" aria-label="Mapa de países visitados">
-              <svg id="experiences-map-svg" class="experiences-map__svg" role="img" aria-label="Mapa mundial de países visitados" viewBox="0 0 1000 500" preserveAspectRatio="xMidYMid meet"></svg>
             </div>
 
             <!-- UI-E07: atlas de banderas con búsqueda y filtro. -->
@@ -3235,6 +3236,9 @@
     </section>
   </main>
 
+  <!-- Leaflet 1.9.4 from CDN with SRI: classic script (no defer) so `window.L`
+       exists before the ES modules run (REQ-E16). -->
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH" crossorigin="anonymous"></script>
   <script type="module" src="./js/app.js"></script>
 </body>
 </html>

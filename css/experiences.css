@@ -14,8 +14,8 @@
    - Rejilla de tarjetas (`<article class="experience-card">`,
      UI-E03) con badges de categoría, estado y entrada, foto con
      marcador de posición y reserva ante `onerror`.
-   - Mapa SVG (`experiences-map__svg`) con `<path data-country>`:
-     `.is-visited` resaltado y el resto atenuado (UI-E06).
+   - Mapa mundial Leaflet (`#experiences-map`): altura explícita y
+     estilos de soporte de su contenedor (UI-E13, D-E16).
    - Atlas de banderas (`experiences-flags`): `.flag--visited` a
      color y `.flag--unvisited` en gris (UI-E07, AC-E08).
    - Diálogos nativos `<dialog>`: experiencia, categorías, país y
@@ -35,11 +35,11 @@
    `css/movies.css`, `css/series.css`, `css/games.css`,
    `css/books.css`, `css/vinyls.css` ni `css/wishlist.css`: los
    selectores propios van prefijados con `experiences-` /
-   `experience-card-`, y las tres clases que fija el contrato
-   (`.is-visited`, `.flag--visited`, `.flag--unvisited`) y
-   `.roulette--spinning` se acotan al ámbito de esta sección —la
-   ruleta, además, al diálogo `experiences-dialog--roulette`—, de
-   modo que el shell nunca se rompe.
+   `experience-card-`, y las dos clases que fija el contrato
+   (`.flag--visited`, `.flag--unvisited`) y `.roulette--spinning`
+   se acotan al ámbito de esta sección —la ruleta, además, al
+   diálogo `experiences-dialog--roulette`—, de modo que el shell
+   nunca se rompe.
 
    Contrato con la vista (T-E08 / T-E09 / T-E10):
 
@@ -64,9 +64,11 @@
      esta hoja (`--experiences-photo-placeholder`) y nunca el
      icono de imagen rota: con `src` ausente el navegador no
      dibuja ninguna imagen de error.
-   - Mapa (UI-E06): la vista inyecta `<path data-country="XX">` en
-     `#experiences-map-svg`; los visitados llevan `.is-visited` y
-     el resto `aria-disabled="true"`.
+   - Mapa (UI-E13): la vista inicializa Leaflet sobre
+     `#experiences-map` (altura explícita en esta hoja); sin
+     `window.L` el contenedor muestra un `<p role="status">` con
+     el aviso de degradación y el atlas de banderas sigue
+     operativo.
    - Atlas (UI-E07): la vista marca la bandera con `.flag--visited`
      o `.flag--unvisited` (en el `<img>` o en el elemento que la
      envuelve) y las no visitadas con `aria-disabled="true"`.
@@ -105,14 +107,6 @@
   /* Color de la categoría (DB-E01). Lo fija la vista en la
      tarjeta; sin él el badge queda neutro. */
   --experiences-category-color: var(--experiences-border-strong);
-
-  /* Estados del mapa: relleno tenue para los países no visitados
-     y trazo con ≥3:1 real: 3,2:1 contra el propio relleno del
-     país (`#242019`, el caso más exigente) y 3,6:1 contra el
-     fondo del mapa (`#171512`). */
-  --experiences-map-fill: #242019;
-  --experiences-map-fill-muted: #201c16;
-  --experiences-map-stroke: #756d61;
 
   /* Marcador de posición de la foto (UI-E03): SVG en línea con el
      rótulo «Sin foto». Sustituye al icono de imagen rota cuando la
@@ -663,47 +657,50 @@
 }
 
 /* -------------------------------------------------------------
-   Mapa mundial (UI-E06, AC-E08)
-   ------------------------------------------------------------- */
+   Mapa mundial (UI-E13, D-E16)
+   -------------------------------------------------------------
+
+   `#experiences-map` es el contenedor de Leaflet (REQ-E17): la
+   vista lo inicializa con `L.map(container, MAP_INIT_OPTIONS)`
+   y Leaflet añade la clase `leaflet-container` al mismo
+   elemento. Por eso la altura va aquí y no en un hijo: sin una
+   altura explícita el contenedor colapsaría y no se pintarían
+   teselas.
+
+   - `height: 60vh` con `min-height: 320px` sustituye el antiguo
+     `height: auto; max-height: 60vh` del SVG retirado (UI-E13).
+   - El contenedor de Leaflet usa la superficie de la sección y
+     hereda la tipografía del shell (`font: inherit`).
+   - Aviso de degradación (REQ-E16, AC-E26): sin `window.L` el
+     contenedor muestra un `<p role="status">` con «El mapa no
+     está disponible en este momento»; el atlas de banderas y las
+     estadísticas siguen plenamente operativos. */
 
 .experiences-map {
   padding: 12px;
   background: var(--experiences-surface);
   border: 1px solid var(--experiences-border);
   border-radius: var(--radius);
+  height: 60vh;
+  min-height: 320px;
 }
 
-.experiences-map__svg {
-  display: block;
-  width: 100%;
-  height: auto;
-  max-height: 60vh;
+/* Leaflet marca el propio contenedor con `leaflet-container`: el
+   selector se acota a `#experiences-map` para no afectar al
+   shell (misma política que el resto de la hoja). */
+#experiences-map.leaflet-container {
+  background: var(--experiences-surface);
+  font: inherit;
 }
 
-/* Países no visitados: relleno tenue y trazo con ≥3:1 tanto sobre
-   el propio relleno del país (3,2:1) como sobre el fondo del mapa
-   (3,6:1), de modo que el contorno siga siendo visible. */
-.experiences-map__svg path {
-  fill: var(--experiences-map-fill);
-  stroke: var(--experiences-map-stroke);
-  stroke-width: 0.6;
-  stroke-linejoin: round;
-  transition: fill 150ms ease, stroke 150ms ease;
-}
-
-/* Países visitados: resaltados (AC-E08). El relleno de acento
-   contrasta 8,6:1 con el fondo del mapa. */
-.experiences-map__svg path.is-visited {
-  fill: var(--accent);
-  stroke: #f2efe9;
-  stroke-width: 0.9;
-}
-
-/* El resto de países los marca la vista con `aria-disabled="true"`:
-   se dibujan aún más atenuados. */
-.experiences-map__svg path[aria-disabled="true"] {
-  fill: var(--experiences-map-fill-muted);
-  stroke: var(--experiences-map-stroke);
+/* Aviso de degradación: `<p role="status">` dentro del mapa. */
+#experiences-map p[role="status"] {
+  margin: 0;
+  padding: 0;
+  color: var(--muted);
+  font: inherit;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 
 /* -------------------------------------------------------------
@@ -1094,82 +1091,9 @@
 
   .experience-card,
   .experience-card:hover,
-  .experiences-flags img,
-  .experiences-map__svg path {
+  .experiences-flags img {
     animation: none !important;
     transition: none !important;
     transform: none !important;
   }
-}
-
-/* -------------------------------------------------------------
-   Desplazamiento y zoom del mapa (UI-E11)
-   -------------------------------------------------------------
-
-   El contenedor `#experiences-map` se posiciona, recorta su propio
-   contenido (`overflow: hidden`) y ofrece el cursor de agarre para
-   el arrastre. `touch-action: none` desactiva el desplazamiento
-   nativo del navegador sobre el mapa, de modo que el gesto de
-   arrastre pertenece a la vista (T-E09) también en táctil.
-
-   La variante `.experiences-map--panning` cambia el cursor a
-   «agarrando» mientras la vista arrastra el mapa.
-
-   Los controles (`.experiences-map__controls`) se superponen en la
-   esquina superior derecha con un alto de pila propio (`z-index`),
-   por encima del SVG del mapa.
-
-   Los botones son cuadrados y compactos, con un objetivo táctil de
-   40x40 px como mínimo. El color de primer plano (`--text`, 13:1
-   sobre `--experiences-surface-raised`) y el borde
-   (`--experiences-border-strong`, 3,8:1 sobre la superficie del
-   mapa) superan el contraste exigido; el anillo de foco usa
-   `--accent` con `:focus-visible`. */
-
-#experiences-map {
-  position: relative;
-  overflow: hidden;
-  cursor: grab;
-  touch-action: none;
-}
-
-#experiences-map.experiences-map--panning {
-  cursor: grabbing;
-}
-
-.experiences-map__controls {
-  position: absolute;
-  top: 12px;
-  right: 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  z-index: 2;
-}
-
-.experiences-map__controls button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 40px;
-  min-height: 40px;
-  padding: 0;
-  font: inherit;
-  line-height: 1;
-  color: var(--text);
-  background: var(--experiences-surface-raised);
-  border: 1px solid var(--experiences-border-strong);
-  border-radius: 8px;
-  cursor: pointer;
-  transition: background 150ms ease, border-color 150ms ease;
-}
-
-.experiences-map__controls button:hover {
-  background: var(--experiences-border);
-  border-color: var(--accent);
-}
-
-.experiences-map__controls button:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
 }

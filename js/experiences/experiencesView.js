@@ -34,7 +34,8 @@
 //
 // Scope of this task (T-E09):
 //   - REQ-E06, REQ-E07, UI-E06, UI-E07, UI-E08, UI-E10, ALG-E06,
-//     ALG-E08: the «Mapa y Países» tab (the SVG world map, the atlas
+//     ALG-E08: the «Mapa y Países» tab (the world map with Leaflet and
+//     its GeoJSON layer, the atlas
 //     of flags with its instant search and its «Todos / Visitados /
 //     Pendientes» filter, the detail dialog of a country with its
 //     clickable list of trips and the statistics panel).
@@ -66,14 +67,13 @@ import {
   sortExperiences,
 } from "./experiencesState.js";
 
-import { WORLD_COUNTRIES, WORLD_MAP_PATHS } from "./worldCountriesData.js";
+import { WORLD_COUNTRIES } from "./worldCountriesData.js";
 
 import {
-  MAP_DRAG_THRESHOLD_PX,
-  MAP_WHEEL_FACTOR,
-  initialMapTransform,
-  panBy,
-  zoomAtPoint,
+  MAP_FALLBACK_MESSAGE,
+  collectCityMarkers,
+  createMapController,
+  isLeafletAvailable,
 } from "./mapViewport.js";
 
 import {
@@ -391,11 +391,6 @@ const MESSAGES = Object.freeze({
   statsTopArtist: "Artista más visto: {name}",
   statsTicketsCost: "{amount} en entradas",
 
-  // Viewport of the map (UI-E11, REQ-E13).
-  mapZoomIn: "Acercar",
-  mapZoomOut: "Alejar",
-  mapZoomReset: "Restablecer vista",
-
   // Roulette (UI-E02, UI-E09, ALG-E09, AC-E12).
   rouletteEmpty: "No hay experiencias pendientes para la ruleta",
   rouletteNoCost: "Sin coste",
@@ -429,49 +424,15 @@ let artistChipScope = [];
 /** @type {Array<() => void>} */
 let categoryScope = [];
 
-/** @type {Map<string, Element>} Paths of the world map, by ISO-2 code. */
-let mapPaths = new Map();
-
 /**
- * Viewport of the map: the zoom and the translation applied to the SVG
- * (UI-E11, REQ-E13, ALG-E11). It is module state on purpose: a
- * re-render of the tab never resets the view.
+ * Leaflet controller of the map (`#experiences-map`, UI-E06, REQ-E17).
+ *
+ * It is created on the first activation of the «Mapa y Países» tab
+ * (`ensureMapMounted`) and destroyed on unmount, so the mount is
+ * idempotent and leaves no residual state (REQ-E17, NFR-E02).
+ * @type {ReturnType<typeof createMapController>|null}
  */
-let mapTransform = initialMapTransform();
-
-/**
- * Drag gesture in progress (`null` when there is none).
- * @type {null | { pointerId: number, startX: number, startY: number, lastX: number, lastY: number, moved: boolean }}
- */
-let mapDragging = null;
-
-/**
- * Pinch gesture in progress (`null` when there is none).
- * @type {null | { a: { x: number, y: number }, b: { x: number, y: number } }}
- */
-let mapPinch = null;
-
-/** Active pointers of the map, by `pointerId`. */
-const mapPointers = new Map();
-
-/**
- * `true` when the click that follows a drag must be ignored: the
- * gesture was a pan, not an activation of a country (UI-E11).
- */
-let suppressNextMapClick = false;
-
-/**
- * `true` when the zoom controls of the map are already bound in the
- * current mount (they are created once per mount, UI-E11).
- */
-let mapControlsBound = false;
-
-/**
- * `true` when the wheel and the pointer listeners of the viewport of
- * the map are already bound in the current mount: the binding is
- * idempotent, so a second call never duplicates a zoom (Q-E05).
- */
-let mapViewportBound = false;
+let mapController = null;
 
 /** Signature of the last atlas render (it avoids rebuilding it). */
 let atlasSignature = "";
@@ -989,7 +950,7 @@ function cacheElements() {
   els.panelMap = byId("experiences-panel-map");
 
   // Map and atlas of flags (UI-E06, UI-E07).
-  els.mapSvg = byId("experiences-map-svg");
+  els.map = byId("experiences-map");
   els.flags = byId("experiences-flags");
   els.flagSearch = byId("experiences-flag-search");
   els.flagFilter = byId("experiences-flag-filter");
@@ -1658,7 +1619,15 @@ function activateTab(key) {
     setVisible(entry.panel, selected);
   }
 
-  if (key === "map") renderMapTab();
+  // The «Mapa y Países» tab is painted on every activation and the
+  // map is mounted on its first one: the panel is already visible, so
+  // Leaflet can measure its container (UI-E06, REQ-E17, Q-E08).
+  renderMapTab();
+
+  if (key === "map") {
+    ensureMapMounted();
+    invalidateMapSize();
+  }
 }
 
 /**
@@ -1679,26 +1648,8 @@ function setupTabs() {
 /* ------------------------------------------------------------------ */
 
 /**
- * Creates an element of the SVG namespace. Falls back to
- * `document.createElement` when the environment does not expose
- * `createElementNS` (the test harnesses of the repo).
- * @param {string} tag
- * @returns {Element}
- */
-function createSvgElement(tag) {
-  const namespace = "http://www.w3.org/2000/svg";
-  if (
-    typeof document !== "undefined" &&
-    typeof document.createElementNS === "function"
-  ) {
-    return document.createElementNS(namespace, tag);
-  }
-  return document.createElement(tag);
-}
-
-/**
  * Writes the class names of a node and keeps its `classList` in sync
- * (the nodes of the SVG have no usable `className` in every browser).
+ * (some nodes have no usable `className` in every browser).
  * @param {Element|null} node
  * @param {string[]} names Class names to write.
  * @param {string[]} [managed] Class names owned by the view: they are
@@ -1753,47 +1704,6 @@ function countryName(code) {
  */
 function visitedCountryCodes() {
   return new Set(getVisitedCountryCodes(experiences));
-}
-
-/**
- * Paints the world map: one `<path data-country="XX">` per country of
- * `WORLD_MAP_PATHS`. The visited ones carry the `.is-visited` class and
- * the rest `aria-disabled="true"` (UI-E06, AC-E08).
- * @param {Set<string>} visited
- */
-function renderWorldMap(visited) {
-  const svg = els.mapSvg;
-  if (!svg) return;
-
-  // The paths never change: they are created once and only their
-  // classes and their state are refreshed.
-  if (mapPaths.size === 0) {
-    clearNode(svg);
-    for (const code of Object.keys(WORLD_MAP_PATHS)) {
-      const path = createSvgElement("path");
-      path.setAttribute("d", String(WORLD_MAP_PATHS[code] ?? ""));
-      path.setAttribute("data-country", code);
-      svg.appendChild(path);
-      mapPaths.set(code, path);
-    }
-  }
-
-  for (const [code, path] of mapPaths) {
-    const isVisited = visited.has(code);
-    writeClassNames(path, isVisited ? ["is-visited"] : [], ["is-visited"]);
-
-    if (isVisited) {
-      path.removeAttribute("aria-disabled");
-      path.setAttribute("tabindex", "0");
-      path.setAttribute("role", "button");
-      path.setAttribute("aria-label", countryName(code));
-    } else {
-      path.setAttribute("aria-disabled", "true");
-      path.removeAttribute("tabindex");
-      path.removeAttribute("role");
-      path.removeAttribute("aria-label");
-    }
-  }
 }
 
 /**
@@ -1963,18 +1873,83 @@ function renderStats() {
 }
 
 /**
- * Repaints the «Mapa y Países» tab: the world map, the atlas of flags
- * and the statistics panel (UI-E06, UI-E07, UI-E10).
+ * Repaints the «Mapa y Países» tab: the atlas of flags, the statistics
+ * panel and the data of the mounted map (UI-E06, UI-E07, UI-E10,
+ * REQ-E18, REQ-E19).
+ *
+ * The atlas and the statistics are always painted; the map is only
+ * updated when its controller is mounted: the mount is the exclusive
+ * responsibility of `ensureMapMounted()` and a re-render never
+ * recreates the map nor resets its view (§4.3, Q-E08).
  */
 function renderMapTab() {
   const visited = visitedCountryCodes();
-  renderWorldMap(visited);
-  // The zoom controls are created once per mount, after the map is
-  // painted: a re-render never recreates them and never resets the
-  // viewport (UI-E11).
-  ensureMapControls();
   renderAtlas(visited);
   renderStats();
+
+  if (mapController && mapController.isMounted()) {
+    mapController.render(visited, collectCityMarkers(experiences));
+  }
+}
+
+/**
+ * Creates the Leaflet controller of the map on the first activation of
+ * the «Mapa y Países» tab (REQ-E17, UI-E13, §4.3).
+ *
+ * The controller receives the initial data directly in `mount()`, so
+ * there is no second `render()` at startup (Q-E08). Without Leaflet the
+ * container shows the notice `MAP_FALLBACK_MESSAGE` and the atlas of
+ * flags and the statistics keep working (REQ-E16, AC-E26).
+ * @returns {void}
+ */
+function ensureMapMounted() {
+  if (mapController) return;
+
+  const container = els.map;
+  if (!container) return;
+
+  if (!isLeafletAvailable()) {
+    showMapFallback(container);
+    return;
+  }
+
+  mapController = createMapController({
+    container,
+    onCountryClick: openCountryDialog,
+    onCityClick: openCountryDialog,
+  });
+
+  mapController.mount(visitedCountryCodes(), collectCityMarkers(experiences));
+}
+
+/**
+ * Recalculates the size of the map: it is needed after the panel that
+ * hosts it becomes visible, otherwise Leaflet measures a container of
+ * zero size (REQ-E17, Q-E08).
+ * @returns {void}
+ */
+function invalidateMapSize() {
+  if (!mapController || !mapController.isMounted()) return;
+  mapController.invalidateSize();
+}
+
+/**
+ * Shows the notice of the degraded map inside the container of the map
+ * (REQ-E16, UI-E13): Leaflet is not available, but the atlas of flags
+ * and the statistics keep working.
+ * @param {HTMLElement} container Container of the map.
+ * @returns {void}
+ */
+function showMapFallback(container) {
+  if (typeof container.querySelector === "function") {
+    const shown = container.querySelector('[role="status"]');
+    if (shown) return;
+  }
+
+  const notice = document.createElement("p");
+  notice.setAttribute("role", "status");
+  notice.textContent = MAP_FALLBACK_MESSAGE;
+  container.appendChild(notice);
 }
 
 /**
@@ -2105,8 +2080,9 @@ function openCountryDialog(code) {
 }
 
 /**
- * ISO-2 code of the country of a delegated event: the map paths use
- * `data-country` and the flags of the atlas `data-country-code`.
+ * ISO-2 code of the country of a delegated event: the flags of the
+ * atlas use `data-country-code` (the SVG paths of the old map are
+ * gone: the layer of the new map is built by the controller).
  * @param {Event} event
  * @param {HTMLElement|null} container
  * @param {string} [attribute]
@@ -2123,9 +2099,12 @@ function eventCountryCode(event, container, attribute = "data-country") {
 }
 
 /**
- * Wires the «Mapa y Países» tab: the map, the atlas of flags with its
- * instant search (300 ms debounce and token guard) and its filter,
- * and the detail dialog of a country (UI-E06, UI-E07, UI-E08).
+ * Wires the «Mapa y Países» tab: the atlas of flags with its instant
+ * search (300 ms debounce and token guard) and its filter, and the
+ * detail dialog of a country (UI-E06, UI-E07, UI-E08).
+ *
+ * The map itself is wired by the Leaflet controller, whose callbacks
+ * open the detail of a country (§4.3, UI-E14).
  */
 function setupMapTab() {
   debouncedFlagSearch = debounce((token) => {
@@ -2147,36 +2126,6 @@ function setupMapTab() {
       const value = controlValue(els.flagFilter);
       flagFilter = FLAG_FILTER_VALUES.has(value) ? value : "all";
       renderAtlas(visitedCountryCodes());
-    });
-  }
-
-  if (els.mapSvg) {
-    on(els.mapSvg, "click", (event) => {
-      // A click that follows a drag is ignored (UI-E11): the gesture
-      // was a pan of the map, not an activation of a country. The
-      // keyboard (Enter / Space) is never suppressed.
-      if (suppressNextMapClick) {
-        suppressNextMapClick = false;
-        return;
-      }
-      const code = eventCountryCode(event, els.mapSvg);
-      if (code === "") return;
-      if (!visitedCountryCodes().has(code)) return;
-      openCountryDialog(code);
-    });
-
-    on(els.mapSvg, "keydown", (event) => {
-      const key = event && event.key ? String(event.key) : "";
-      if (key !== "Enter" && key !== " ") return;
-      const code = eventCountryCode(event, els.mapSvg);
-      if (code === "") return;
-      if (!visitedCountryCodes().has(code)) return;
-      if (typeof event.preventDefault === "function") event.preventDefault();
-      // A keyboard activation is never a drag: the stale suppression
-      // of a previous pan is cleared so it can never swallow this
-      // dialog (UI-E11).
-      suppressNextMapClick = false;
-      openCountryDialog(code);
     });
   }
 
@@ -2208,520 +2157,6 @@ function setupMapTab() {
   if (els.countryClose) {
     on(els.countryClose, "click", () => closeDialog(els.countryDialog));
   }
-
-  // The pan and the zoom of the map (UI-E11, REQ-E13, ALG-E11).
-  setupMapViewport();
-}
-
-/* ------------------------------------------------------------------ */
-/* Viewport of the map: pan, zoom and pinch (UI-E11, REQ-E13, ALG-E11) */
-/* ------------------------------------------------------------------ */
-
-/** Intrinsic size of the world map (the `viewBox` of the SVG). */
-const MAP_CONTENT_WIDTH = 1000;
-const MAP_CONTENT_HEIGHT = 500;
-
-/**
- * Container of the map (`#experiences-map`): the parent of the SVG.
- *
- * The parent element is used when the environment exposes it; the
- * harness of the repo may only provide the SVG node, so the wrapper
- * (`#experiences-map`) and the SVG itself are the fallbacks.
- * @returns {HTMLElement|null}
- */
-function mapContainer() {
-  const svg = els.mapSvg || byId("experiences-map-svg");
-  if (!svg) return null;
-
-  const parent = svg.parentElement;
-  if (parent) return parent;
-
-  const wrapper = byId("experiences-map");
-  if (wrapper) return wrapper;
-
-  return svg;
-}
-
-/**
- * Size of the viewport of the map, in CSS pixels.
- *
- * The bounding box is used when the environment exposes it; the
- * client size is the fallback and the intrinsic size of the map is the
- * last resort.
- * @param {HTMLElement|null} container
- * @returns {{ vw: number, vh: number }}
- */
-function mapViewportSize(container) {
-  const fallback = { vw: MAP_CONTENT_WIDTH, vh: MAP_CONTENT_HEIGHT };
-  if (!container) return fallback;
-
-  if (typeof container.getBoundingClientRect === "function") {
-    const rect = container.getBoundingClientRect();
-    if (rect && rect.width > 0 && rect.height > 0) {
-      return { vw: rect.width, vh: rect.height };
-    }
-  }
-
-  const width = container.clientWidth;
-  const height = container.clientHeight;
-  if (
-    typeof width === "number" &&
-    width > 0 &&
-    typeof height === "number" &&
-    height > 0
-  ) {
-    return { vw: width, vh: height };
-  }
-
-  return fallback;
-}
-
-/**
- * Rounds a value of the viewport, so the inline style stays readable.
- * @param {number} value
- * @returns {number}
- */
-function roundMapValue(value) {
-  if (typeof value !== "number" || !Number.isFinite(value)) return 0;
-  return Math.round(value * 1000) / 1000;
-}
-
-/**
- * Merges the declaration of the transform with the rest of the `style`
- * attribute of the SVG (it may already carry other declarations).
- * @param {HTMLElement} svg
- * @param {string} declaration
- * @returns {string}
- */
-function mergeMapStyle(svg, declaration) {
-  const current =
-    typeof svg.getAttribute === "function" ? svg.getAttribute("style") : null;
-  const kept = String(current ?? "")
-    .split(";")
-    .map((part) => part.trim())
-    .filter((part) => part !== "")
-    .filter((part) => !/^transform(-origin)?\s*:/i.test(part));
-  if (kept.length === 0) return declaration;
-  return `${kept.join("; ")}; ${declaration}`;
-}
-
-/**
- * Writes the current viewport of the map on its SVG: an inline CSS
- * transform with the origin at the top-left corner (UI-E11).
- * @returns {void}
- */
-function applyMapTransform() {
-  const svg = els.mapSvg || byId("experiences-map-svg");
-  if (!svg) return;
-
-  const scale = roundMapValue(mapTransform.scale);
-  const tx = roundMapValue(mapTransform.tx);
-  const ty = roundMapValue(mapTransform.ty);
-
-  const transform = `translate(${tx}px, ${ty}px) scale(${scale})`;
-  const declaration = `transform: ${transform}; transform-origin: 0 0;`;
-
-  const style = svg.style;
-  if (style && typeof style === "object") {
-    style.transform = transform;
-    style.transformOrigin = "0 0";
-  }
-
-  // The attribute is written too: the harnesses of the repo do not
-  // expose a `style` object.
-  if (typeof svg.setAttribute === "function") {
-    svg.setAttribute("style", mergeMapStyle(svg, declaration));
-  }
-}
-
-/**
- * Creates one of the zoom controls of the map.
- * @param {string} id
- * @param {string} text Visible text of the button.
- * @param {string} label Accessible name of the button.
- * @returns {HTMLButtonElement}
- */
-function createMapControl(id, text, label) {
-  const button = document.createElement("button");
-  button.id = id;
-  button.type = "button";
-  button.textContent = text;
-  button.setAttribute("aria-label", label);
-  return button;
-}
-
-/**
- * Zooms the map around the center of its container.
- * @param {number} factor
- * @param {HTMLElement} container
- * @returns {void}
- */
-function zoomMapBy(factor, container) {
-  const { vw, vh } = mapViewportSize(container);
-  mapTransform = zoomAtPoint(
-    mapTransform,
-    vw / 2,
-    vh / 2,
-    factor,
-    vw,
-    vh,
-    MAP_CONTENT_WIDTH,
-    MAP_CONTENT_HEIGHT
-  );
-  applyMapTransform();
-}
-
-/**
- * Creates the zoom controls of the map («Acercar», «Alejar» and
- * «Restablecer vista»): they live inside the container of the map and
- * are created once per mount (UI-E11).
- *
- * The controls of a previous mount are reused (their listeners are
- * registered again), so the DOM never holds two sets of buttons.
- * @returns {void}
- */
-function ensureMapControls() {
-  const container = mapContainer();
-  if (!container) return;
-
-  const query = (selector) =>
-    typeof container.querySelector === "function"
-      ? container.querySelector(selector)
-      : null;
-
-  let zoomIn = query("#experiences-map-zoom-in");
-  let zoomOut = query("#experiences-map-zoom-out");
-  let zoomReset = query("#experiences-map-zoom-reset");
-
-  if (zoomIn && zoomOut && zoomReset && mapControlsBound) return;
-
-  if (!zoomIn || !zoomOut || !zoomReset) {
-    const controls = document.createElement("div");
-    controls.className = "experiences-map__controls";
-
-    zoomIn = createMapControl(
-      "experiences-map-zoom-in",
-      "+",
-      MESSAGES.mapZoomIn
-    );
-    zoomOut = createMapControl(
-      "experiences-map-zoom-out",
-      "−",
-      MESSAGES.mapZoomOut
-    );
-    zoomReset = createMapControl(
-      "experiences-map-zoom-reset",
-      MESSAGES.mapZoomReset,
-      MESSAGES.mapZoomReset
-    );
-
-    controls.appendChild(zoomIn);
-    controls.appendChild(zoomOut);
-    controls.appendChild(zoomReset);
-    container.appendChild(controls);
-  }
-
-  on(zoomIn, "click", () => zoomMapBy(MAP_WHEEL_FACTOR, container));
-  on(zoomOut, "click", () => zoomMapBy(1 / MAP_WHEEL_FACTOR, container));
-  on(zoomReset, "click", () => {
-    mapTransform = initialMapTransform();
-    applyMapTransform();
-  });
-
-  mapControlsBound = true;
-}
-
-/**
- * Id of the pointer of an event (`1` when the environment does not
- * provide one).
- * @param {Event} event
- * @returns {number}
- */
-function mapPointerId(event) {
-  const id = event ? event.pointerId : undefined;
-  return typeof id === "number" && Number.isFinite(id) ? id : 1;
-}
-
-/**
- * Horizontal coordinate of a pointer event (0 when it is missing).
- * @param {Event} event
- * @returns {number}
- */
-function mapClientX(event) {
-  const value = event ? event.clientX : undefined;
-  return typeof value === "number" && Number.isFinite(value) ? value : 0;
-}
-
-/**
- * Vertical coordinate of a pointer event (0 when it is missing).
- * @param {Event} event
- * @returns {number}
- */
-function mapClientY(event) {
-  const value = event ? event.clientY : undefined;
-  return typeof value === "number" && Number.isFinite(value) ? value : 0;
-}
-
-/**
- * Position of a pointer relative to the container of the map.
- * @param {Event} event
- * @param {HTMLElement|null} container
- * @returns {{ x: number, y: number }}
- */
-function mapPointFromEvent(event, container) {
-  const clientX = mapClientX(event);
-  const clientY = mapClientY(event);
-
-  if (container && typeof container.getBoundingClientRect === "function") {
-    const rect = container.getBoundingClientRect();
-    if (rect) {
-      const left = typeof rect.left === "number" ? rect.left : 0;
-      const top = typeof rect.top === "number" ? rect.top : 0;
-      return { x: clientX - left, y: clientY - top };
-    }
-  }
-
-  const offsetX = event ? event.offsetX : undefined;
-  const offsetY = event ? event.offsetY : undefined;
-  if (typeof offsetX === "number" && typeof offsetY === "number") {
-    return { x: offsetX, y: offsetY };
-  }
-
-  return { x: clientX, y: clientY };
-}
-
-/**
- * `true` when the event comes from the zoom controls of the map: the
- * gesture belongs to the button, not to the map.
- * @param {Event} event
- * @returns {boolean}
- */
-function isMapControlEvent(event) {
-  const target = event && event.target ? event.target : null;
-  if (!target || typeof target.closest !== "function") return false;
-  try {
-    return target.closest(".experiences-map__controls") !== null;
-  } catch (error) {
-    return false;
-  }
-}
-
-/**
- * Adds or removes the class of the panning gesture on the container of
- * the map (the cursor of `grabbing`, UI-E11).
- * @param {HTMLElement|null} container
- * @param {boolean} active
- * @returns {void}
- */
-function setMapPanning(container, active) {
-  if (!container) return;
-  const classList = container.classList;
-  if (!classList) return;
-  if (active) {
-    if (typeof classList.add === "function") {
-      classList.add("experiences-map--panning");
-    }
-    return;
-  }
-  if (typeof classList.remove === "function") {
-    classList.remove("experiences-map--panning");
-  }
-}
-
-/**
- * Wires the pan and the zoom of the map: the wheel zooms around the
- * pointer, the pointer drags the map and two pointers pinch it
- * (UI-E11, REQ-E13, ALG-E11).
- * @returns {void}
- */
-function setupMapViewport() {
-  const svg = els.mapSvg || byId("experiences-map-svg");
-  if (!svg) return;
-  const container = mapContainer() || svg;
-
-  // The listeners are bound once per mount: a second call would zoom
-  // twice per wheel notch (Q-E05).
-  if (mapViewportBound) return;
-
-  on(
-    container,
-    "wheel",
-    (event) => {
-      if (typeof event.preventDefault === "function") event.preventDefault();
-      const delta = typeof event.deltaY === "number" ? event.deltaY : 0;
-      // A horizontal scroll (deltaY === 0) never zooms the map.
-      if (delta === 0) return;
-      const factor = delta < 0 ? MAP_WHEEL_FACTOR : 1 / MAP_WHEEL_FACTOR;
-      const point = mapPointFromEvent(event, container);
-      const { vw, vh } = mapViewportSize(container);
-      mapTransform = zoomAtPoint(
-        mapTransform,
-        point.x,
-        point.y,
-        factor,
-        vw,
-        vh,
-        MAP_CONTENT_WIDTH,
-        MAP_CONTENT_HEIGHT
-      );
-      applyMapTransform();
-    },
-    { passive: false }
-  );
-
-  on(container, "pointerdown", (event) => {
-    if (isMapControlEvent(event)) return;
-
-    const pointerType =
-      typeof event.pointerType === "string" ? event.pointerType : "mouse";
-    if (pointerType === "mouse") {
-      const button = typeof event.button === "number" ? event.button : 0;
-      if (button !== 0 && button !== 1 && button !== 2) return;
-    }
-
-    const pointerId = mapPointerId(event);
-    // The pointers are stored relative to the container of the map, so
-    // the pinch anchor is the same point in every position of the
-    // container (REQ-E13.d).
-    const point = mapPointFromEvent(event, container);
-    const x = point.x;
-    const y = point.y;
-
-    mapPointers.set(pointerId, { x, y });
-
-    try {
-      if (typeof container.setPointerCapture === "function") {
-        container.setPointerCapture(pointerId);
-      }
-    } catch (error) {
-      // The capture is optional: the drag works without it.
-    }
-
-    // A new gesture never inherits the suppression of a previous one.
-    suppressNextMapClick = false;
-
-    if (mapPointers.size >= 2) {
-      const points = [...mapPointers.values()];
-      mapPinch = { a: { ...points[0] }, b: { ...points[1] } };
-      mapDragging = null;
-      return;
-    }
-
-    mapDragging = {
-      pointerId,
-      startX: x,
-      startY: y,
-      lastX: x,
-      lastY: y,
-      moved: false,
-    };
-  });
-
-  on(container, "pointermove", (event) => {
-    const pointerId = mapPointerId(event);
-    // Container-relative coordinates: the midpoint of the pinch and
-    // the pan deltas share the same origin as the wheel anchor
-    // (REQ-E13.d, ALG-E11).
-    const point = mapPointFromEvent(event, container);
-    const x = point.x;
-    const y = point.y;
-
-    if (mapPointers.has(pointerId)) {
-      mapPointers.set(pointerId, { x, y });
-    }
-
-    // Two pointers: the map is pinched around their midpoint.
-    if (mapPinch && mapPointers.size >= 2) {
-      const points = [...mapPointers.values()];
-      const a = points[0];
-      const b = points[1];
-      const previousDistance = Math.hypot(
-        mapPinch.b.x - mapPinch.a.x,
-        mapPinch.b.y - mapPinch.a.y
-      );
-      const distance = Math.hypot(b.x - a.x, b.y - a.y);
-      if (previousDistance > 0 && distance > 0) {
-        const { vw, vh } = mapViewportSize(container);
-        mapTransform = zoomAtPoint(
-          mapTransform,
-          (a.x + b.x) / 2,
-          (a.y + b.y) / 2,
-          distance / previousDistance,
-          vw,
-          vh,
-          MAP_CONTENT_WIDTH,
-          MAP_CONTENT_HEIGHT
-        );
-        applyMapTransform();
-      }
-      mapPinch = { a: { ...a }, b: { ...b } };
-      return;
-    }
-
-    if (!mapDragging || mapDragging.pointerId !== pointerId) return;
-
-    const dx = x - mapDragging.lastX;
-    const dy = y - mapDragging.lastY;
-    const totalDx = x - mapDragging.startX;
-    const totalDy = y - mapDragging.startY;
-
-    if (
-      !mapDragging.moved &&
-      Math.hypot(totalDx, totalDy) >= MAP_DRAG_THRESHOLD_PX
-    ) {
-      mapDragging.moved = true;
-      setMapPanning(container, true);
-    }
-
-    if (!mapDragging.moved) return;
-
-    const { vw, vh } = mapViewportSize(container);
-    mapTransform = panBy(
-      mapTransform,
-      dx,
-      dy,
-      vw,
-      vh,
-      MAP_CONTENT_WIDTH,
-      MAP_CONTENT_HEIGHT
-    );
-    mapDragging.lastX = x;
-    mapDragging.lastY = y;
-    applyMapTransform();
-  });
-
-  const endMapPointer = (event, cancelled) => {
-    const pointerId = mapPointerId(event);
-    const drag =
-      mapDragging && mapDragging.pointerId === pointerId ? mapDragging : null;
-
-    mapPointers.delete(pointerId);
-    if (mapPointers.size < 2) mapPinch = null;
-
-    try {
-      if (typeof container.releasePointerCapture === "function") {
-        container.releasePointerCapture(pointerId);
-      }
-    } catch (error) {
-      // The capture is optional.
-    }
-
-    if (drag) {
-      // A drag suppresses the click that follows it; a press that
-      // never moved is a plain click (the country dialog opens).
-      if (drag.moved && !cancelled) {
-        suppressNextMapClick = true;
-      }
-      mapDragging = null;
-    }
-
-    setMapPanning(container, false);
-  };
-
-  on(container, "pointerup", (event) => endMapPointer(event, false));
-  on(container, "pointercancel", (event) => endMapPointer(event, true));
-
-  mapViewportBound = true;
 }
 
 /* ------------------------------------------------------------------ */
@@ -5033,20 +4468,9 @@ export function mountExperiences() {
   originalExperience = null;
   draft = createDraft();
   manualCityVisible = false;
-  mapPaths = new Map();
   atlasSignature = "";
   flagQuery = "";
   flagFilter = "all";
-
-  // The viewport of the map starts neutral on every mount (UI-E11).
-  mapTransform = initialMapTransform();
-  mapDragging = null;
-  mapPinch = null;
-  mapPointers.clear();
-  suppressNextMapClick = false;
-  mapControlsBound = false;
-  mapViewportBound = false;
-  applyMapTransform();
 
   // The roulette starts clean on every mount: no pending spin and no
   // stale result (UI-E09). A spin started before the remount is
@@ -5149,23 +4573,16 @@ export function unmountExperiences() {
   clearNode(els.list);
   clearNode(els.experienceFields);
   clearNode(els.categoryList);
-  clearNode(els.mapSvg);
   clearNode(els.flags);
-  mapPaths = new Map();
   atlasSignature = "";
   flagQuery = "";
   flagFilter = "all";
 
-  // The viewport of the map starts clean on the next mount: the zoom
-  // and the translation never survive an unmount (UI-E11).
-  mapTransform = initialMapTransform();
-  mapDragging = null;
-  mapPinch = null;
-  mapPointers.clear();
-  suppressNextMapClick = false;
-  mapControlsBound = false;
-  mapViewportBound = false;
-  applyMapTransform();
+  // The map is destroyed: it leaves no residual state and the next
+  // mount starts from scratch (REQ-E17, NFR-E02).
+  mapController?.destroy();
+  mapController = null;
+  clearNode(els.map);
 
   if (els.empty) els.empty.hidden = true;
   if (els.count) els.count.textContent = MESSAGES.countMany.replace("{count}", "0");
