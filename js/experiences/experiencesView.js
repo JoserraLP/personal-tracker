@@ -18,8 +18,11 @@
 //     300 ms debounce, status, category and ticket status) and the four
 //     sort orders (`date`, `rating`, `cost`, `recent`).
 //   - UI-E03: the card `<article class="experience-card">` with its
-//     category/status/ticket badges, dates, cost, rating, photo
-//     (never a broken icon) and its actions.
+//     short subtitle (the category), status/ticket badges, cost,
+//     rating, photo (never a broken icon) and its actions. The long
+//     texts (dates and notes) are not in the exterior of the card
+//     (REQ-U02, D-U03): they stay editable in `#experience-dialog`
+//     (Q-U02).
 //   - UI-E04: the three forms of `#experience-dialog` selected by the
 //     `modalType` of the category (travel, concert and general) with
 //     the city search (manual fallback) and the artist search (chips
@@ -1302,13 +1305,19 @@ function renderCards(list) {
 /**
  * Creates the card of an experience (UI-E03).
  *
+ * The exterior of the card is minimal (REQ-U02, UI-U01): photo, title
+ * (two lines at most), short subtitle (the category), a compact row
+ * of badges (status and ticket), the compact cost/rating and the
+ * actions. The long texts (dates and notes) are not rendered here
+ * (D-U03): they stay visible and editable in `#experience-dialog`
+ * (Q-U02).
+ *
  * The classes are the canonical ones of `css/experiences.css`:
  * `experience-card`, `experience-card-photo`, `experience-card-image`,
- * `experience-card-title`, `experience-card-badges`,
- * `experience-card-category`, `experience-card-status`,
- * `experience-card-ticket`, `experience-card-dates`,
- * `experience-card-cost`, `experience-card-rating`,
- * `experience-card-notes` and `experience-card-actions`.
+ * `experience-card-title`, `experience-card-subtitle`,
+ * `experience-card-badges`, `experience-card-status`,
+ * `experience-card-ticket`, `experience-card-cost`,
+ * `experience-card-rating` and `experience-card-actions`.
  * @param {ReturnType<typeof normalizeExperience>} experience
  * @returns {HTMLElement}
  */
@@ -1343,15 +1352,18 @@ function createCard(experience) {
     createTextElement("h3", experience.title, "experience-card-title")
   );
 
+  // Short subtitle (UI-U01): the category of the experience, one line
+  // with ellipsis. It replaces the former category badge, so the badge
+  // row stays compact (status + ticket).
+  const subtitle = categoryLabel(experience.categoryId);
+  if (subtitle !== "") {
+    card.appendChild(
+      createTextElement("p", subtitle, "experience-card-subtitle")
+    );
+  }
+
   const badges = document.createElement("div");
   badges.className = "experience-card-badges";
-
-  const category = createTextElement(
-    "span",
-    categoryLabel(experience.categoryId),
-    "experience-card-category"
-  );
-  badges.appendChild(category);
 
   const status = createTextElement(
     "span",
@@ -1374,9 +1386,9 @@ function createCard(experience) {
 
   card.appendChild(badges);
 
-  card.appendChild(
-    createTextElement("p", cardDatesText(experience), "experience-card-dates")
-  );
+  // The dates and the notes of the experience are not part of the
+  // exterior of the card (REQ-U02, D-U03): they stay visible and
+  // editable in `#experience-dialog` (Q-U02).
 
   if (experience.cost !== null) {
     card.appendChild(
@@ -1396,12 +1408,6 @@ function createCard(experience) {
         `${experience.rating}/10`,
         "experience-card-rating"
       )
-    );
-  }
-
-  if (experience.notes) {
-    card.appendChild(
-      createTextElement("p", experience.notes, "experience-card-notes")
     );
   }
 
@@ -1442,8 +1448,10 @@ function createCard(experience) {
 }
 
 /**
- * Text of the dates of a card: the range of a travel or its single
- * date, with the inclusive days of the travel.
+ * Text of the dates of an experience: the range of a travel or its
+ * single date, with the inclusive days of the travel. It is not part
+ * of the exterior of the card (REQ-U02, D-U03): the dialogs and the
+ * roulette result show it.
  * @param {ReturnType<typeof normalizeExperience>} experience
  * @returns {string}
  */

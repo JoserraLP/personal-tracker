@@ -880,6 +880,12 @@ function renderCards(list) {
  * `wishlist-card-priority`, `wishlist-card-status`,
  * `wishlist-card-link`, `wishlist-card-buy`, `wishlist-card-edit` and
  * `wishlist-card-delete`.
+ *
+ * The exterior of the card is the minimal one of UI-U01 (REQ-U02):
+ * cover, title, short subtitle (the category) and the compact badge
+ * row (priority, price and status). The description is not rendered in
+ * the card (D-U03): it stays visible and editable in
+ * `#wishlist-item-dialog`.
  * @param {ReturnType<typeof normalizeWishlistItem>} item
  * @returns {HTMLElement}
  */
@@ -915,32 +921,25 @@ function createCard(item) {
   const title = createTextElement("h3", item.title, "wishlist-card-title");
   body.appendChild(title);
 
-  if (item.description) {
-    body.appendChild(
-      createTextElement("p", item.description, "wishlist-card-description")
+  // Short subtitle (UI-U01): the category on a single line. The long
+  // description is not part of the card exterior (REQ-U02, D-U03): the
+  // node is not rendered at all and the text stays visible and
+  // editable in `#wishlist-item-dialog`.
+  const categoryText = categoryLabel(item.categoryId);
+  if (categoryText) {
+    const category = createTextElement(
+      "span",
+      categoryText,
+      "wishlist-card-category wishlist-card-subtitle"
     );
+    const color = categoryColor(item.categoryId);
+    if (color) category.style.setProperty("--wishlist-category-color", color);
+    body.appendChild(category);
   }
 
+  // Compact badge row (UI-U01): priority, compact price and status.
   const meta = document.createElement("div");
   meta.className = "wishlist-card-meta";
-
-  if (item.price !== null) {
-    const price = createTextElement(
-      "span",
-      formatCurrency(item.price),
-      "wishlist-card-price"
-    );
-    meta.appendChild(price);
-  }
-
-  const category = createTextElement(
-    "span",
-    categoryLabel(item.categoryId),
-    "wishlist-card-category"
-  );
-  const color = categoryColor(item.categoryId);
-  if (color) category.style.setProperty("--wishlist-category-color", color);
-  meta.appendChild(category);
 
   const priority = createTextElement(
     "span",
@@ -949,6 +948,17 @@ function createCard(item) {
   );
   priority.dataset.priority = item.priority;
   meta.appendChild(priority);
+
+  // Compact price (UI-U01): «20,00 €» in `es-ES`, as a chip of the
+  // badge row instead of a long text.
+  if (item.price !== null) {
+    const price = createTextElement(
+      "span",
+      formatCurrency(item.price),
+      "wishlist-card-price"
+    );
+    meta.appendChild(price);
+  }
 
   const status = createTextElement(
     "span",

@@ -14,6 +14,16 @@
    - Rejilla de tarjetas (`<article class="experience-card">`,
      UI-E03) con badges de categoría, estado y entrada, foto con
      marcador de posición y reserva ante `onerror`.
+   - Tarjetas uniformes (REQ-U01, REQ-U03, UI-U01, D-U02): el ítem
+     de la rejilla ocupa el alto de su fila (`height: 100%`,
+     `min-width: 0`), la foto conserva `aspect-ratio: 4 / 3` con
+     `object-fit: cover` y el título se recorta a dos líneas
+     (`-webkit-line-clamp: 2`); el subtítulo va en una línea con
+     elipsis.
+   - Mobile-first (REQ-U08, UI-U05, UI-U06, UI-U07, NFR-U01,
+     NFR-U02): rejilla de dos columnas con `minmax(0, 1fr)` y gap
+     compacto, diálogos con `max-height: 90vh`/`90dvh` y scroll
+     interno, y objetivos táctiles de 44×44 px.
    - Mapa mundial Leaflet (`#experiences-map`): altura explícita y
      estilos de soporte de su contenedor (UI-E13, D-E16).
    - Atlas de banderas (`experiences-flags`): `.flag--visited` a
@@ -45,18 +55,16 @@
 
    - Tarjeta (UI-E03): `<article class="experience-card">` con
      `experience-card-photo`, `experience-card-title`,
-     `experience-card-badges` (que agrupa `experience-card-
-     category`, `experience-card-status` y `experience-card-
-     ticket`), `experience-card-dates`, `experience-card-cost`,
-     `experience-card-rating` y las acciones
+     `experience-card-subtitle`, `experience-card-badges` (que
+     agrupa `experience-card-status` y `experience-card-ticket`),
+     `experience-card-cost`, `experience-card-rating` y las acciones
      `experience-card-edit` y `experience-card-delete`. Forma
      canónica de clases: guiones (`experience-card-title`); no se
      admiten variantes BEM (`experience-card__title`).
    - Badges: el texto lo pone la vista en español («Por hacer»,
-     «Realizado», «Sin entrada», «Entrada comprada», «Asistido» y
-     el nombre de la categoría); el color lo dirige el atributo
-     `data-status` (`wishlist|done`) y `data-ticket`
-     (`pending_ticket|ticket_bought|attended`).
+     «Realizado», «Sin entrada», «Entrada comprada», «Asistido»); el
+     color lo dirige el atributo `data-status` (`wishlist|done`) y
+     `data-ticket` (`pending_ticket|ticket_bought|attended`).
    - Fotos (UI-E03, nunca icono roto): si la experiencia no tiene
      `imageUrl` o la carga de la imagen falla, la vista debe quitar
      el atributo `src` (o marcar la imagen con `data-missing=
@@ -81,6 +89,13 @@
    (≥4,5:1 en texto normal, ≥3:1 en texto grande, iconos de
    control y anillo de foco) y `focus-visible` consistente.
    ============================================================= */
+
+/* El atributo `hidden` siempre gana a cualquier `display` de clase
+   (misma política que `css/app.css`): los paneles con `hidden` no
+   se ven aunque la hoja declare `display: flex`. */
+[hidden] {
+  display: none !important;
+}
 
 /* -------------------------------------------------------------
    Tokens locales de la sección
@@ -446,11 +461,17 @@
    Rejilla de tarjetas
    ------------------------------------------------------------- */
 
-.experiences-list {
+/* Rejilla de tarjetas (UI-U05, REQ-U01, NFR-U01). El contenedor real
+   es `#experiences-list` (`.experiences-list`); `.experiences-grid`
+   se conserva como alias aditivo del nombre de rejilla del delta.
+   `align-items: stretch` más `height: 100%` en la tarjeta igualan el
+   alto de todas las tarjetas de una fila. */
+.experiences-list,
+.experiences-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
   gap: 16px;
-  align-items: start;
+  align-items: stretch;
   min-width: 0;
 }
 
@@ -461,6 +482,9 @@
 .experience-card {
   display: flex;
   flex-direction: column;
+  /* La tarjeta ocupa el alto de su fila: ninguna tarjeta sobresale
+     ni rompe la alineación (REQ-U01, UI-U05, AC-U01). */
+  height: 100%;
   min-width: 0;
   background: var(--experiences-surface);
   border: 1px solid var(--experiences-border);
@@ -477,7 +501,9 @@
 /* Capa de la foto: el marcador de posición se dibuja detrás de la
    imagen real y aparece cuando la experiencia no tiene foto o la
    carga falla (el `onerror` de la vista quita el `src`). El icono de
-   imagen rota nunca se ve. */
+   imagen rota nunca se ve. La foto fija `aspect-ratio: 4 / 3` y la
+   imagen usa `object-fit: cover` (D-U02, AC-U02): todas las
+   tarjetas de la rejilla miden igual. */
 .experience-card-photo {
   position: relative;
   display: block;
@@ -512,28 +538,49 @@
   visibility: hidden;
 }
 
+/* Título de la tarjeta: dos líneas como máximo y elipsis cuando no
+   cabe (REQ-U03, UI-U01, AC-U04). */
 .experience-card-title {
-  display: block;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   margin: 0;
   padding: 12px 12px 0;
   font-size: 1rem;
   font-weight: 600;
   line-height: 1.3;
-  overflow-wrap: anywhere;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  overflow-wrap: break-word;
+}
+
+/* Subtítulo corto de la tarjeta (categoría o ciudad, UI-U01): una
+   sola línea con elipsis, sin ensanchar la tarjeta (REQ-U03). */
+.experience-card-subtitle {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+  padding: 4px 12px 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .experience-card-badges {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+  min-width: 0;
   padding: 8px 12px 0;
 }
 
-/* Badges: categoría, estado («Por hacer» / «Realizado») y estado de
-   la entrada («Sin entrada» / «Entrada comprada» / «Asistido»). El
-   texto lo pone la vista en español; el color, los atributos
-   `data-status` y `data-ticket`. */
-.experience-card-category,
+/* Badges: estado («Por hacer» / «Realizado») y estado de la entrada
+   («Sin entrada» / «Entrada comprada» / «Asistido»). El texto lo
+   pone la vista en español; el color, los atributos `data-status` y
+   `data-ticket`. */
 .experience-card-status,
 .experience-card-ticket {
   display: inline-flex;
@@ -550,10 +597,6 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.experience-card-category {
-  border-color: var(--experiences-category-color);
 }
 
 .experience-card-status[data-status="done"] {
@@ -581,17 +624,8 @@
   border-color: var(--muted);
 }
 
-/* Fechas («10 – 12 de marzo de 2026» o una sola fecha) y coste con
-   `Intl.NumberFormat("es-ES", …)`. */
-.experience-card-dates {
-  margin: 0;
-  padding: 10px 12px 0;
-  color: var(--muted);
-  font-size: 0.85rem;
-  font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
-}
-
+/* Coste con `Intl.NumberFormat("es-ES", …)`: dato compacto del
+   exterior de la tarjeta (UI-U01). */
 .experience-card-cost {
   margin: 0;
   padding: 2px 12px 0;
@@ -599,7 +633,7 @@
   font-size: 0.9rem;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 /* Puntuación «8/10»: solo en las experiencias realizadas. */
@@ -612,12 +646,17 @@
   font-variant-numeric: tabular-nums;
 }
 
-.experience-card-notes {
-  margin: 0;
-  padding: 6px 12px 0;
-  color: var(--muted);
-  font-size: 0.85rem;
-  overflow-wrap: anywhere;
+/* Textos que quedan en el exterior de la tarjeta: una sola línea con
+   elipsis, de modo que la tarjeta ni crece ni desborda (REQ-U03,
+   NFR-U01). Las notas y las fechas largas ya no se renderizan en la
+   tarjeta (D-U03, T-U17). */
+.experience-card-cost,
+.experience-card-rating {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .experience-card-actions {
@@ -1044,16 +1083,54 @@
    ------------------------------------------------------------- */
 
 @media (max-width: 720px) {
+  /* Diálogos: ancho del viewport con márgenes mínimos y alto máximo
+     del 90 % del alto disponible (fallback `90vh` y después `90dvh`),
+     con el scroll dentro del diálogo (UI-U06, REQ-U08, AC-U11). */
   .experiences-dialog {
     width: calc(100vw - 16px);
-    max-height: 92vh;
+    max-height: 90vh;
+    max-height: 90dvh;
+  }
+
+  #experience-dialog,
+  #experience-category-dialog,
+  #experiences-country-dialog,
+  #experiences-roulette-dialog {
+    max-height: 90vh;
+    max-height: 90dvh;
+  }
+
+  /* El contenido que desborda se desplaza dentro del diálogo, sin
+     arrastrar el documento. */
+  .experiences-dialog[open] {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  /* En `#experience-dialog` el área de scroll es el formulario: el
+     diálogo solo recorta y el formulario se desplaza (min-height: 0
+     evita que el flex item crezca con su contenido). */
+  #experience-dialog[open] {
+    overflow: hidden;
+  }
+
+  .experiences-form {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
   }
 }
 
 @media (max-width: 560px) {
-  .experiences-list {
-    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-    gap: 12px;
+  /* Rejilla de dos columnas con gap compacto (UI-U05, REQ-U08,
+     AC-U09): `minmax(0, 1fr)` evita que una tarjeta larga desborde. */
+  .experiences-list,
+  .experiences-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
   }
 
   .experiences-filters,
@@ -1074,6 +1151,27 @@
   .experiences-flags {
     grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
     gap: 8px;
+  }
+
+  /* Objetivos táctiles de 44×44 px como mínimo (UI-U07, NFR-U02,
+     AC-U10): botones de tarjeta y de diálogo, entradas, pestañas,
+     banderas y viajes del país. */
+  .experiences-section .btn,
+  .experiences-dialog .btn,
+  .experience-card-actions .btn,
+  .experiences-input,
+  .experiences-tab,
+  .experiences-flag,
+  .experiences-country__list button {
+    min-height: 44px;
+  }
+
+  /* Los botones compactos también son anchos: 44 px como mínimo. */
+  .experience-card-actions .btn,
+  .experiences-dialog__actions .btn,
+  .experiences-category-list .btn,
+  .experiences-country__list button {
+    min-width: 44px;
   }
 }
 

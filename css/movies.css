@@ -404,7 +404,18 @@
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
   gap: 16px;
-  align-items: start;
+  /* `stretch` (y no `start`) hace que todas las tarjetas de una
+     fila compartan altura: así ninguna sobresale ni rompe la
+     alineación de filas (REQ-U01, AC-U01). */
+  align-items: stretch;
+}
+
+/* Los ítems de la rejilla nunca se estrechan (`min-width: 0`) y
+   ocupan toda la altura de su fila (`height: 100%`), requisito
+   común de las 7 categorías (REQ-U01, UI-U05, AC-U01). */
+.movies-grid > * {
+  min-width: 0;
+  height: 100%;
 }
 
 /* -------------------------------------------------------------
@@ -415,6 +426,7 @@
   display: flex;
   flex-direction: column;
   min-width: 0;
+  height: 100%;
   background: var(--movies-surface);
   border: 1px solid var(--movies-border);
   border-radius: var(--radius);
@@ -431,6 +443,7 @@
 .movie-card__open {
   display: block;
   width: 100%;
+  min-width: 0;
   padding: 0;
   font: inherit;
   color: inherit;
@@ -440,6 +453,8 @@
   cursor: pointer;
 }
 
+/* Portada: proporción fija de póster 2/3 y recorte sin deformar
+   la imagen (REQ-U01, D-U02, AC-U02). */
 .movie-card__poster {
   display: block;
   width: 100%;
@@ -449,31 +464,64 @@
   border-bottom: 1px solid var(--movies-border);
 }
 
+/* Título: hasta 2 líneas con puntos suspensivos (REQ-U03, AC-U04). */
 .movie-card__title {
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+  /* El recorte del navegador ya añade los puntos suspensivos; la
+     declaración explícita cubre el respaldo de más abajo. */
+  text-overflow: ellipsis;
   padding: 10px 12px 0;
   font-size: 0.95rem;
   font-weight: 600;
   line-height: 1.3;
   overflow-wrap: anywhere;
+  min-width: 0;
 }
 
+/* Respaldo para motores sin `-webkit-line-clamp`: una sola línea
+   con puntos suspensivos (REQ-U03, AC-U04). */
+@supports not (-webkit-line-clamp: 2) {
+  .movie-card__title {
+    display: block;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    overflow: hidden;
+  }
+}
+
+/* Subtítulo (año de estreno): una línea con puntos suspensivos
+   (REQ-U03, AC-U04). */
 .movie-card__year {
+  display: block;
   padding: 2px 12px 0;
   color: var(--muted);
   font-size: 0.8rem;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
+/* Valoración externa (D-U06): insignia compacta de la fila de
+   insignias, una sola línea sin desbordar la tarjeta. */
 .movie-card__rating {
-  padding: 2px 12px 10px;
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 2px 8px;
   color: var(--accent);
-  font-size: 0.85rem;
+  background: var(--movies-surface-raised);
+  border: 1px solid var(--movies-border-strong);
+  border-radius: 999px;
+  font-size: 0.75rem;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .movie-card__meta {
@@ -489,6 +537,7 @@
 .movie-card__status {
   display: inline-flex;
   align-items: center;
+  max-width: 100%;
   padding: 2px 8px;
   color: var(--text);
   background: var(--movies-surface-raised);
@@ -496,6 +545,9 @@
   border-radius: 999px;
   font-size: 0.75rem;
   font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .movie-card__status[data-status="watchlist"] {
@@ -519,10 +571,14 @@
 }
 
 .movie-card__watchcount {
+  max-width: 100%;
   color: var(--muted);
   font-size: 0.75rem;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .movie-card__actions {
@@ -615,7 +671,12 @@
    tokens. */
 #movie-detail {
   width: min(920px, calc(100vw - 32px));
-  max-height: min(88vh, 900px);
+  /* Altura máxima con fallback progresivo (UI-U06, AC-U11): `90vh`
+     en motores sin unidades dinámicas y `90dvh` en los modernos; el
+     último tope mantiene el límite de 900 px en pantallas altas. */
+  max-height: 90vh;
+  max-height: 90dvh;
+  max-height: min(90dvh, 900px);
   padding: 0;
   color: var(--text);
   background: var(--movies-surface);
@@ -739,7 +800,11 @@
   gap: 16px;
   min-height: 0;
   padding: 16px;
+  /* Área de scroll interno: no propaga el gesto al documento
+     (UI-U06, REQ-U08, AC-U11). */
   overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
 }
 
 .movie-detail__block {
@@ -881,6 +946,108 @@
 }
 
 /* -------------------------------------------------------------
+   Aviso compacto de biblioteca (UI-U03a, UI-U03b, UI-U03c)
+   ------------------------------------------------------------- */
+
+/* Contenedor del aviso: ancho completo, sin desbordamiento
+   horizontal a 360 px (UI-U03c, NFR-U01). */
+.movie-detail__hint {
+  box-sizing: border-box;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  max-width: 100%;
+  margin: 0;
+  padding: 8px 10px;
+  color: var(--muted);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  font-size: 0.85rem;
+  overflow-wrap: break-word;
+}
+
+/* Texto del aviso con aspecto de badge sutil: solo tokens del
+   shell, sin paletas nuevas (UI-U03a). */
+.movie-detail__hint > span,
+.movie-detail__hint-badge {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  padding: 2px 10px;
+  color: var(--muted);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  overflow-wrap: break-word;
+}
+
+/* «Añadir a biblioteca» (UI-U03b): mismo aspecto que los botones
+   secundarios del diálogo y objetivo táctil de 44×44 px. */
+#movie-detail-add {
+  min-height: 44px;
+  min-width: 44px;
+  padding: 10px 14px;
+  color: var(--text);
+  background: var(--movies-surface-raised);
+  border: 1px solid var(--movies-border-strong);
+  border-radius: 10px;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+#movie-detail-add:hover {
+  border-color: var(--accent);
+}
+
+#movie-detail-add:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* -------------------------------------------------------------
+   Sinopsis colapsable (REQ-U05, UI-U02a)
+   ------------------------------------------------------------- */
+
+.movie-detail__synopsis {
+  margin: 0;
+  padding: 0;
+  background: var(--movies-surface-sunken);
+  border: 1px solid var(--movies-border);
+  border-radius: 10px;
+  overflow-wrap: break-word;
+}
+
+/* El `<summary>` es el disparador accesible nativo: se muestra
+   como una línea cerrada y pulsable. */
+.movie-detail__synopsis > summary {
+  padding: 8px 12px;
+  color: var(--text);
+  font-weight: 600;
+  cursor: pointer;
+  border-radius: 10px;
+}
+
+.movie-detail__synopsis > summary:hover {
+  color: var(--accent);
+}
+
+.movie-detail__synopsis[open] > summary {
+  border-bottom: 1px solid var(--movies-border);
+  border-radius: 10px 10px 0 0;
+}
+
+.movie-detail__synopsis > .movie-detail__overview {
+  padding: 12px;
+}
+
+/* -------------------------------------------------------------
    Responsive
    ------------------------------------------------------------- */
 
@@ -895,9 +1062,10 @@
 }
 
 @media (max-width: 560px) {
+  /* Dos columnas con gap compacto (UI-U05, REQ-U08, AC-U09). */
   .movies-grid {
-    grid-template-columns: repeat(auto-fill, minmax(124px, 1fr));
-    gap: 12px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
   }
 
   .movies-stats__list {
@@ -908,9 +1076,12 @@
     grid-template-columns: 1fr;
   }
 
+  /* Diálogo adaptado al viewport con márgenes mínimos y altura
+     máxima progresiva (UI-U06, AC-U11). */
   #movie-detail {
     width: calc(100vw - 16px);
-    max-height: 92vh;
+    max-height: 90vh;
+    max-height: 90dvh;
   }
 
   .movie-detail__headline {
@@ -924,6 +1095,22 @@
   .movie-detail__actions .btn,
   .movies-collection__actions .btn {
     width: 100%;
+  }
+
+  /* Objetivos táctiles de 44×44 px (UI-U07, NFR-U02, AC-U10). */
+  .movies-tab,
+  .movies-input,
+  .movie-card__open,
+  .movie-card__actions .btn,
+  .movies-collection__actions .btn,
+  .movie-detail .btn {
+    min-height: 44px;
+  }
+
+  .movie-card__actions .btn,
+  .movies-collection__actions .btn,
+  .movie-detail .btn {
+    min-width: 44px;
   }
 }
 

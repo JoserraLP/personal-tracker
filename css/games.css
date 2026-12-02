@@ -447,11 +447,16 @@
    Rejillas de tarjetas
    ------------------------------------------------------------- */
 
+/* REQ-U01: los ítems se estiran a la altura de su fila
+   (`align-items: stretch`) para que ninguna tarjeta sobresalga ni
+   rompa la alineación; en móvil la rejilla pasa a 2 columnas
+   compactas (UI-U05). */
 .games-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
   gap: 16px;
-  align-items: start;
+  align-items: stretch;
+  min-width: 0;
 }
 
 /* -------------------------------------------------------------
@@ -461,6 +466,7 @@
 .game-card {
   display: flex;
   flex-direction: column;
+  height: 100%;
   min-width: 0;
   background: var(--games-surface);
   border: 1px solid var(--games-border);
@@ -478,6 +484,7 @@
 .game-card__open {
   display: block;
   width: 100%;
+  min-width: 0;
   padding: 0;
   font: inherit;
   color: inherit;
@@ -487,6 +494,7 @@
   cursor: pointer;
 }
 
+/* Portada de la caja: proporción fija 3/4 (D-U02, REQ-U01). */
 .game-card__cover {
   display: block;
   width: 100%;
@@ -496,29 +504,62 @@
   border-bottom: 1px solid var(--games-border);
 }
 
+/* Título: hasta 2 líneas con recorte (REQ-U03, AC-U04). */
 .game-card__title {
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+  /* El recorte del navegador ya añade los puntos suspensivos; la
+     declaración explícita cubre el respaldo de más abajo. */
+  text-overflow: ellipsis;
   padding: 10px 12px 0;
   font-size: 0.95rem;
   font-weight: 600;
   line-height: 1.3;
   overflow-wrap: anywhere;
+  min-width: 0;
 }
 
+/* Respaldo para motores sin `-webkit-line-clamp`: una sola línea
+   con puntos suspensivos (REQ-U03, AC-U04). */
+@supports not (-webkit-line-clamp: 2) {
+  .game-card__title {
+    display: block;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    overflow: hidden;
+  }
+}
+
+/* Subtítulo (año): una línea con elipsis (REQ-U03, AC-U04). */
 .game-card__year {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   padding: 2px 12px 0;
   color: var(--muted);
   font-size: 0.8rem;
   font-variant-numeric: tabular-nums;
 }
 
+/* Valoración externa (RAWG) como insignia compacta opcional
+   (D-U06): vive en la fila de insignias de la tarjeta. */
 .game-card__rating {
-  padding: 2px 12px 10px;
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 2px 8px;
   color: var(--accent);
-  font-size: 0.85rem;
+  background: rgb(138 180 248 / 0.16);
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  font-size: 0.75rem;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
@@ -528,6 +569,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+  min-width: 0;
   margin: 0;
   padding: 0 12px 8px;
 }
@@ -536,6 +578,9 @@
 .game-card__status {
   display: inline-flex;
   align-items: center;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   padding: 2px 8px;
   color: var(--text);
   background: var(--games-surface-raised);
@@ -574,6 +619,9 @@
 .game-card__owned {
   display: inline-flex;
   align-items: center;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   padding: 2px 8px;
   color: var(--games-success);
   background: rgb(126 224 168 / 0.12);
@@ -584,8 +632,11 @@
   white-space: nowrap;
 }
 
-/* Horas jugadas (UI-G04). */
+/* Horas jugadas (UI-G04): metadato compacto de una línea. */
 .game-card__hours {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--muted);
   font-size: 0.75rem;
   font-weight: 600;
@@ -910,6 +961,94 @@
   font-weight: 600;
 }
 
+/* -------------------------------------------------------------
+   Aviso compacto de biblioteca (UI-U03a, UI-U03c) y sinopsis
+   plegable (REQ-U05, UI-U02a).
+
+   `.game-detail__hint` es el contenedor del aviso: ancho completo,
+   sin desbordamiento horizontal a 360 px y con los tokens del shell
+   (`--panel`, `--border`, `--muted`), sin paletas nuevas. Dentro,
+   el nodo `role="status"` conserva el aviso compacto «No está en
+   tu biblioteca» y `#game-detail-add` («Añadir a biblioteca»)
+   reutiliza la receta de los botones secundarios del diálogo.
+
+   `details.game-detail__synopsis` envuelve la sinopsis del juego
+   (`#game-detail-overview`): cerrado por defecto y con una sola
+   línea de resumen.
+   ------------------------------------------------------------- */
+
+.game-detail__hint {
+  box-sizing: border-box;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 6px 10px;
+  color: var(--muted);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 0.8rem;
+  overflow-wrap: break-word;
+}
+
+.game-detail__hint [role="status"] {
+  min-width: 0;
+  color: var(--muted);
+  font-weight: 600;
+  overflow-wrap: break-word;
+}
+
+/* Botón «Añadir a biblioteca»: misma receta que los botones
+   secundarios del diálogo y objetivo táctil de 44×44 px (UI-U07,
+   NFR-U02). */
+#game-detail-add {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  min-width: 44px;
+  margin: 0;
+  padding: 8px 12px;
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text);
+  background: var(--games-surface-raised);
+  border: 1px solid var(--games-border-strong);
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+#game-detail-add:hover {
+  background: #35302a;
+  border-color: var(--accent);
+}
+
+/* Sinopsis plegable: el `<summary>` es el disparador nativo. */
+.game-detail__synopsis {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+
+.game-detail__synopsis > summary {
+  cursor: pointer;
+  color: var(--text);
+  font-size: 0.9rem;
+  font-weight: 600;
+  list-style-position: inside;
+  overflow-wrap: break-word;
+}
+
+.game-detail__synopsis .game-detail__overview {
+  margin-top: 8px;
+}
+
 .game-detail__collections {
   margin: 0;
   padding: 12px;
@@ -1153,9 +1292,11 @@
 }
 
 @media (max-width: 560px) {
+  /* Rejilla de 2 columnas con separación compacta (UI-U05,
+     REQ-U08, AC-U09). */
   .games-grid {
-    grid-template-columns: repeat(auto-fill, minmax(124px, 1fr));
-    gap: 12px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
   }
 
   .games-stats__list {
@@ -1166,9 +1307,13 @@
     grid-template-columns: 1fr;
   }
 
+  /* Diálogo adaptado al viewport: `max-height: 90vh` como respaldo
+     y `90dvh` como valor final (UI-U06, AC-U11). El scroll interno
+     vive en `.game-detail__body`. */
   #game-detail {
     width: calc(100vw - 16px);
-    max-height: 92vh;
+    max-height: 90vh;
+    max-height: 90dvh;
   }
 
   .game-detail__headline {
@@ -1182,6 +1327,41 @@
   .game-detail__actions .btn,
   .games-collection__actions .btn {
     width: 100%;
+  }
+
+  /* Objetivos táctiles de 44×44 px (UI-U07, NFR-U02). No se tocan
+     las filas de DLC, que conservan su propio tamaño compacto. */
+  .game-card__open,
+  .game-card__actions .btn,
+  .game-detail__actions .btn,
+  #game-detail-close,
+  #game-detail-favorite,
+  #game-detail-steam-sync,
+  #game-detail-completion-inc,
+  #game-detail-completion-dec,
+  #game-detail-dlc-add,
+  #game-detail-dlcs-refresh,
+  #game-detail-spoiler-reveal {
+    min-height: 44px;
+    min-width: 44px;
+  }
+
+  /* Controles de la ficha: altura mínima táctil (UI-U07). El bloque
+     de DLCs queda fuera para no alterar sus campos compactos. */
+  .game-detail__block:not(.game-detail__block--dlcs) .games-input {
+    min-height: 44px;
+  }
+
+  .game-detail__block:not(.game-detail__block--dlcs) .games-checkbox {
+    min-height: 44px;
+  }
+
+  /* El resumen de la sinopsis plegable es un control táctil
+     (se mantiene `display: list-item` para conservar el
+     indicador de despliegue nativo). */
+  .game-detail__synopsis > summary {
+    min-height: 44px;
+    padding: 10px 0;
   }
 
   .dlc-row {

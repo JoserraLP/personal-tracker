@@ -203,7 +203,7 @@
   border: 1px solid transparent;
   border-radius: 10px;
   font-size: 0.9rem;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .vinyls-message--error {
@@ -267,7 +267,7 @@
   font-weight: 600;
   letter-spacing: 0.02em;
   text-transform: uppercase;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .vinyls-stats__value {
@@ -275,7 +275,7 @@
   font-size: 1.25rem;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 /* -------------------------------------------------------------
@@ -473,6 +473,8 @@
   gap: 12px;
   padding: 16px;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   background: var(--vinyls-surface);
   border: 0;
   border-radius: 0;
@@ -486,7 +488,17 @@
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
   gap: 16px;
-  align-items: start;
+  align-items: stretch;
+  min-width: 0;
+}
+
+/* Cada ítem de la cuadrícula ocupa toda la altura de su fila y
+   puede encogerse (REQ-U01, UI-U05, AC-U01): las tarjetas de una
+   misma fila quedan alineadas, ninguna sobresale y los títulos
+   largos no ensanchan la columna (NFR-U01). */
+.vinyls-grid > * {
+  min-width: 0;
+  height: 100%;
 }
 
 /* -------------------------------------------------------------
@@ -497,6 +509,7 @@
   display: flex;
   flex-direction: column;
   min-width: 0;
+  height: 100%;
   background: var(--vinyls-surface);
   border: 1px solid var(--vinyls-border);
   border-radius: var(--radius);
@@ -526,7 +539,8 @@
 /* Placeholder layer of the cover (D-V06, AC-V05): it sits behind
    the real image and shows when the vinyl has no cover or the
    image is flagged as missing. The broken image icon is never
-   shown. */
+   shown. The `aspect-ratio` is fixed per module (D-U02): 1/1 for
+   vinyl covers. */
 .vinyl-card__open::before {
   content: "";
   display: block;
@@ -540,6 +554,8 @@
   border-bottom: 1px solid var(--vinyls-border);
 }
 
+/* Real cover: fixed square ratio with `object-fit: cover`, so the
+   artwork never distorts the card (D-U02, REQ-U01, AC-U02). */
 .vinyl-card__cover {
   position: absolute;
   top: 0;
@@ -559,32 +575,50 @@
   visibility: hidden;
 }
 
+/* Subtitle (artist): one single line with ellipsis, so the card
+   keeps a constant height and never overflows its column
+   (REQ-U03, UI-U01, AC-U04). */
 .vinyl-card__artist {
   display: block;
-  padding: 10px 12px 0;
+  max-width: 100%;
+  padding: 2px 12px 0;
   color: var(--muted);
   font-size: 0.85rem;
-  overflow-wrap: anywhere;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
+/* Main title: clamped to two lines with ellipsis (REQ-U03, UI-U01,
+   AC-U04). The WebKit line clamp draws its own ellipsis, so
+   `text-overflow` is kept for the non-WebKit fallback. */
 .vinyl-card__title {
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
-  padding: 2px 12px 0;
+  text-overflow: ellipsis;
+  padding: 10px 12px 0;
   font-size: 0.95rem;
   font-weight: 600;
   line-height: 1.3;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
+/* Release year: compact badge of the meta row (UI-U01). */
 .vinyl-card__year {
-  display: block;
-  padding: 2px 12px 10px;
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 2px 8px;
   color: var(--muted);
-  font-size: 0.8rem;
+  background: var(--vinyls-surface-raised);
+  border: 1px solid var(--vinyls-border-strong);
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .vinyl-card__meta {
@@ -593,7 +627,7 @@
   align-items: center;
   gap: 6px;
   margin: 0;
-  padding: 0 12px 8px;
+  padding: 6px 12px 8px;
 }
 
 /* Status badge (Spanish text set by the view, see UI-V12). */
@@ -760,7 +794,7 @@
   margin: 0;
   font-size: 1.4rem;
   line-height: 1.25;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .vinyl-detail__title:focus,
@@ -773,7 +807,7 @@
 .vinyl-detail__artist {
   margin: 4px 0 0;
   font-weight: 600;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .vinyl-detail__facts {
@@ -797,7 +831,7 @@
   margin: 6px 0 0;
   color: var(--muted);
   font-size: 0.85rem;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .vinyl-detail__genres {
@@ -819,6 +853,8 @@
   min-height: 0;
   padding: 16px;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
 }
 
 .vinyl-detail__block {
@@ -906,6 +942,7 @@
   border: 1px solid rgb(255 212 121 / 0.45);
   border-radius: 10px;
   font-size: 0.85rem;
+  overflow-wrap: break-word;
 }
 
 .vinyl-detail__actions {
@@ -1135,7 +1172,7 @@
 .vinyls-collection__name {
   margin: 0;
   font-weight: 600;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .vinyls-collection__count {
@@ -1149,7 +1186,7 @@
   margin: 4px 0 0;
   color: var(--muted);
   font-size: 0.85rem;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .vinyls-collection__actions {
@@ -1192,6 +1229,7 @@
   margin: 0;
   font-size: 1.25rem;
   line-height: 1.25;
+  overflow-wrap: break-word;
 }
 
 /* Initial focus of the editor (UI-V13, AC-V34). */
@@ -1280,9 +1318,12 @@
 }
 
 @media (max-width: 560px) {
+  /* Grid of 2 columns with a compact gap (UI-U05, REQ-U08,
+     AC-U09): the cards keep their `min-width: 0` and `height: 100%`
+     so no column overflows at 360 px (NFR-U01). */
   .vinyls-grid {
-    grid-template-columns: repeat(auto-fill, minmax(124px, 1fr));
-    gap: 12px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
   }
 
   .vinyls-stats__list {
@@ -1293,10 +1334,15 @@
     grid-template-columns: 1fr;
   }
 
+  /* Dialogs: width adapted to the viewport with minimal margins and
+     a `max-height` of 90vh with the progressive `90dvh` fallback
+     (UI-U06, REQ-U08, AC-U11). The inner area scrolls
+     (`.vinyl-detail__body` and `.vinyls-form--edit`). */
   #vinyl-detail,
   #vinyl-edit {
     width: calc(100vw - 16px);
-    max-height: 92vh;
+    max-height: 90vh;
+    max-height: 90dvh;
   }
 
   .vinyl-detail__headline {
@@ -1319,6 +1365,35 @@
 
   .vinyls-track-edit__row {
     grid-template-columns: 1fr;
+  }
+
+  /* Touch targets of at least 44x44 px (UI-U07, NFR-U02, AC-U10).
+     The `note-row` and `track-row` families are deliberately left
+     untouched to keep the shared styles of the other sections. */
+  .vinyls-tab,
+  .vinyl-card__actions .btn,
+  .vinyl-detail__actions .btn,
+  .vinyl-detail__links .btn,
+  .vinyl-edit__actions .btn,
+  .vinyls-collection__actions .btn {
+    min-height: 44px;
+  }
+
+  .vinyls-tab,
+  .vinyl-card__actions .btn,
+  .vinyl-edit__actions .btn {
+    min-width: 44px;
+  }
+
+  .vinyls-input,
+  .vinyls-checkbox,
+  .vinyl-detail__collections-list label {
+    min-height: 44px;
+  }
+
+  .vinyls-input[type="file"]::file-selector-button {
+    min-height: 44px;
+    min-width: 44px;
   }
 }
 

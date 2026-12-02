@@ -442,7 +442,11 @@ select.series-input[multiple] {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
   gap: 16px;
-  align-items: start;
+  /* REQ-U01: los ítems se estiran a la altura de su fila, de modo
+     que `height: 100%` en `.series-card` alinea todas las tarjetas
+     y ninguna sobresale. */
+  align-items: stretch;
+  min-width: 0;
 }
 
 /* -------------------------------------------------------------
@@ -452,6 +456,9 @@ select.series-input[multiple] {
 .series-card {
   display: flex;
   flex-direction: column;
+  /* REQ-U01 / AC-U01: altura completa de la fila y ancho colapsable
+     (nada desborda la columna del grid). */
+  height: 100%;
   min-width: 0;
   background: var(--series-surface);
   border: 1px solid var(--series-border);
@@ -478,6 +485,9 @@ select.series-input[multiple] {
   cursor: pointer;
 }
 
+/* Portada: proporción fija `aspect-ratio: 2/3` (póster de serie) con
+   `object-fit: cover` para que la imagen rellene sin deformarse
+   (D-U02, AC-U02). */
 .series-card__poster {
   display: block;
   width: 100%;
@@ -487,11 +497,14 @@ select.series-input[multiple] {
   border-bottom: 1px solid var(--series-border);
 }
 
+/* Título principal: hasta 2 líneas con `-webkit-line-clamp: 2` y
+   ellipsis (REQ-U03, AC-U04). */
 .series-card__title {
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+  text-overflow: ellipsis;
   padding: 10px 12px 0;
   font-size: 0.95rem;
   font-weight: 600;
@@ -499,19 +512,47 @@ select.series-input[multiple] {
   overflow-wrap: anywhere;
 }
 
+/* Subtítulo corto (año): una sola línea con ellipsis
+   (REQ-U03, UI-U01). */
 .series-card__year {
+  display: block;
+  max-width: 100%;
   padding: 2px 12px 0;
   color: var(--muted);
   font-size: 0.8rem;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
+/* Valoración externa (★, D-U06): insignia compacta dentro de la
+   fila de insignias `.series-card__meta`, de una sola línea. */
 .series-card__rating {
-  padding: 2px 12px 10px;
+  display: inline-block;
+  max-width: 100%;
+  padding: 2px 8px;
   color: var(--accent);
-  font-size: 0.85rem;
+  background: var(--series-surface-raised);
+  border: 1px solid var(--series-border);
+  border-radius: 999px;
+  font-size: 0.75rem;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* El `display` de los badges y del subtítulo no debe anular el
+   atributo `hidden` que usa la vista para ocultarlos cuando no
+   hay datos (año, valoración externa, estado, ×N, progreso). */
+.series-card__year[hidden],
+.series-card__rating[hidden],
+.series-card__status[hidden],
+.series-card__rewatch[hidden],
+.series-card__progress[hidden] {
+  display: none;
 }
 
 .series-card__meta {
@@ -519,6 +560,8 @@ select.series-input[multiple] {
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+  max-width: 100%;
   margin: 0;
   padding: 0 12px 8px;
 }
@@ -527,6 +570,10 @@ select.series-input[multiple] {
 .series-card__status {
   display: inline-flex;
   align-items: center;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   padding: 2px 8px;
   color: var(--text);
   background: var(--series-surface-raised);
@@ -560,6 +607,10 @@ select.series-input[multiple] {
 .series-card__rewatch {
   display: inline-flex;
   align-items: center;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   padding: 2px 8px;
   color: var(--muted);
   background: var(--series-surface-raised);
@@ -852,7 +903,11 @@ select.series-input[multiple] {
    tokens. */
 #series-detail {
   width: min(920px, calc(100vw - 32px));
-  max-height: min(88vh, 900px);
+  /* UI-U06 / AC-U11: la ficha nunca supera el 90 % de la altura del
+     viewport; `dvh` afina el valor en móviles (fallback `90vh`). El
+     scroll interno vive en `.series-detail__body`. */
+  max-height: 90vh;
+  max-height: 90dvh;
   padding: 0;
   color: var(--text);
   background: var(--series-surface);
@@ -1136,6 +1191,94 @@ select.series-input[multiple] {
 }
 
 /* -------------------------------------------------------------
+   Aviso compacto de biblioteca (UI-U03a, UI-U03b, UI-U03c)
+   ------------------------------------------------------------- */
+
+/* Contenedor del aviso «No está en tu biblioteca»: badge sutil
+   construido solo con tokens existentes (`--panel`, `--border`,
+   `--muted`) y sin desbordamiento horizontal a 360 px
+   (UI-U03a, UI-U03c, NFR-U01). */
+.series-detail__hint {
+  box-sizing: border-box;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 8px 12px;
+  color: var(--muted);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  font-size: 0.85rem;
+  line-height: 1.4;
+  overflow-wrap: break-word;
+}
+
+/* Botón «Añadir a biblioteca» (`#series-detail-add`): mismo aspecto
+   que los botones secundarios del módulo y objetivo táctil de 44 px
+   (UI-U03b, UI-U07, NFR-U02). */
+#series-detail-add {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: auto;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 10px 14px;
+  font: inherit;
+  font-weight: 600;
+  color: var(--text);
+  background: var(--series-surface-raised);
+  border: 1px solid var(--series-border-strong);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+
+#series-detail-add:hover {
+  background: #35302a;
+  border-color: var(--accent);
+}
+
+/* -------------------------------------------------------------
+   Sinopsis colapsada (UI-U02a, UI-U02d)
+   ------------------------------------------------------------- */
+
+/* `<details class="series-detail__synopsis">` cerrado por defecto:
+   una sola línea con el `<summary>` como disparador nativo. */
+details.series-detail__synopsis {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.series-detail__synopsis > summary {
+  padding: 10px 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.series-detail__synopsis > summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.series-detail__synopsis[open] > summary {
+  margin-bottom: 8px;
+}
+
+.series-detail__synopsis .series-detail__overview {
+  margin-top: 0;
+}
+
+/* -------------------------------------------------------------
    Diálogo de comentario de capítulo (UI-S09)
    ------------------------------------------------------------- */
 
@@ -1208,9 +1351,11 @@ select.series-input[multiple] {
 }
 
 @media (max-width: 560px) {
+  /* UI-U05 / REQ-U08: cuadrícula de 2 columnas con gap compacto
+     (≤ 10 px) y sin anchos mínimos fijos que desborden. */
   .series-grid {
-    grid-template-columns: repeat(auto-fill, minmax(124px, 1fr));
-    gap: 12px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
   }
 
   .series-stats__list {
@@ -1221,9 +1366,13 @@ select.series-input[multiple] {
     grid-template-columns: 1fr;
   }
 
+  /* UI-U06 / AC-U11: ficha adaptada al viewport, como máximo el
+     90 % de su altura (`dvh` con fallback `90vh`) y scroll interno
+     en `.series-detail__body`. */
   #series-detail {
     width: calc(100vw - 16px);
-    max-height: 92vh;
+    max-height: 90vh;
+    max-height: 90dvh;
   }
 
   .series-detail__headline {
@@ -1238,6 +1387,34 @@ select.series-input[multiple] {
   .series-collection__actions .btn,
   .series-episode-review__actions .btn {
     width: 100%;
+    min-height: 44px;
+  }
+
+  /* Objetivos táctiles ≥ 44×44 px en tarjetas, pestañas y diálogos
+     (UI-U07, NFR-U02). */
+  .series-tab,
+  .series-card__actions .btn,
+  .series-detail .btn,
+  .series-detail__synopsis > summary,
+  .series-collection__actions .btn,
+  .series-episode-review .btn,
+  .series-episode-review__actions .btn {
+    min-height: 44px;
+  }
+
+  /* Botones compactos: ancho mínimo de 44 px. */
+  .series-card__actions .btn,
+  .series-detail .btn,
+  .series-detail__synopsis > summary,
+  .series-collection__actions .btn,
+  .series-episode-review .btn {
+    min-width: 44px;
+  }
+
+  /* Campos de formulario y casilla con área táctil suficiente. */
+  .series-input,
+  .series-checkbox {
+    min-height: 44px;
   }
 
   .episode-row {

@@ -192,9 +192,18 @@ const NO_MATCHES_MESSAGE = "No hay libros que coincidan con los filtros.";
 /** Title shown while the detail of a book is loading (UI-B06). */
 const DETAIL_LOADING_TITLE = "Cargando…";
 
-/** Notice shown when the book of the catalog is not in the library yet. */
-const DETAIL_NOT_IN_LIBRARY_MESSAGE =
-  "Este libro todavía no está en tu biblioteca. Añádelo para poder seguirlo.";
+/**
+ * Compact notice shown when the book of the catalog is not in the
+ * library yet (UI-U03a, D-U07). The identifier of the notice is kept:
+ * only the text is now the short badge «No está en tu biblioteca».
+ */
+const DETAIL_NOT_IN_LIBRARY_MESSAGE = "No está en tu biblioteca";
+
+/**
+ * Label of the «Añadir a biblioteca» button of the detail
+ * (UI-U03b, AC-U07).
+ */
+const DETAIL_ADD_LABEL = "Añadir a biblioteca";
 
 /** Error notice when the detail of a book cannot be loaded. */
 const DETAIL_LOAD_ERROR_MESSAGE = "No se pudo abrir la ficha del libro.";
@@ -1049,6 +1058,12 @@ function cacheElements() {
   els.detailError = null;
   els.detailNotice = null;
 
+  // The compact notice of the library is created by the view too
+  // (UI-U03a, UI-U03b): `index.html` only ships the id of its button,
+  // `#book-detail-add`.
+  els.detailHint = null;
+  els.detailAdd = null;
+
   // The retry button of a failed notes load is created by the view
   // (`index.html` does not ship it and its id is never invented here).
   els.detailNotesRetry = null;
@@ -1717,6 +1732,27 @@ async function ensureLibrarySnapshot() {
 }
 
 /**
+ * Adds a catalog item to the library with the default status
+ * `to_read` (ALG-B12, AC-B38).
+ *
+ * The «Añadir» button of the catalog cards and the «Añadir a
+ * biblioteca» button of the detail share this flow (UI-U03b): the
+ * snapshot is loaded before the add (D-B04, AC-B38), so the dedup runs
+ * against the complete library, never against an empty one, and a
+ * manual document is never duplicated.
+ *
+ * @param {Record<string, unknown>} item Catalog item.
+ * @returns {Promise<string>} Id of the document of the library.
+ */
+async function addCatalogItemToLibrary(item) {
+  const snapshot = await ensureLibrarySnapshot();
+  const docId = await addFromCatalog(item, snapshot);
+  addedItems.push(item);
+  refreshCatalogAddButtons();
+  return typeof docId === "string" ? docId : "";
+}
+
+/**
  * Adds a catalog book to the library with `status:"to_read"`
  * (ALG-B12, AC-B38).
  * @param {HTMLElement} button
@@ -1729,14 +1765,8 @@ async function handleAddToLibrary(button) {
   setText(button, ADDING_LABEL);
 
   try {
-    // The snapshot must be loaded before the add (D-B04, AC-B38): the
-    // dedup runs against the complete library, never against an empty
-    // one, so a manual document is never duplicated.
-    const snapshot = await ensureLibrarySnapshot();
-    await addFromCatalog(item, snapshot);
-    addedItems.push(item);
+    await addCatalogItemToLibrary(item);
     showStatusNotice(ADD_SUCCESS_MESSAGE);
-    refreshCatalogAddButtons();
   } catch (error) {
     showAlertNotice(ADD_ERROR_MESSAGE);
     button.disabled = false;
@@ -1795,6 +1825,130 @@ function ensureDetailMessageNodes() {
   }
 
   return true;
+}
+
+/**
+ * Creates (once) the compact notice of the library of the dialog
+ * (UI-U03a, UI-U03b, D-U07): a container `book-detail__hint` with
+ * `role="status"` that holds the badge «No está en tu biblioteca» and
+ * the button «Añadir a biblioteca» (`#book-detail-add`).
+ *
+ * `index.html` does not ship the notice: the view creates it once per
+ * mount and removes it again on unmount.
+ *
+ * @returns {HTMLElement|null} The container of the notice.
+ */
+function ensureDetailHintNode() {
+  if (els.detailHint) return els.detailHint;
+
+  const dialog = els.detail;
+  if (!dialog) return null;
+  const body = dialog.querySelector(".book-detail__body");
+  if (!body) return null;
+
+  // A notice left by a previous mount is removed first, so the dialog
+  // never shows two of them.
+  const stale = dialog.querySelector(".book-detail__hint");
+  if (stale) stale.remove();
+
+  const hint = document.createElement("div");
+  hint.className = "book-detail__hint";
+  hint.setAttribute("role", "status");
+  hint.hidden = true;
+
+  const badge = document.createElement("span");
+  badge.className = "book-detail__hint-badge";
+  badge.textContent = DETAIL_NOT_IN_LIBRARY_MESSAGE;
+  hint.appendChild(badge);
+
+  const button = document.createElement("button");
+  button.id = "book-detail-add";
+  button.type = "button";
+  button.className = "btn btn--secondary";
+  button.textContent = DETAIL_ADD_LABEL;
+  hint.appendChild(button);
+
+  body.insertBefore(hint, body.firstChild);
+
+  els.detailHint = hint;
+  els.detailAdd = button;
+  cleanups.push(() => hint.remove());
+  return hint;
+}
+
+/**
+ * Shows or hides the compact notice of the library (UI-U03a, UI-U03b).
+ * The button is only offered when the book is not in the library yet.
+ * @param {boolean} visible
+ */
+function setDetailHintVisible(visible) {
+  const hint = els.detailHint;
+  if (!hint) return;
+  const button = els.detailAdd;
+  if (button) {
+    setVisible(button, visible);
+    button.disabled = false;
+    setText(button, DETAIL_ADD_LABEL);
+  }
+  setVisible(hint, visible);
+}
+
+/**
+ * Adds the book of the catalog to the library with the default status
+ * `to_read` (UI-U03b, AC-U07).
+ *
+ * The flow is the one of the «Añadir» button of the catalog cards
+ * (`addCatalogItemToLibrary`). The dialog continues as a book of the
+ * library: the notice is hidden, the tracking controls are enabled and
+ * the document is loaded.
+ */
+async function handleDetailAdd() {
+  const button = els.detailAdd;
+  const item = detail.source;
+  if (!button || !isPlainObject(item) || detail.busy) return;
+
+  // The token discards the answer of an add whose dialog was closed or
+  // replaced meanwhile.
+  const token = ++detail.token;
+
+  button.disabled = true;
+  setText(button, ADDING_LABEL);
+
+  try {
+    const docId = await addCatalogItemToLibrary(item);
+    if (detail.token !== token) return;
+
+    detail.docId = docId;
+    detail.inLibrary = docId !== "";
+    setDetailHintVisible(false);
+    showDetailNotice(ADD_SUCCESS_MESSAGE);
+    setVisible(els.detailNotes, detail.inLibrary);
+    updateDetailControls();
+
+    if (detail.docId === "") return;
+
+    // The notes of the book are now available (ALG-B08, AC-B39).
+    void loadNotesForBook(detail.docId);
+    subscribeDetail(detail.docId);
+
+    try {
+      const book = await getBook(detail.docId);
+      if (detail.token !== token) return;
+      if (isPlainObject(book)) {
+        detail.book = book;
+        renderDetailMetadata(book);
+        renderDetailTracking(book);
+      }
+    } catch (error) {
+      if (detail.token !== token) return;
+      showDetailError(detailErrorMessage(error, DETAIL_LOAD_ERROR_MESSAGE));
+    }
+  } catch (error) {
+    if (detail.token !== token) return;
+    showDetailError(ADD_ERROR_MESSAGE);
+    button.disabled = false;
+    setText(button, DETAIL_ADD_LABEL);
+  }
 }
 
 /**
@@ -2691,6 +2845,7 @@ async function openBookDetail(item, mode, trigger) {
   };
 
   ensureDetailMessageNodes();
+  ensureDetailHintNode();
   clearDetailError();
   clearDetailNotice();
   clearDetailDirty();
@@ -2717,8 +2872,12 @@ async function openBookDetail(item, mode, trigger) {
   // The initial focus goes to the title (AC-B34).
   focusDetailTitle();
 
+  // The compact notice is only offered when the book is not in the
+  // library yet (UI-U03a, UI-U03b): the button adds it with the
+  // default status of the module.
+  setDetailHintVisible(docId === "");
+
   if (docId === "") {
-    showDetailNotice(DETAIL_NOT_IN_LIBRARY_MESSAGE);
     await loadDetailCollections();
     return;
   }
@@ -2788,6 +2947,9 @@ function onDetailClosed() {
   clearDetailError();
   clearDetailNotice();
   clearDetailDirty();
+  // The compact notice only belongs to a book that is not in the
+  // library yet (UI-U03a).
+  setDetailHintVisible(false);
   // The notes of the closed book are released; the cache of the session
   // survives so reopening the same book issues no query (AC-B39).
   resetNotesBlock();
@@ -2803,6 +2965,16 @@ function onDetailClosed() {
  */
 function setupDetailDialog() {
   ensureDetailMessageNodes();
+  ensureDetailHintNode();
+
+  // The compact notice of the library is created by the view: its
+  // button adds the book with the default status of the module
+  // (UI-U03b, AC-U07).
+  if (els.detailAdd) {
+    on(els.detailAdd, "click", () => {
+      void handleDetailAdd();
+    });
+  }
 
   if (els.detail) {
     on(els.detail, "close", onDetailClosed);
