@@ -1049,6 +1049,25 @@ cambio de repositorio es el export nuevo `syncSteamPlaytime`.
    `--project personal-tracker-e0783`. Commit y push de cierre.
 - Delta `experiences` completado: T-E01..T-E21 `done` en las dos tablas; QA 77/77 en `tests/experiences/` y 44/44 en regresión `tests/wishlist/`; auditoría T-E21 (#233) APPROVED tras 2 rondas (3 MINOR + 1 LOW en ronda 1, aplicados o descartados como falso positivo; ronda 2 PASS en AC-E15/AC-E16/AC-E18 y un escritor por fichero; 2 LOW de documentación resueltos en el cierre); issues #214-#234 cerradas.
 
+## Cambio «experiences-osm-map» — fronteras reales WGS84 (Natural Earth)
+
+A petición del usuario (02/12/2026): OSM-T01 generó `worldCountriesGeoJson.js`
+convirtiendo linealmente los trazados esquemáticos de `WORLD_MAP_PATHS`, de modo
+que las fronteras no encajan con las teselas reales de OpenStreetMap. Nueva
+tarea OSM-T10 (espejo en `openspec/changes/experiences-osm-map/tasks.md`)
+regenera el módulo con fronteras reales de Natural Earth en WGS84 `[lon, lat]`,
+manteniendo intacta la interfaz (`WORLD_COUNTRIES_GEO_JSON`, `iso_a2`
+mayúsculas, `Polygon`/`MultiPolygon`, paridad 1:1 con los 249 códigos de
+`WORLD_COUNTRIES`) y cerrando con OSM-T11 (QA `tests/experiences/*.test.mjs`,
+incluida la validación geométrica Q-E09) y OSM-T12 (auditoría del diff). Commit
+en `dev` con mensaje ASCII.
+
+| Task | Owner | Files | Spec refs | Depends | Done when (resumen BDD) | Status |
+|---|---|---|---|---|---|---|
+| OSM-T10 | devops | `js/experiences/worldCountriesGeoJson.js` | REQ-E18, §4.2, D-E18, Q-E09 | — | Script temporal de Node (fuera del repo, eliminado al terminar) descarga Natural Earth 110m (+50m como refuerzo) y regenera el módulo con geometrías WGS84 reales: `ISO_A2`/`ISO_A2_EH`/`ADM0_A3` con casos `-99` (FR, NO, AQ→ATA), coords a 3 decimales, anillos cerrados, lon/lat en `[-180, 180]`/`[-85, 85]`, códigos del catálogo ausentes en NE conservan su feature de respaldo; interfaz y paridad 1:1 intactas; UTF-8 sin BOM; `node --check` OK | done (~222 KB, 249 features en orden de catálogo: 174 de NE 110m, 62 de NE 50m y 13 fallback legacy —BQ, GI, GP, GF, BV, CX, CC, SJ, TK, UM, MQ, YT, RE—; 456 anillos cerrados, 3 decimales, lon [-180,180]/lat [-85,83.6]; FR/NO/AQ correctos, CYN/SOL/XK excluidos; `node --check` OK, sin BOM, issue #249) |
+| OSM-T11 | qa-engineer | (read-only + tests) | Q-E09 | OSM-T10 | `node --test --experimental-test-module-mocks "tests/experiences/*.test.mjs"` en verde, incluida la validación geométrica de `WORLD_COUNTRIES_GEO_JSON` | done (89/89 en verde; PASS explícito de «geometrías WGS84 válidas» Q-E09 en experiencesAtlas.test.mjs) |
+| OSM-T12 | code-reviewer | (read-only) `git diff` | REQ-E18, D-E18, Q-E09 | OSM-T11 | Auditoría del diff sin hallazgos abiertos (interfaz, paridad Q-E09, formatos) | done (1 fix LOW aplicado: filas reordenadas tras OSM-T09 en la tabla del delta; el MEDIUM de ejecutar la suite quedó cubierto por OSM-T11 89/89; artefactos `.probe.txt`/`firestore-debug.log` excluidos del commit) |
+
 ## Cambio «dlc-rawg-resolve» (DLCs por título) — delta en curso
 
 Fuente de verdad: `openspec/changes/dlc-rawg-resolve/specs-delta.md` (namespace
