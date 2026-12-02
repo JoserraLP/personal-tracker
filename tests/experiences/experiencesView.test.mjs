@@ -75,6 +75,14 @@ class FakeElement {
     this.loading = "";
     this.noValidate = false;
     this.tabIndex = 0;
+    // MP-T04 (extensión mínima del arnés, waiver Q-E06): objeto
+    // `style` plano para que `applyMapTransform`/`setMapPanning` puedan
+    // escribir la transformación como lo haría un DOM real.
+    this.style = {};
+    // MP-T04 (extensión mínima, waiver Q-E06): opciones pasadas a
+    // `addEventListener`, para poder afirmar `{ passive: false }` en la
+    // rueda del mapa. La forma de `listeners` no cambia.
+    this.listenerOptions = new Map();
   }
 
   /* --- id (it keeps `document.getElementById` in sync) ------------- */
@@ -281,9 +289,13 @@ class FakeElement {
 
   /* --- events ------------------------------------------------------ */
 
-  addEventListener(type, handler) {
+  // MP-T04: registra también las opciones (extensión anotada arriba,
+  // waiver Q-E06); el resto del arnés las sigue ignorando.
+  addEventListener(type, handler, options) {
     if (!this.listeners.has(type)) this.listeners.set(type, []);
     this.listeners.get(type).push(handler);
+    if (!this.listenerOptions.has(type)) this.listenerOptions.set(type, []);
+    this.listenerOptions.get(type).push(options);
   }
 
   removeEventListener(type, handler) {
@@ -1727,6 +1739,199 @@ test("AC-E14 · «Ver / Editar» reopens the dialog and the card actions call se
   );
 
   Math.random = original;
+  unmountExperiences();
+  mounted = false;
+});
+
+/* ------------------------------------------------------------------ */
+/* MP-T04 (AC-E21 · AC-E22 · AC-E23): viewport del mapa y viaje       */
+/* ------------------------------------------------------------------ */
+
+test("AC-E21: el arrastre del mapa (>=5px) suprime el siguiente clic del país y pointercancel no deja supresión", async () => {
+  reducedMotion = true;
+  await mountView({ experiences: MIXED });
+
+  fire(byId("experiences-tab-map"), "click");
+
+  const svg = byId("experiences-map-svg");
+  const path = findDescendant(
+    svg,
+    (node) => node.dataset && node.dataset.country === "FR"
+  );
+  assert.ok(path, "la ruta de Francia (país visitado) está pintada");
+
+  // Drag de 10px: supera el umbral de 5px y el pointerup deja la
+  // supresión activada para el siguiente clic.
+  fire(svg, "pointerdown", { clientX: 100, clientY: 100, pointerId: 1 });
+  fire(svg, "pointermove", { clientX: 110, clientY: 100, pointerId: 1 });
+  assert.equal(
+    svg.classList.contains("experiences-map--panning"),
+    true,
+    "la clase de paneo está activa durante el arrastre"
+  );
+  fire(svg, "pointerup", { clientX: 110, clientY: 100, pointerId: 1 });
+  assert.equal(
+    svg.classList.contains("experiences-map--panning"),
+    false,
+    "la clase de paneo se retira al soltar"
+  );
+
+  const dialog = byId("experiences-country-dialog");
+  fire(path, "click");
+  assert.equal(
+    dialog.open,
+    false,
+    "el clic posterior al arrastre está suprimido"
+  );
+
+  // Drag de 2px: por debajo del umbral ⇒ sin supresión y el clic
+  // sobre la ruta visitada abre el detalle del país.
+  fire(svg, "pointerdown", { clientX: 100, clientY: 100, pointerId: 1 });
+  fire(svg, "pointermove", { clientX: 102, clientY: 100, pointerId: 1 });
+  fire(svg, "pointerup", { clientX: 102, clientY: 100, pointerId: 1 });
+  fire(path, "click");
+  assert.equal(
+    dialog.open,
+    true,
+    "un toque sin arrastre real abre #experiences-country-dialog"
+  );
+  dialog.close();
+
+  // pointercancel (arrastre interrumpido) no activa la supresión.
+  fire(svg, "pointerdown", { clientX: 100, clientY: 100, pointerId: 1 });
+  fire(svg, "pointermove", { clientX: 110, clientY: 100, pointerId: 1 });
+  fire(svg, "pointercancel", { clientX: 110, clientY: 100, pointerId: 1 });
+  assert.equal(
+    svg.classList.contains("experiences-map--panning"),
+    false,
+    "pointercancel retira la clase de paneo"
+  );
+  fire(path, "click");
+  assert.equal(
+    dialog.open,
+    true,
+    "pointercancel no deja supresión residual: el clic abre el diálogo"
+  );
+
+  unmountExperiences();
+  mounted = false;
+});
+
+test("AC-E22: controles de zoom del mapa (textos, aria, type=button, transform y rueda pasiva)", async () => {
+  reducedMotion = true;
+  await mountView({ experiences: MIXED });
+
+  fire(byId("experiences-tab-map"), "click");
+
+  const svg = byId("experiences-map-svg");
+  const zoomIn = byId("experiences-map-zoom-in");
+  const zoomOut = byId("experiences-map-zoom-out");
+  const zoomReset = byId("experiences-map-zoom-reset");
+
+  assert.ok(zoomIn && zoomOut && zoomReset, "los tres controles existen");
+  assert.equal(zoomIn.textContent, "+");
+  assert.equal(zoomIn.getAttribute("aria-label"), "Acercar");
+  assert.equal(zoomOut.textContent, "−");
+  assert.equal(zoomOut.getAttribute("aria-label"), "Alejar");
+  assert.equal(zoomReset.textContent, "Restablecer vista");
+  assert.equal(zoomReset.getAttribute("aria-label"), "Restablecer vista");
+  for (const control of [zoomIn, zoomOut, zoomReset]) {
+    assert.equal(control.type, "button", control.id + ' es type="button"');
+  }
+
+  fire(zoomIn, "click");
+  assert.ok(
+    String(svg.getAttribute("style") ?? "").includes("scale(1.2)"),
+    "el zoom-in aplica scale(1.2) al atributo style"
+  );
+
+  fire(zoomReset, "click");
+  assert.ok(
+    String(svg.getAttribute("style") ?? "").includes(
+      "translate(0px, 0px) scale(1)"
+    ),
+    "el restablecer vuelve a translate(0px, 0px) scale(1)"
+  );
+
+  const wheelOptions = svg.listenerOptions.get("wheel");
+  assert.ok(
+    Array.isArray(wheelOptions) &&
+      wheelOptions.some((options) => options && options.passive === false),
+    "la rueda del mapa se registra con { passive: false }"
+  );
+
+  unmountExperiences();
+  mounted = false;
+});
+
+test("AC-E23: el formulario de viaje agrupa las fechas, avisa «6 días» y rechaza el rango invertido", async () => {
+  reducedMotion = true;
+  await mountView();
+
+  fire(byId("experiences-add"), "click");
+  const fields = byId("experience-fields");
+  assert.equal(fields.dataset.modalType, "travel", "formulario de viaje");
+
+  const children = [...fields.children];
+  const indexOfId = (id) =>
+    children.findIndex(
+      (child) =>
+        child === byId(id) ||
+        findDescendant(child, (node) => node.id === id) !== null
+    );
+
+  const startIdx = indexOfId("experience-start-date");
+  const endIdx = indexOfId("experience-end-date");
+  const daysIdx = indexOfId("experience-days-count");
+  assert.ok(startIdx >= 0, "existe el campo de fecha de inicio");
+  assert.ok(
+    endIdx > startIdx,
+    "existe el campo de fecha de fin después del inicio"
+  );
+  // Q-E06 waiver: FakeElement lacks compareDocumentPosition; child-index adjacency used
+  assert.equal(
+    startIdx,
+    endIdx - 1,
+    "inicio y fin son hermanos adyacentes (el inicio antes)"
+  );
+  assert.ok(daysIdx > endIdx, "el aviso de días va después de la fecha de fin");
+
+  const startDate = byId("experience-start-date");
+  const endDate = byId("experience-end-date");
+  startDate.value = "2026-03-10";
+  fire(startDate, "input");
+  fire(startDate, "change");
+  endDate.value = "2026-03-15";
+  fire(endDate, "input");
+  fire(endDate, "change");
+  assert.ok(
+    byId("experience-days-count").textContent.includes("6 días"),
+    "el aviso en vivo muestra «6 días»"
+  );
+
+  // Rango invertido: se rechaza con el mensaje en español y sin guardar.
+  startDate.value = "2026-03-15";
+  fire(startDate, "input");
+  fire(startDate, "change");
+  endDate.value = "2026-03-10";
+  fire(endDate, "input");
+  fire(endDate, "change");
+
+  const title = byId("experience-title");
+  title.value = "Viaje con fechas invertidas";
+  fire(title, "input");
+
+  fire(byId("experience-form"), "submit");
+  await flush();
+
+  assert.ok(
+    byId("experience-error").textContent.includes(
+      "La fecha de fin no puede ser anterior a la fecha de inicio."
+    ),
+    "el mensaje de fechas aparece en el área de errores"
+  );
+  assert.deepEqual(calls.addExperience, [], "no se crea ninguna experiencia");
+
   unmountExperiences();
   mounted = false;
 });

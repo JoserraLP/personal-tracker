@@ -1101,3 +1101,75 @@
     transform: none !important;
   }
 }
+
+/* -------------------------------------------------------------
+   Desplazamiento y zoom del mapa (UI-E11)
+   -------------------------------------------------------------
+
+   El contenedor `#experiences-map` se posiciona, recorta su propio
+   contenido (`overflow: hidden`) y ofrece el cursor de agarre para
+   el arrastre. `touch-action: none` desactiva el desplazamiento
+   nativo del navegador sobre el mapa, de modo que el gesto de
+   arrastre pertenece a la vista (T-E09) también en táctil.
+
+   La variante `.experiences-map--panning` cambia el cursor a
+   «agarrando» mientras la vista arrastra el mapa.
+
+   Los controles (`.experiences-map__controls`) se superponen en la
+   esquina superior derecha con un alto de pila propio (`z-index`),
+   por encima del SVG del mapa.
+
+   Los botones son cuadrados y compactos, con un objetivo táctil de
+   40x40 px como mínimo. El color de primer plano (`--text`, 13:1
+   sobre `--experiences-surface-raised`) y el borde
+   (`--experiences-border-strong`, 3,8:1 sobre la superficie del
+   mapa) superan el contraste exigido; el anillo de foco usa
+   `--accent` con `:focus-visible`. */
+
+#experiences-map {
+  position: relative;
+  overflow: hidden;
+  cursor: grab;
+  touch-action: none;
+}
+
+#experiences-map.experiences-map--panning {
+  cursor: grabbing;
+}
+
+.experiences-map__controls {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  z-index: 2;
+}
+
+.experiences-map__controls button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 40px;
+  min-height: 40px;
+  padding: 0;
+  font: inherit;
+  line-height: 1;
+  color: var(--text);
+  background: var(--experiences-surface-raised);
+  border: 1px solid var(--experiences-border-strong);
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background 150ms ease, border-color 150ms ease;
+}
+
+.experiences-map__controls button:hover {
+  background: var(--experiences-border);
+  border-color: var(--accent);
+}
+
+.experiences-map__controls button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
