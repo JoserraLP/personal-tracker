@@ -1,0 +1,1201 @@
+/* =============================================================
+   Personal Tracker — estilos de la sección de lista de deseos.
+
+   Alcance (T-W06, REQ-W08 / REQ-W12, UI-W02, UI-W05, UI-W06,
+   AC-W12):
+
+   - Sección `#wishlist-section` y su cabecera.
+   - Barra de resumen (`#wishlist-summary`).
+   - Buscador, filtros y formularios (`wishlist-search`,
+     `wishlist-filters`, `wishlist-field`).
+   - Resultados de búsqueda en catálogos (`wishlist-catalog-*`).
+   - Rejilla de tarjetas (`<article class="wishlist-card">`) con
+     badges de categoría, prioridad y estado (UI-W02).
+   - Diálogos nativos `<dialog>` de ítem y de categorías, con foco
+     inicial visible en el título.
+   - Hoja de impresión: bloque `@media print` completo (UI-W05,
+     REQ-W08, AC-W12).
+
+   Depende de los tokens de `css/app.css` (`--bg`, `--panel`,
+   `--text`, `--muted`, `--accent`, `--error`, `--border`,
+   `--radius`); aquí no se redefine ninguno, de modo que el shell
+   queda intacto. Los tokens propios de la sección se declaran en
+   `.wishlist-section`, `.wishlist-dialog` y `.wishlist-print` y
+   heredan a sus hijos.
+
+   Nada de este fichero redefine reglas de `css/app.css`,
+   `css/movies.css`, `css/series.css`, `css/games.css`,
+   `css/books.css` ni `css/vinyls.css`: los selectores están
+   prefijados con `wishlist-`, de modo que el shell y las otras
+   secciones no se rompen.
+
+   Contrato con la vista (T-W08 / T-W09):
+
+   - Tarjeta (UI-W02): `<article class="wishlist-card">` con
+     `wishlist-card-title`, `wishlist-card-price`,
+     `wishlist-card-category`, `wishlist-card-priority`,
+     `wishlist-card-status`, `wishlist-card-link` y las acciones
+     `wishlist-card-buy`, `wishlist-card-edit` y
+     `wishlist-card-delete`. Forma canónica de clases: guiones
+     (`wishlist-card-title`), tal y como fija UI-W02 de forma
+     literal; no se admiten variantes BEM (`wishlist-card__title`).
+   - Badges: el texto lo pone la vista en español («Baja»,
+     «Normal», «Alta», «Pendiente», «Comprado»); el color lo
+     dirige el atributo `data-priority` (`low|normal|high`) y
+     `data-status` (`pending|purchased`). El badge de categoría
+     toma su color del custom property
+     `--wishlist-category-color` (hex de la categoría, DB-W01);
+     si no está, usa el borde neutro.
+   - Portadas (UI-W02, nunca icono roto): si el ítem no tiene
+     `coverUrl` o la carga de la imagen falla, la vista debe
+     quitar el atributo `src` (o marcar la imagen con
+     `data-missing="true"`). En ambos casos se ve el marcador de
+     posición de esta hoja (`--wishlist-cover-placeholder`) y
+     nunca el icono de imagen rota: con `src` ausente el navegador
+     no dibuja ninguna imagen de error.
+   - Impresión (UI-W05, AC-W12): el snapshot puro
+     (`deriveWishlistPrintSnapshot`) se puede volcar en un bloque
+     `.wishlist-print` (alias `#wishlist-print-output`) con
+     `.wishlist-print__title`, `.wishlist-print__date` (fecha de
+     generación), `.wishlist-print__sections`,
+     `.wishlist-print__section` (una por categoría),
+     `.wishlist-print__section-title`, `.wishlist-print__items`
+     (listado en columnas), `.wishlist-print__item`,
+     `.wishlist-print__item-title`, `.wishlist-print__item-price`,
+     `.wishlist-print__subtotal` y `.wishlist-print__total`. Si
+     la vista no vuelca ese bloque, la hoja impresa usa el
+     listado en tarjetas (`#wishlist-list`) como respaldo: las
+     tarjetas se agrupan por categoría en `.wishlist-card-group`
+     (con `data-category` y, si la vista lo aporta,
+     `data-subtotal`) y la fecha de generación se toma de
+     `.wishlist-section__header[data-generated]`.
+   - La vista puede marcar el cuerpo con `body.has-print` cuando
+     la hoja de impresión ya está lista. El CSS usa esa señal (y
+     la presencia del snapshot ya renderizado) para no imprimir el
+     listado en tarjetas dos veces (AC-W12).
+
+   Accesibilidad (NFR-B02): anillo de foco visible en todos los
+   controles, foco inicial del diálogo resaltado, contraste AA
+   (≥4,5:1 en texto normal, ≥3:1 en texto grande, iconos de
+   control y anillo de foco) y `focus-visible` consistente. En
+   impresión se invierten los tokens a fondo claro y texto
+   oscuro para que la hoja sea legible sobre papel.
+   ============================================================= */
+
+/* -------------------------------------------------------------
+   Tokens locales de la sección
+   ------------------------------------------------------------- */
+
+.wishlist-section,
+.wishlist-dialog,
+.wishlist-print {
+  /* Superficies (más oscuras que `--panel` para distinguirse).
+     `--wishlist-surface` reutiliza el token `--bg` del shell. */
+  --wishlist-surface: var(--bg, #171512);
+  --wishlist-surface-raised: #2a2620;
+  --wishlist-surface-sunken: #131110;
+
+  /* Bordes: `--wishlist-border` decorativo, `--wishlist-border
+     -strong` para los contornos de controles (cumple 3:1 de UI
+     no textual). */
+  --wishlist-border: #3a352e;
+  --wishlist-border-strong: #7a7266;
+
+  /* Semánticos (contraste AA sobre las superficies anteriores). */
+  --wishlist-warning: #ffd479;
+  --wishlist-success: #7ee0a8;
+
+  /* Color de la categoría (DB-W01). Lo fija la vista en la
+     tarjeta; sin él el badge queda neutro. */
+  --wishlist-category-color: var(--wishlist-border-strong);
+
+  /* Marcador de posición de la portada (UI-W02): SVG en línea con
+     el rótulo «Sin portada». Sustituye al icono de imagen rota
+     cuando el ítem no tiene portada o la imagen falla. */
+  --wishlist-cover-placeholder: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 200' width='200' height='200'%3E%3Crect width='200' height='200' fill='%232a2620'/%3E%3Cg fill='none' stroke='%238a8175' stroke-width='5'%3E%3Ccircle cx='100' cy='84' r='52'/%3E%3Ccircle cx='100' cy='84' r='26'/%3E%3C/g%3E%3Ccircle cx='100' cy='84' r='6' fill='%238a8175'/%3E%3Ctext x='100' y='172' fill='%23c9c2b6' font-family='system-ui,sans-serif' font-size='20' text-anchor='middle'%3ESin portada%3C/text%3E%3C/svg%3E");
+
+  color-scheme: dark;
+}
+
+/* -------------------------------------------------------------
+   Base de la sección
+   ------------------------------------------------------------- */
+
+/* Se usa el id estable `#wishlist-section` de index.html: así el
+   selector de clase `.wishlist-section` no se repite (el bloque de
+   tokens ya lo usa) y la cascada queda equivalente. */
+#wishlist-section {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.wishlist-section__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.wishlist-section__title {
+  margin: 0;
+  font-size: 1.3rem;
+  line-height: 1.2;
+}
+
+.wishlist-section__subtitle {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.wishlist-section__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* Anillo de foco visible para todo control de la sección
+   (NFR-B02). */
+.wishlist-section :focus-visible,
+.wishlist-dialog :focus-visible,
+.wishlist-print :focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* -------------------------------------------------------------
+   Botones dentro de la sección
+   ------------------------------------------------------------- */
+
+.wishlist-section .btn,
+.wishlist-dialog .btn {
+  width: auto;
+  max-width: 100%;
+}
+
+.wishlist-section .btn--secondary,
+.wishlist-dialog .btn--secondary {
+  background: var(--wishlist-surface-raised);
+  color: var(--text);
+  border-color: var(--wishlist-border-strong);
+}
+
+.wishlist-section .btn--secondary:hover,
+.wishlist-dialog .btn--secondary:hover {
+  background: #35302a;
+  border-color: var(--accent);
+}
+
+.wishlist-section .btn--danger,
+.wishlist-dialog .btn--danger {
+  background: transparent;
+  color: var(--error);
+  border-color: var(--error);
+}
+
+.wishlist-section .btn--danger:hover,
+.wishlist-dialog .btn--danger:hover {
+  background: rgb(255 138 128 / 0.14);
+}
+
+/* Botón deshabilitado: no es una espera, es un estado final. */
+.wishlist-section .btn:disabled,
+.wishlist-dialog .btn:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+/* -------------------------------------------------------------
+   Avisos: error (`role="alert"`), información (`role="status"`)
+   y estado vacío.
+   ------------------------------------------------------------- */
+
+.wishlist-message {
+  margin: 0;
+  padding: 10px 14px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+
+.wishlist-message--error {
+  color: var(--error);
+  background: rgb(255 138 128 / 0.12);
+  border-color: rgb(255 138 128 / 0.45);
+}
+
+.wishlist-message--warning {
+  color: var(--wishlist-warning);
+  background: rgb(255 212 121 / 0.12);
+  border-color: rgb(255 212 121 / 0.45);
+}
+
+.wishlist-message--info,
+.wishlist-message--status {
+  color: var(--accent);
+  background: rgb(138 180 248 / 0.12);
+  border-color: rgb(138 180 248 / 0.45);
+  font-variant-numeric: tabular-nums;
+}
+
+.wishlist-message--success {
+  color: var(--wishlist-success);
+  background: rgb(126 224 168 / 0.12);
+  border-color: rgb(126 224 168 / 0.45);
+}
+
+/* Estado vacío (UI-W06). */
+.wishlist-empty {
+  margin: 0;
+  padding: 24px 16px;
+  text-align: center;
+  color: var(--muted);
+  background: var(--wishlist-surface);
+  border: 1px dashed var(--wishlist-border-strong);
+  border-radius: var(--radius);
+}
+
+/* -------------------------------------------------------------
+   Barra de resumen (UI-W06, AC-W11)
+   ------------------------------------------------------------- */
+
+.wishlist-summary,
+#wishlist-summary {
+  margin: 0;
+  padding: 12px 14px;
+  color: var(--text);
+  background: var(--wishlist-surface);
+  border: 1px solid var(--wishlist-border);
+  border-radius: var(--radius);
+  font-size: 0.95rem;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+/* -------------------------------------------------------------
+   Buscador, filtros y formularios
+   ------------------------------------------------------------- */
+
+.wishlist-search {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+  max-width: 640px;
+  width: 100%;
+}
+
+.wishlist-search > .wishlist-field:first-child {
+  flex: 1 1 260px;
+}
+
+.wishlist-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.wishlist-field--actions {
+  flex: 0 0 auto;
+  align-self: end;
+}
+
+.wishlist-label {
+  color: var(--muted);
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.wishlist-input {
+  font: inherit;
+  color: var(--text);
+  background: var(--wishlist-surface-sunken);
+  border: 1px solid var(--wishlist-border-strong);
+  border-radius: 10px;
+  padding: 10px 12px;
+  width: 100%;
+  min-width: 0;
+}
+
+.wishlist-input::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+
+.wishlist-input:hover {
+  border-color: #8a8175;
+}
+
+.wishlist-input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-color: var(--accent);
+}
+
+.wishlist-input:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.wishlist-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
+}
+
+.wishlist-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 12px;
+  padding: 14px 16px;
+  background: var(--wishlist-surface);
+  border: 1px solid var(--wishlist-border);
+  border-radius: var(--radius);
+}
+
+/* -------------------------------------------------------------
+   Resultados de búsqueda en catálogos (UI-W04)
+   ------------------------------------------------------------- */
+
+.wishlist-catalog-results {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+  background: var(--wishlist-surface);
+  border: 1px solid var(--wishlist-border);
+  border-radius: var(--radius);
+}
+
+.wishlist-catalog-list {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.wishlist-catalog-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wishlist-catalog-group__title {
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: 700;
+}
+
+.wishlist-catalog-items {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 12px;
+}
+
+.wishlist-catalog-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 8px;
+  background: var(--wishlist-surface-raised);
+  border: 1px solid var(--wishlist-border);
+  border-radius: 10px;
+}
+
+.wishlist-catalog-item__cover {
+  flex: 0 0 auto;
+  width: 44px;
+  height: 44px;
+  object-fit: cover;
+  border-radius: 8px;
+  background-color: var(--wishlist-surface-sunken);
+  background-image: var(--wishlist-cover-placeholder);
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 100% 100%;
+  color: transparent;
+}
+
+.wishlist-catalog-item__cover[data-missing="true"],
+.wishlist-catalog-item__cover:not([src]),
+.wishlist-catalog-item__cover[src=""] {
+  opacity: 0;
+}
+
+.wishlist-catalog-item__text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.wishlist-catalog-item__title {
+  margin: 0;
+  font-size: 0.9rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.wishlist-catalog-item__subtitle {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
+}
+
+/* -------------------------------------------------------------
+   Rejilla de tarjetas (UI-W02)
+   ------------------------------------------------------------- */
+
+.wishlist-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 16px;
+  align-items: start;
+}
+
+/* Agrupación por categoría (respaldo de impresión, AC-W12): en
+   pantalla el grupo es transparente (`display: contents`) para que
+   la rejilla de tarjetas no cambie; en papel se convierte en un
+   bloque con título de categoría y subtotal. */
+.wishlist-card-group,
+.wishlist-card-group__items {
+  display: contents;
+}
+
+/* -------------------------------------------------------------
+   Tarjeta de pendiente (UI-W02)
+   ------------------------------------------------------------- */
+
+.wishlist-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--wishlist-surface);
+  border: 1px solid var(--wishlist-border);
+  border-radius: var(--radius);
+  overflow: hidden;
+  transition: border-color 120ms ease, transform 120ms ease;
+}
+
+.wishlist-card:hover {
+  border-color: var(--wishlist-border-strong);
+  transform: translateY(-2px);
+}
+
+/* Marcar como comprado (ALG-W03): la tarjeta queda atenuada. */
+.wishlist-card[data-status="purchased"] {
+  border-color: var(--wishlist-border-strong);
+}
+
+.wishlist-card[data-status="purchased"] .wishlist-card-cover {
+  opacity: 0.7;
+}
+
+/* Capa de la portada: el marcador de posición queda detrás de la
+   imagen real (UI-W02). */
+.wishlist-card-cover-wrap {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  background-color: var(--wishlist-surface-raised);
+  background-image: var(--wishlist-cover-placeholder);
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 100% 100%;
+  border-bottom: 1px solid var(--wishlist-border);
+}
+
+.wishlist-card-cover {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 1;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  /* Sin `alt` visible: si la imagen falla y la vista aún no ha
+     marcado el fallo, no se dibuja el texto alternativo. */
+  color: transparent;
+  font-size: 0;
+}
+
+/* Respaldo: si la vista no envuelve la portada en un contenedor
+   dedicado, el marcador de posición se pinta en la propia
+   tarjeta y la imagen fluye dentro de ella. */
+.wishlist-card:not(:has(.wishlist-card-cover-wrap)):has(> .wishlist-card-cover) {
+  background-image: var(--wishlist-cover-placeholder);
+  background-repeat: no-repeat;
+  background-position: top left;
+  background-size: 100% auto;
+}
+
+.wishlist-card:not(:has(.wishlist-card-cover-wrap)) > .wishlist-card-cover {
+  position: relative;
+  top: auto;
+  left: auto;
+  z-index: auto;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1 / 1;
+}
+
+/* Sin portada (o imagen marcada como ausente): la imagen se
+   vuelve transparente y el marcador de posición queda a la vista.
+   Nunca se muestra el icono de imagen rota (UI-W02). */
+.wishlist-card-cover[data-missing="true"],
+.wishlist-card-cover:not([src]),
+.wishlist-card-cover[src=""] {
+  opacity: 0;
+}
+
+.wishlist-card-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px;
+}
+
+.wishlist-card-title {
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: 600;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.wishlist-card-description {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
+.wishlist-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+}
+
+/* Precio (UI-W02): «20,00 €» en `es-ES`. */
+.wishlist-card-price {
+  font-size: 1.05rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+/* Sin precio: la vista omite el elemento o lo marca vacío. */
+.wishlist-card-price:empty {
+  display: none;
+}
+
+/* --- Badges (UI-W02) --- */
+
+.wishlist-card-category,
+.wishlist-card-priority,
+.wishlist-card-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  color: var(--text);
+  background: var(--wishlist-surface-raised);
+  border: 1px solid var(--wishlist-border-strong);
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* Badge de categoría: la muestra de color usa el color de la
+   categoría (DB-W01) y el texto el nombre en español. */
+.wishlist-card-category {
+  border-color: var(--wishlist-category-color);
+}
+
+.wishlist-card-category::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--wishlist-category-color);
+}
+
+/* Prioridad (D-W07): «Baja», «Normal», «Alta». */
+.wishlist-card-priority[data-priority="high"] {
+  color: var(--error);
+  border-color: var(--error);
+}
+
+.wishlist-card-priority[data-priority="normal"] {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.wishlist-card-priority[data-priority="low"] {
+  color: var(--muted);
+  border-color: var(--muted);
+}
+
+/* Estado (UI-W02): «Pendiente» / «Comprado». */
+.wishlist-card-status[data-status="pending"] {
+  color: var(--wishlist-warning);
+  border-color: var(--wishlist-warning);
+}
+
+.wishlist-card-status[data-status="purchased"] {
+  color: var(--wishlist-success);
+  border-color: var(--wishlist-success);
+}
+
+/* Fecha de compra (UI-W02). */
+.wishlist-card-purchased-date {
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+/* Enlace externo «Ver» (UI-W02). */
+.wishlist-card-link {
+  align-self: flex-start;
+  color: var(--accent);
+  font-size: 0.85rem;
+  font-weight: 600;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.wishlist-card-link:hover,
+.wishlist-card-link:focus-visible {
+  text-decoration: underline;
+}
+
+/* Acciones de la tarjeta (UI-W02). */
+.wishlist-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: auto;
+  padding: 10px 12px 12px;
+  border-top: 1px solid var(--wishlist-border);
+}
+
+.wishlist-card-actions .btn {
+  flex: 1 1 auto;
+  padding: 8px 10px;
+  font-size: 0.85rem;
+}
+
+/* «Comprado» (ALG-W03): acción principal de la tarjeta. */
+.wishlist-card-buy {
+  color: var(--wishlist-success);
+  border-color: var(--wishlist-success);
+  background: rgb(126 224 168 / 0.12);
+}
+
+.wishlist-card-buy:hover {
+  background: rgb(126 224 168 / 0.22);
+}
+
+/* Ya comprado: la acción queda deshabilitada. */
+.wishlist-card-buy:disabled {
+  color: var(--muted);
+  border-color: var(--wishlist-border-strong);
+  background: transparent;
+}
+
+/* «Eliminar»: acción destructiva. */
+.wishlist-card-delete {
+  color: var(--error);
+  border-color: var(--error);
+  background: transparent;
+}
+
+.wishlist-card-delete:hover {
+  background: rgb(255 138 128 / 0.14);
+}
+
+/* -------------------------------------------------------------
+   Diálogos (UI-W03, REQ-W01)
+   ------------------------------------------------------------- */
+
+.wishlist-dialog {
+  width: min(620px, calc(100vw - 32px));
+  max-height: min(88vh, 900px);
+  padding: 0;
+  color: var(--text);
+  background: var(--wishlist-surface);
+  border: 1px solid var(--wishlist-border-strong);
+  border-radius: var(--radius);
+  box-shadow: 0 20px 60px rgb(0 0 0 / 0.5);
+  overflow: hidden;
+}
+
+.wishlist-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.wishlist-dialog::backdrop {
+  background: rgb(0 0 0 / 0.65);
+}
+
+.wishlist-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  overflow-y: auto;
+}
+
+/* Foco inicial del diálogo: anillo visible con la navegación por
+   teclado (`:focus-visible`) y mientras el diálogo tiene el foco
+   (`:focus-within`), que cubre el `focus()` programático del
+   título. */
+.wishlist-dialog__title {
+  margin: 0;
+  font-size: 1.2rem;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+.wishlist-dialog__title:focus-visible,
+.wishlist-dialog:focus-within .wishlist-dialog__title {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+  border-radius: 4px;
+}
+
+.wishlist-dialog__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+/* Lista de categorías (UI-W03 / REQ-W01). */
+.wishlist-category-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 240px;
+  margin: 0;
+  padding: 12px 16px 16px;
+  overflow-y: auto;
+  list-style: none;
+  border-top: 1px solid var(--wishlist-border);
+}
+
+.wishlist-category {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  background: var(--wishlist-surface-raised);
+  border: 1px solid var(--wishlist-border);
+  border-radius: 10px;
+}
+
+.wishlist-category__swatch {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--wishlist-category-color);
+  border: 1px solid var(--wishlist-border-strong);
+}
+
+.wishlist-category__name {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.wishlist-category__id {
+  flex: 1 1 100%;
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  overflow-wrap: anywhere;
+}
+
+.wishlist-category__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.wishlist-category__actions .btn {
+  width: auto;
+  padding: 6px 10px;
+  font-size: 0.8rem;
+}
+
+/* -------------------------------------------------------------
+   Bloque de impresión (UI-W05, REQ-W08, AC-W12)
+
+   En pantalla no se muestra: es la hoja que se imprime. La vista
+   (T-W09) lo vuelca desde `deriveWishlistPrintSnapshot`.
+   ------------------------------------------------------------- */
+
+.wishlist-print,
+#wishlist-print-output {
+  display: none;
+}
+
+/* -------------------------------------------------------------
+   Impresión (UI-W05, REQ-W08, AC-W12)
+   ------------------------------------------------------------- */
+
+@media print {
+  /* 0. Márgenes de la hoja impresa (REQ-W08). */
+  @page {
+    margin: 14mm 12mm;
+  }
+
+  /* 1. Hoja legible: fondo claro y texto oscuro dentro de la
+     sección (no se tocan los tokens globales del shell). */
+  .wishlist-section,
+  .wishlist-dialog,
+  .wishlist-print {
+    --wishlist-surface: #ffffff;
+    --wishlist-surface-raised: #ffffff;
+    --wishlist-surface-sunken: #ffffff;
+    --wishlist-border: #999999;
+    --wishlist-border-strong: #666666;
+    --wishlist-warning: #7a5300;
+    --wishlist-success: #1f6b3f;
+    --wishlist-category-color: #666666;
+
+    --text: #000000;
+    --muted: #444444;
+    --accent: #1a4f8a;
+
+    color: #000000;
+    background: #ffffff;
+  }
+
+  body {
+    background: #ffffff;
+  }
+
+  /* 2. Se ocultan la navegación, la barra superior, los controles
+     de la sección (incluido el resumen y el título de la sección)
+     y las acciones de las tarjetas (UI-W05, AC-W12). */
+  #app-nav,
+  .app-topbar,
+  .wishlist-section__actions,
+  .wishlist-search,
+  .wishlist-filters,
+  .wishlist-catalog-results,
+  #wishlist-summary,
+  .wishlist-summary,
+  .wishlist-section__title,
+  .wishlist-card-actions,
+  .wishlist-card-buy,
+  .wishlist-card-edit,
+  .wishlist-card-delete,
+  .wishlist-dialog,
+  #wishlist-error,
+  #wishlist-status {
+    display: none !important;
+  }
+
+  /* 3. En papel la portada solo ocupa tinta: la ficha va en texto.
+     Se ocultan tanto el contenedor de la portada como la imagen
+     suelta, para que ni la portada ni su marcador de posición
+     lleguen al papel. */
+  .wishlist-card-cover-wrap,
+  .wishlist-card-cover {
+    display: none !important;
+  }
+
+  /* 4. Listado en columnas (respaldo sin snapshot). */
+  .wishlist-list {
+    display: block;
+  }
+
+  /* Sin grupos por categoría, las tarjetas fluyen en columnas. */
+  .wishlist-list:not(:has(.wishlist-card-group)) {
+    columns: 2;
+    column-gap: 10mm;
+  }
+
+  .wishlist-card {
+    break-inside: avoid;
+    page-break-inside: avoid;
+    margin: 0 0 4mm;
+    background: #ffffff;
+    border: 1px solid #999999;
+    box-shadow: none;
+    transform: none;
+  }
+
+  /* El marcador de posición de la portada tampoco se imprime
+     (selector más específico que el respaldo de pantalla). */
+  .wishlist-card:not(:has(.wishlist-card-cover-wrap)):has(> .wishlist-card-cover) {
+    background-image: none;
+  }
+
+  .wishlist-card-body {
+    padding: 8px 10px;
+    gap: 4px;
+  }
+
+  .wishlist-card-description {
+    font-size: 0.8rem;
+  }
+
+  /* Los badges conservan su color para identificar la categoría. */
+  .wishlist-card-category,
+  .wishlist-card-priority,
+  .wishlist-card-status {
+    color: #000000;
+    background: transparent;
+    border-color: #666666;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .wishlist-card-category::before {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  /* 5. Hoja de impresión del snapshot (UI-W05, AC-W12). */
+  .wishlist-print,
+  #wishlist-print-output {
+    display: block;
+  }
+
+  .wishlist-print__title {
+    margin: 0 0 4pt;
+    font-size: 1.4rem;
+    font-weight: 700;
+  }
+
+  /* Fecha de generación del listado. */
+  .wishlist-print__date {
+    margin: 0 0 10pt;
+    color: #444444;
+    font-size: 0.85rem;
+    text-align: right;
+  }
+
+  .wishlist-print__sections {
+    display: block;
+  }
+
+  .wishlist-print__section {
+    display: block;
+    margin: 0 0 10pt;
+    break-inside: auto;
+    page-break-inside: auto;
+  }
+
+  .wishlist-print__section-title {
+    margin: 0 0 4pt;
+    padding-bottom: 2pt;
+    font-size: 1rem;
+    font-weight: 700;
+    border-bottom: 1px solid #666666;
+  }
+
+  /* Listado en columnas dentro de cada categoría. */
+  .wishlist-print__items {
+    display: block;
+    columns: 2;
+    column-gap: 10mm;
+  }
+
+  .wishlist-print__item {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 2mm 4mm;
+    padding: 1pt 0;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .wishlist-print__item-title {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-size: 0.9rem;
+    overflow-wrap: anywhere;
+  }
+
+  .wishlist-print__item-price {
+    flex: 0 0 auto;
+    font-size: 0.9rem;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  /* Subtotal por categoría: no se separa de sus ítems. */
+  .wishlist-print__subtotal {
+    display: block;
+    margin: 3pt 0 0;
+    padding-top: 2pt;
+    font-size: 0.85rem;
+    font-weight: 700;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    border-top: 1px solid #999999;
+    break-before: avoid;
+    page-break-before: avoid;
+  }
+
+  .wishlist-print__total {
+    display: block;
+    margin: 8pt 0 0;
+    padding-top: 3pt;
+    font-size: 0.95rem;
+    font-weight: 700;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    border-top: 2px solid #000000;
+  }
+
+  /* 6. Respaldo: si la vista NO vuelca el snapshot, la hoja usa el
+     listado en tarjetas. La fecha de generación se toma de
+     `data-generated` en la cabecera de la sección (AC-W12). */
+  body:not(.has-print):not(:has(.wishlist-print__sections, .wishlist-print__section)) .wishlist-section__header[data-generated]::after {
+    content: "Generado: " attr(data-generated);
+    display: block;
+    flex-basis: 100%;
+    margin-top: 4pt;
+    color: #444444;
+    font-size: 0.85rem;
+    text-align: right;
+  }
+
+  /* Agrupación por categoría del respaldo: título de categoría y
+     subtotal los aporta la vista en `data-category` y
+     `data-subtotal`. */
+  .wishlist-card-group {
+    display: block;
+    margin: 0 0 10pt;
+    break-inside: auto;
+    page-break-inside: auto;
+  }
+
+  .wishlist-card-group[data-category]::before {
+    content: attr(data-category);
+    display: block;
+    margin: 0 0 4pt;
+    padding-bottom: 2pt;
+    font-size: 1rem;
+    font-weight: 700;
+    border-bottom: 1px solid #666666;
+  }
+
+  .wishlist-card-group__items {
+    display: block;
+    columns: 2;
+    column-gap: 10mm;
+  }
+
+  .wishlist-card-group[data-subtotal]::after {
+    content: attr(data-subtotal);
+    display: block;
+    margin: 3pt 0 0;
+    padding-top: 2pt;
+    font-size: 0.85rem;
+    font-weight: 700;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    border-top: 1px solid #999999;
+    break-before: avoid;
+    page-break-before: avoid;
+  }
+
+  /* 7. Sin duplicados: cuando la vista vuelca la hoja de
+     impresión, el listado en tarjetas no se imprime (AC-W12). Se
+     ocultan las tarjetas y sus grupos (no el contenedor
+     `#wishlist-list`), de modo que la hoja sigue viéndose tanto
+     si se vuelca dentro del listado como fuera de él. */
+  body.has-print .wishlist-card,
+  body.has-print .wishlist-card-group,
+  body:has(.wishlist-print__sections, .wishlist-print__section) .wishlist-card,
+  body:has(.wishlist-print__sections, .wishlist-print__section) .wishlist-card-group {
+    display: none !important;
+  }
+
+  /* El contenedor vacío del listado tampoco ocupa papel. */
+  body:has(.wishlist-print__sections, .wishlist-print__section) #wishlist-list:not(:has(.wishlist-print__sections, .wishlist-print__section)) {
+    display: none !important;
+  }
+
+  /* Enlaces: se imprime la URL para que sea útil en papel. */
+  .wishlist-card-link::after {
+    content: " (" attr(href) ")";
+    color: #444444;
+    font-size: 0.72rem;
+    overflow-wrap: anywhere;
+  }
+}
+
+/* -------------------------------------------------------------
+   Responsive
+   ------------------------------------------------------------- */
+
+@media (max-width: 720px) {
+  .wishlist-dialog {
+    width: calc(100vw - 16px);
+    max-height: 92vh;
+  }
+}
+
+@media (max-width: 560px) {
+  .wishlist-list {
+    grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+    gap: 12px;
+  }
+
+  .wishlist-filters {
+    grid-template-columns: 1fr;
+  }
+
+  .wishlist-search {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .wishlist-section__actions .btn,
+  .wishlist-dialog__actions .btn {
+    width: 100%;
+  }
+
+  .wishlist-card-actions .btn {
+    width: 100%;
+  }
+}
+
+/* Respeta la preferencia de movimiento reducido. */
+@media (prefers-reduced-motion: reduce) {
+  .wishlist-card {
+    transition: none;
+  }
+
+  .wishlist-card:hover {
+    transform: none;
+  }
+}

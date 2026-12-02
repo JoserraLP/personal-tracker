@@ -1,0 +1,1099 @@
+/* =============================================================
+   Personal Tracker — estilos de la sección de experiencias.
+
+   Alcance (T-E07, REQ-E12 / UI-E01, UI-E03, UI-E06, UI-E07,
+   UI-E09, AC-E08, AC-E12):
+
+   - Sección `#experiences-section` y su cabecera (UI-E01).
+   - Avisos (`experiences-message`) y estado vacío.
+   - Panel de estadísticas (`experiences-stats`, UI-E10).
+   - Pestañas «Lista» / «Mapa y Países» (`experiences-tab*`,
+     UI-E06) y sus paneles (`experiences-panel`).
+   - Buscador y filtros combinables (`experiences-field`,
+     `experiences-input`).
+   - Rejilla de tarjetas (`<article class="experience-card">`,
+     UI-E03) con badges de categoría, estado y entrada, foto con
+     marcador de posición y reserva ante `onerror`.
+   - Mapa mundial Leaflet (`#experiences-map`): altura explícita y
+     estilos de soporte de su contenedor (UI-E13, D-E16).
+   - Atlas de banderas (`experiences-flags`): `.flag--visited` a
+     color y `.flag--unvisited` en gris (UI-E07, AC-E08).
+   - Diálogos nativos `<dialog>`: experiencia, categorías, país y
+     ruleta (UI-E04, UI-E05, UI-E08, UI-E09).
+   - Ruleta: `.roulette--spinning` ~1,2 s y bloque
+     `@media (prefers-reduced-motion: reduce)` que anula las
+     animaciones (UI-E09, AC-E12).
+
+   Depende de los tokens de `css/app.css` (`--bg`, `--panel`,
+   `--text`, `--muted`, `--accent`, `--error`, `--border`,
+   `--radius`); aquí no se redefine ninguno, de modo que el shell
+   queda intacto. Los tokens propios de la sección se declaran en
+   `.experiences-section` y `.experiences-dialog` y heredan a sus
+   hijos.
+
+   Nada de este fichero redefine reglas de `css/app.css`,
+   `css/movies.css`, `css/series.css`, `css/games.css`,
+   `css/books.css`, `css/vinyls.css` ni `css/wishlist.css`: los
+   selectores propios van prefijados con `experiences-` /
+   `experience-card-`, y las dos clases que fija el contrato
+   (`.flag--visited`, `.flag--unvisited`) y `.roulette--spinning`
+   se acotan al ámbito de esta sección —la ruleta, además, al
+   diálogo `experiences-dialog--roulette`—, de modo que el shell
+   nunca se rompe.
+
+   Contrato con la vista (T-E08 / T-E09 / T-E10):
+
+   - Tarjeta (UI-E03): `<article class="experience-card">` con
+     `experience-card-photo`, `experience-card-title`,
+     `experience-card-badges` (que agrupa `experience-card-
+     category`, `experience-card-status` y `experience-card-
+     ticket`), `experience-card-dates`, `experience-card-cost`,
+     `experience-card-rating` y las acciones
+     `experience-card-edit` y `experience-card-delete`. Forma
+     canónica de clases: guiones (`experience-card-title`); no se
+     admiten variantes BEM (`experience-card__title`).
+   - Badges: el texto lo pone la vista en español («Por hacer»,
+     «Realizado», «Sin entrada», «Entrada comprada», «Asistido» y
+     el nombre de la categoría); el color lo dirige el atributo
+     `data-status` (`wishlist|done`) y `data-ticket`
+     (`pending_ticket|ticket_bought|attended`).
+   - Fotos (UI-E03, nunca icono roto): si la experiencia no tiene
+     `imageUrl` o la carga de la imagen falla, la vista debe quitar
+     el atributo `src` (o marcar la imagen con `data-missing=
+     "true"`). En ambos casos se ve el marcador de posición de
+     esta hoja (`--experiences-photo-placeholder`) y nunca el
+     icono de imagen rota: con `src` ausente el navegador no
+     dibuja ninguna imagen de error.
+   - Mapa (UI-E13): la vista inicializa Leaflet sobre
+     `#experiences-map` (altura explícita en esta hoja); sin
+     `window.L` el contenedor muestra un `<p role="status">` con
+     el aviso de degradación y el atlas de banderas sigue
+     operativo.
+   - Atlas (UI-E07): la vista marca la bandera con `.flag--visited`
+     o `.flag--unvisited` (en el `<img>` o en el elemento que la
+     envuelve) y las no visitadas con `aria-disabled="true"`.
+   - Ruleta (UI-E09): la vista añade `.roulette--spinning` a la
+     zona de animación durante ~1,2 s; con `prefers-reduced-
+     motion: reduce` el resultado aparece sin animación.
+
+   Accesibilidad (NFR-B02): anillo de foco visible en todos los
+   controles, foco inicial del diálogo resaltado, contraste AA
+   (≥4,5:1 en texto normal, ≥3:1 en texto grande, iconos de
+   control y anillo de foco) y `focus-visible` consistente.
+   ============================================================= */
+
+/* -------------------------------------------------------------
+   Tokens locales de la sección
+   ------------------------------------------------------------- */
+
+.experiences-section,
+.experiences-dialog {
+  /* Superficies (más oscuras que `--panel` para distinguirse).
+     `--experiences-surface` reutiliza el token `--bg` del shell. */
+  --experiences-surface: var(--bg, #171512);
+  --experiences-surface-raised: #2a2620;
+  --experiences-surface-sunken: #131110;
+
+  /* Bordes: `--experiences-border` decorativo, `--experiences-
+     border-strong` para los contornos de controles (cumple 3:1 de
+     UI no textual: 3,8:1 sobre `--experiences-surface`). */
+  --experiences-border: #3a352e;
+  --experiences-border-strong: #7a7266;
+
+  /* Semánticos (contraste AA sobre las superficies anteriores). */
+  --experiences-warning: #ffd479;
+  --experiences-success: #7ee0a8;
+
+  /* Color de la categoría (DB-E01). Lo fija la vista en la
+     tarjeta; sin él el badge queda neutro. */
+  --experiences-category-color: var(--experiences-border-strong);
+
+  /* Marcador de posición de la foto (UI-E03): SVG en línea con el
+     rótulo «Sin foto». Sustituye al icono de imagen rota cuando la
+     experiencia no tiene foto o la imagen falla. */
+  --experiences-photo-placeholder: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 150' width='200' height='150'%3E%3Crect width='200' height='150' fill='%232a2620'/%3E%3Cg fill='none' stroke='%238a8175' stroke-width='5'%3E%3Crect x='56' y='40' width='88' height='58' rx='8'/%3E%3Cpath d='M56 88l28-26 22 20 20-18 18 24'/%3E%3Ccircle cx='76' cy='60' r='8'/%3E%3C/g%3E%3Ctext x='100' y='132' fill='%23c9c2b6' font-family='system-ui,sans-serif' font-size='18' text-anchor='middle'%3ESin%20foto%3C/text%3E%3C/svg%3E");
+
+  color-scheme: dark;
+}
+
+/* -------------------------------------------------------------
+   Base de la sección
+   ------------------------------------------------------------- */
+
+/* Se usa el id estable `#experiences-section` de index.html: así el
+   selector de clase `.experiences-section` no se repite (el bloque
+   de tokens ya lo usa) y la cascada queda equivalente. */
+#experiences-section {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.experiences-section__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.experiences-section__title {
+  margin: 0;
+  font-size: 1.3rem;
+  line-height: 1.2;
+}
+
+.experiences-section__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* Anillo de foco visible para todo control de la sección
+   (NFR-B02). */
+.experiences-section :focus-visible,
+.experiences-dialog :focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* Los paneles (`role="tabpanel"`) son alcanzables con el teclado:
+   el anillo de foco no debe recortarse. */
+.experiences-section [role="tabpanel"]:focus-visible {
+  outline-offset: 4px;
+}
+
+/* -------------------------------------------------------------
+   Botones dentro de la sección
+   ------------------------------------------------------------- */
+
+.experiences-section .btn,
+.experiences-dialog .btn {
+  width: auto;
+  max-width: 100%;
+}
+
+.experiences-section .btn--secondary,
+.experiences-dialog .btn--secondary {
+  background: var(--experiences-surface-raised);
+  color: var(--text);
+  border-color: var(--experiences-border-strong);
+}
+
+.experiences-section .btn--secondary:hover,
+.experiences-dialog .btn--secondary:hover {
+  background: #35302a;
+  border-color: var(--accent);
+}
+
+.experiences-section .btn--danger,
+.experiences-dialog .btn--danger {
+  background: transparent;
+  color: var(--error);
+  border-color: var(--error);
+}
+
+.experiences-section .btn--danger:hover,
+.experiences-dialog .btn--danger:hover {
+  background: rgb(255 138 128 / 0.14);
+}
+
+/* Botón deshabilitado: no es una espera, es un estado final. */
+.experiences-section .btn:disabled,
+.experiences-dialog .btn:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+/* -------------------------------------------------------------
+   Avisos: error (`role="alert"`), información (`role="status"`)
+   y estado vacío
+   ------------------------------------------------------------- */
+
+.experiences-message {
+  margin: 0;
+  padding: 10px 14px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+
+.experiences-message--error {
+  color: var(--error);
+  background: rgb(255 138 128 / 0.12);
+  border-color: rgb(255 138 128 / 0.45);
+}
+
+.experiences-message--info {
+  color: var(--accent);
+  background: rgb(138 180 248 / 0.12);
+  border-color: rgb(138 180 248 / 0.45);
+  font-variant-numeric: tabular-nums;
+}
+
+.experiences-message--success {
+  color: var(--experiences-success);
+  background: rgb(126 224 168 / 0.12);
+  border-color: rgb(126 224 168 / 0.45);
+}
+
+.experiences-message--warning {
+  color: var(--experiences-warning);
+  background: rgb(255 212 121 / 0.12);
+  border-color: rgb(255 212 121 / 0.45);
+}
+
+/* Estado vacío (UI-E01: `#experiences-empty`). */
+.experiences-empty {
+  margin: 0;
+  padding: 24px 16px;
+  text-align: center;
+  color: var(--muted);
+  background: var(--experiences-surface);
+  border: 1px dashed var(--experiences-border-strong);
+  border-radius: var(--radius);
+}
+
+/* -------------------------------------------------------------
+   Estadísticas (UI-E10)
+   ------------------------------------------------------------- */
+
+.experiences-stats {
+  padding: 14px 16px;
+  background: var(--experiences-surface);
+  border: 1px solid var(--experiences-border);
+  border-radius: var(--radius);
+}
+
+.experiences-stats__blocks {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 16px;
+}
+
+.experiences-stats__block {
+  min-width: 0;
+  padding: 12px 14px;
+  background: var(--experiences-surface-raised);
+  border: 1px solid var(--experiences-border);
+  border-radius: 12px;
+}
+
+.experiences-stats__title {
+  margin: 0 0 8px;
+  font-size: 1rem;
+  font-weight: 700;
+}
+
+.experiences-stats__list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 12px;
+  margin: 0;
+}
+
+.experiences-stats__item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.experiences-stats__label {
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  overflow-wrap: anywhere;
+}
+
+.experiences-stats__value {
+  margin: 0;
+  font-size: 1.25rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+/* -------------------------------------------------------------
+   Pestañas «Lista» / «Mapa y Países» (UI-E06)
+   ------------------------------------------------------------- */
+
+.experiences-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  border-bottom: 1px solid var(--experiences-border);
+}
+
+.experiences-tab {
+  appearance: none;
+  font: inherit;
+  font-weight: 600;
+  color: var(--muted);
+  background: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 8px 8px 0 0;
+  padding: 10px 14px;
+  cursor: pointer;
+}
+
+.experiences-tab:hover {
+  color: var(--text);
+  background: var(--experiences-surface-raised);
+}
+
+.experiences-tab[aria-selected="true"] {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+}
+
+/* -------------------------------------------------------------
+   Paneles
+   ------------------------------------------------------------- */
+
+.experiences-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+/* -------------------------------------------------------------
+   Buscador, filtros y formularios
+   ------------------------------------------------------------- */
+
+.experiences-label {
+  color: var(--muted);
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.experiences-input {
+  font: inherit;
+  color: var(--text);
+  background: var(--experiences-surface-sunken);
+  border: 1px solid var(--experiences-border-strong);
+  border-radius: 10px;
+  padding: 10px 12px;
+  width: 100%;
+  min-width: 0;
+}
+
+.experiences-input::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+
+.experiences-input:hover {
+  border-color: #8a8175;
+}
+
+.experiences-input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-color: var(--accent);
+}
+
+.experiences-input:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.experiences-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.experiences-filters,
+.experiences-flags-toolbar {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 12px;
+  padding: 14px 16px;
+  background: var(--experiences-surface);
+  border: 1px solid var(--experiences-border);
+  border-radius: var(--radius);
+}
+
+.experiences-count {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.experiences-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
+.experiences-hint code {
+  color: var(--text);
+  font-size: 0.9em;
+}
+
+/* -------------------------------------------------------------
+   Rejilla de tarjetas
+   ------------------------------------------------------------- */
+
+.experiences-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 16px;
+  align-items: start;
+  min-width: 0;
+}
+
+/* -------------------------------------------------------------
+   Tarjeta de experiencia (UI-E03)
+   ------------------------------------------------------------- */
+
+.experience-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--experiences-surface);
+  border: 1px solid var(--experiences-border);
+  border-radius: var(--radius);
+  overflow: hidden;
+  transition: border-color 120ms ease, transform 120ms ease;
+}
+
+.experience-card:hover {
+  border-color: var(--experiences-border-strong);
+  transform: translateY(-2px);
+}
+
+/* Capa de la foto: el marcador de posición se dibuja detrás de la
+   imagen real y aparece cuando la experiencia no tiene foto o la
+   carga falla (el `onerror` de la vista quita el `src`). El icono de
+   imagen rota nunca se ve. */
+.experience-card-photo {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  background-color: var(--experiences-surface-raised);
+  background-image: var(--experiences-photo-placeholder);
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 100% 100%;
+  border-bottom: 1px solid var(--experiences-border);
+  overflow: hidden;
+}
+
+.experience-card-photo img,
+.experience-card-image {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* Sin foto: la imagen se oculta y el marcador de posición asoma. */
+.experience-card-photo img[data-missing="true"],
+.experience-card-photo img:not([src]),
+.experience-card-photo img[src=""],
+.experience-card-image[data-missing="true"],
+.experience-card-image:not([src]),
+.experience-card-image[src=""] {
+  visibility: hidden;
+}
+
+.experience-card-title {
+  display: block;
+  margin: 0;
+  padding: 12px 12px 0;
+  font-size: 1rem;
+  font-weight: 600;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.experience-card-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 12px 0;
+}
+
+/* Badges: categoría, estado («Por hacer» / «Realizado») y estado de
+   la entrada («Sin entrada» / «Entrada comprada» / «Asistido»). El
+   texto lo pone la vista en español; el color, los atributos
+   `data-status` y `data-ticket`. */
+.experience-card-category,
+.experience-card-status,
+.experience-card-ticket {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 2px 8px;
+  color: var(--text);
+  background: var(--experiences-surface-raised);
+  border: 1px solid var(--experiences-border-strong);
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.experience-card-category {
+  border-color: var(--experiences-category-color);
+}
+
+.experience-card-status[data-status="done"] {
+  color: var(--experiences-success);
+  border-color: var(--experiences-success);
+}
+
+.experience-card-status[data-status="wishlist"] {
+  color: var(--experiences-warning);
+  border-color: var(--experiences-warning);
+}
+
+.experience-card-ticket[data-ticket="attended"] {
+  color: var(--experiences-success);
+  border-color: var(--experiences-success);
+}
+
+.experience-card-ticket[data-ticket="ticket_bought"] {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.experience-card-ticket[data-ticket="pending_ticket"] {
+  color: var(--muted);
+  border-color: var(--muted);
+}
+
+/* Fechas («10 – 12 de marzo de 2026» o una sola fecha) y coste con
+   `Intl.NumberFormat("es-ES", …)`. */
+.experience-card-dates {
+  margin: 0;
+  padding: 10px 12px 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.experience-card-cost {
+  margin: 0;
+  padding: 2px 12px 0;
+  color: var(--accent);
+  font-size: 0.9rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+/* Puntuación «8/10»: solo en las experiencias realizadas. */
+.experience-card-rating {
+  margin: 0;
+  padding: 2px 12px 0;
+  color: var(--experiences-warning);
+  font-size: 0.85rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.experience-card-notes {
+  margin: 0;
+  padding: 6px 12px 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
+.experience-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: auto;
+  padding: 10px 12px 12px;
+  border-top: 1px solid var(--experiences-border);
+}
+
+.experience-card-actions .btn {
+  flex: 1 1 auto;
+  padding: 8px 10px;
+  font-size: 0.85rem;
+}
+
+.experience-card-edit {
+  background: var(--experiences-surface-raised);
+  color: var(--text);
+  border-color: var(--experiences-border-strong);
+}
+
+.experience-card-edit:hover {
+  background: #35302a;
+  border-color: var(--accent);
+}
+
+.experience-card-delete {
+  background: transparent;
+  color: var(--error);
+  border-color: var(--error);
+}
+
+.experience-card-delete:hover {
+  background: rgb(255 138 128 / 0.14);
+}
+
+/* -------------------------------------------------------------
+   Mapa mundial (UI-E13, D-E16)
+   -------------------------------------------------------------
+
+   `#experiences-map` es el contenedor de Leaflet (REQ-E17): la
+   vista lo inicializa con `L.map(container, MAP_INIT_OPTIONS)`
+   y Leaflet añade la clase `leaflet-container` al mismo
+   elemento. Por eso la altura va aquí y no en un hijo: sin una
+   altura explícita el contenedor colapsaría y no se pintarían
+   teselas.
+
+   - `height: 60vh` con `min-height: 320px` sustituye el antiguo
+     `height: auto; max-height: 60vh` del SVG retirado (UI-E13).
+   - El contenedor de Leaflet usa la superficie de la sección y
+     hereda la tipografía del shell (`font: inherit`).
+   - Aviso de degradación (REQ-E16, AC-E26): sin `window.L` el
+     contenedor muestra un `<p role="status">` con «El mapa no
+     está disponible en este momento»; el atlas de banderas y las
+     estadísticas siguen plenamente operativos. */
+
+.experiences-map {
+  padding: 12px;
+  background: var(--experiences-surface);
+  border: 1px solid var(--experiences-border);
+  border-radius: var(--radius);
+  height: 60vh;
+  min-height: 320px;
+}
+
+/* Leaflet marca el propio contenedor con `leaflet-container`: el
+   selector se acota a `#experiences-map` para no afectar al
+   shell (misma política que el resto de la hoja). */
+#experiences-map.leaflet-container {
+  background: var(--experiences-surface);
+  font: inherit;
+}
+
+/* Aviso de degradación: `<p role="status">` dentro del mapa. */
+#experiences-map p[role="status"] {
+  margin: 0;
+  padding: 0;
+  color: var(--muted);
+  font: inherit;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+/* -------------------------------------------------------------
+   Atlas de banderas (UI-E07, AC-E08)
+   ------------------------------------------------------------- */
+
+.experiences-flags {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
+  gap: 12px;
+}
+
+.experiences-flag {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 8px;
+  text-align: center;
+  font: inherit;
+  color: var(--text);
+  background: var(--experiences-surface);
+  border: 1px solid var(--experiences-border);
+  border-radius: 12px;
+}
+
+.experiences-flag img {
+  display: block;
+  width: 100%;
+  max-width: 96px;
+  height: auto;
+  aspect-ratio: 3 / 2;
+  object-fit: cover;
+  border: 1px solid var(--experiences-border-strong);
+  border-radius: 6px;
+  transition: filter 150ms ease, opacity 150ms ease;
+}
+
+.experiences-flag__name {
+  font-size: 0.8rem;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+/* No visitadas: en gris y atenuadas (UI-E07, AC-E08). */
+.experiences-flags .flag--unvisited {
+  filter: grayscale(100%);
+  opacity: 0.45;
+}
+
+/* Visitadas: a color (UI-E07, AC-E08). */
+.experiences-flags .flag--visited {
+  filter: none;
+  opacity: 1;
+}
+
+/* Las no visitadas no abren el detalle del país. */
+.experiences-flags [aria-disabled="true"] {
+  cursor: not-allowed;
+}
+
+/* -------------------------------------------------------------
+   Diálogos nativos (UI-E04, UI-E05, UI-E08, UI-E09)
+   ------------------------------------------------------------- */
+
+.experiences-dialog {
+  width: min(620px, calc(100vw - 32px));
+  max-height: min(88vh, 900px);
+  padding: 0;
+  color: var(--text);
+  background: var(--experiences-surface);
+  border: 1px solid var(--experiences-border-strong);
+  border-radius: var(--radius);
+  box-shadow: 0 20px 60px rgb(0 0 0 / 0.5);
+  overflow: hidden;
+}
+
+.experiences-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  overflow-y: auto;
+}
+
+.experiences-dialog::backdrop {
+  background: rgb(0 0 0 / 0.65);
+}
+
+/* El formulario de la experiencia aporta su propio relleno. */
+#experience-dialog[open] {
+  padding: 0;
+}
+
+.experiences-dialog__title {
+  margin: 0;
+  font-size: 1.2rem;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+/* Foco inicial del diálogo: el anillo se ve sobre el título. */
+.experiences-dialog__title:focus-visible,
+.experiences-dialog:focus-within .experiences-dialog__title {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+  border-radius: 4px;
+}
+
+.experiences-dialog__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.experiences-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  overflow-y: auto;
+}
+
+.experiences-form__fields {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+/* Lista de categorías (UI-E05). */
+.experiences-category-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.experiences-category-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--experiences-surface-raised);
+  border: 1px solid var(--experiences-border);
+  border-radius: 10px;
+}
+
+/* Detalle de un país (UI-E08). */
+.experiences-country__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.experiences-country__flag {
+  display: block;
+  width: 72px;
+  height: auto;
+  aspect-ratio: 3 / 2;
+  object-fit: cover;
+  border: 1px solid var(--experiences-border-strong);
+  border-radius: 6px;
+}
+
+.experiences-country__data {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.experiences-country__name {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.experiences-country__trips,
+.experiences-country__days,
+.experiences-country__cost {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.experiences-country__cost {
+  color: var(--accent);
+  font-weight: 700;
+}
+
+/* Chips de ciudades visitadas. */
+.experiences-country__cities {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.experiences-country__cities li {
+  padding: 2px 8px;
+  color: var(--text);
+  background: var(--experiences-surface-raised);
+  border: 1px solid var(--experiences-border-strong);
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+/* Lista clicable de viajes del país. */
+.experiences-country__list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.experiences-country__list li {
+  padding: 8px 10px;
+  background: var(--experiences-surface-raised);
+  border: 1px solid var(--experiences-border);
+  border-radius: 10px;
+}
+
+.experiences-country__list button {
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  background: none;
+  border: 0;
+  padding: 0;
+  width: 100%;
+  cursor: pointer;
+}
+
+.experiences-country__list button:hover {
+  color: var(--accent);
+}
+
+/* -------------------------------------------------------------
+   Modo ruleta (UI-E09, AC-E12)
+   ------------------------------------------------------------- */
+
+.experiences-dialog--roulette {
+  width: min(560px, calc(100vw - 32px));
+}
+
+.experiences-roulette__controls {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 12px;
+  padding: 12px 14px;
+  background: var(--experiences-surface-raised);
+  border: 1px solid var(--experiences-border);
+  border-radius: 12px;
+}
+
+.experiences-roulette__stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  min-height: 160px;
+  padding: 20px 16px;
+  text-align: center;
+  background: var(--experiences-surface-raised);
+  border: 1px solid var(--experiences-border);
+  border-radius: 12px;
+}
+
+.experiences-roulette__result {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+
+.experiences-roulette__result:empty {
+  display: none;
+}
+
+.experiences-roulette__result-title {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.experiences-roulette__result-meta {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+/* Zona de animación: ~1,2 s (AC-E12). La clase se acota al diálogo
+   de la ruleta (`experiences-dialog--roulette`), que es el único
+   ámbito donde la vista la añade, así que el shell nunca se ve
+   afectado. */
+.experiences-dialog--roulette .roulette--spinning,
+.experiences-dialog--roulette.roulette--spinning {
+  animation: experiences-roulette-spin 1.2s cubic-bezier(0.33, 0.05, 0.2, 1) both;
+}
+
+@keyframes experiences-roulette-spin {
+  0% {
+    transform: rotate(0deg) scale(1);
+    opacity: 0.75;
+  }
+
+  50% {
+    transform: rotate(6deg) scale(1.06);
+    opacity: 1;
+  }
+
+  100% {
+    transform: rotate(0deg) scale(1);
+    opacity: 1;
+  }
+}
+
+/* -------------------------------------------------------------
+   Responsive
+   ------------------------------------------------------------- */
+
+@media (max-width: 720px) {
+  .experiences-dialog {
+    width: calc(100vw - 16px);
+    max-height: 92vh;
+  }
+}
+
+@media (max-width: 560px) {
+  .experiences-list {
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: 12px;
+  }
+
+  .experiences-filters,
+  .experiences-flags-toolbar,
+  .experiences-roulette__controls {
+    grid-template-columns: 1fr;
+  }
+
+  .experiences-section__actions .btn,
+  .experiences-dialog__actions .btn {
+    width: 100%;
+  }
+
+  .experience-card-actions .btn {
+    width: 100%;
+  }
+
+  .experiences-flags {
+    grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+    gap: 8px;
+  }
+}
+
+/* Respeta la preferencia de movimiento reducido (AC-E12): la ruleta
+   muestra el resultado sin animación y se anulan las transiciones
+   del resto de la sección. */
+@media (prefers-reduced-motion: reduce) {
+  .experiences-dialog--roulette .roulette--spinning,
+  .experiences-dialog--roulette.roulette--spinning,
+  .experiences-roulette__stage,
+  .experiences-roulette__result {
+    animation: none !important;
+    transition: none !important;
+  }
+
+  .experience-card,
+  .experience-card:hover,
+  .experiences-flags img {
+    animation: none !important;
+    transition: none !important;
+    transform: none !important;
+  }
+}

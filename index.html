@@ -16,6 +16,12 @@
   <link rel="stylesheet" href="./css/books.css">
   <!-- Estilos de la sección de vinilos (T-V04 los define en `css/vinyls.css`). -->
   <link rel="stylesheet" href="./css/vinyls.css">
+  <!-- Estilos de la sección de lista de deseos (T-W06 los define en `css/wishlist.css`). -->
+  <link rel="stylesheet" href="./css/wishlist.css">
+  <!-- Estilos de la sección de experiencias (T-E07 los define en `css/experiences.css`). -->
+  <link rel="stylesheet" href="./css/experiences.css">
+  <!-- Leaflet 1.9.4 from CDN with SRI: styles of the experiences map (REQ-E16). -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H" crossorigin="anonymous">
 </head>
 <body>
   <main class="shell">
@@ -46,6 +52,9 @@
           </div>
         </div>
         <div class="app-topbar__actions">
+          <!-- Modo Ruleta (UI-E02): solo visible mientras la sección de
+               experiencias está activa; `js/app.js` alterna su visibilidad. -->
+          <button id="experiences-roulette-open" class="btn btn--secondary" type="button" hidden>Modo Ruleta</button>
           <button id="btn-logout" class="btn btn--logout" type="button">Salir</button>
         </div>
       </header>
@@ -73,6 +82,15 @@
              `#series-section`, `#games-section` y `#books-section`, y
              mantiene `aria-expanded` al día (T-V13). -->
         <button id="nav-vinyls" class="app-nav__item" type="button" aria-expanded="false" aria-controls="vinyls-section">Vinilos</button>
+        <!-- Sexta entrada (REQ-D2 MOD, UI-W01). El botón alterna
+             `#wishlist-section` de forma excluyente con `#movies-section`,
+             `#series-section`, `#games-section`, `#books-section` y
+             `#vinyls-section`, y mantiene `aria-expanded` al día (T-W03). -->
+        <button id="nav-wishlist" class="app-nav__item" type="button" aria-expanded="false" aria-controls="wishlist-section">Lista de deseos</button>
+        <!-- Séptima sección (REQ-E09, UI-E01, REQ-D2 MOD). El botón alterna
+             `#experiences-section` de forma excluyente con las 6 secciones
+             previas y mantiene `aria-expanded` al día (T-E03). -->
+        <button id="nav-experiences" class="app-nav__item" type="button" aria-expanded="false" aria-controls="experiences-section">Experiencias</button>
       </nav>
 
       <div id="app-main" class="app-main">
@@ -2755,6 +2773,458 @@
             </li>
           </template>
         </section>
+
+        <!-- =============================================================
+             Sección de lista de deseos (UI-W01..UI-W06).
+             Esqueleto en HTML: los datos los inyecta
+             `js/wishlist/wishlistView.js` (T-W08). Todos los ids estables
+             de la tabla de UI-W01 son los que usa la vista y no deben
+             renombrarse (REQ-C2). La sección arranca oculta: la alterna
+             `#nav-wishlist` (REQ-D2 MOD, REQ-D3 MOD, T-W03).
+             ============================================================= -->
+        <section id="wishlist-section" class="wishlist-section" hidden aria-labelledby="wishlist-heading">
+          <header class="wishlist-section__header">
+            <h2 id="wishlist-heading" class="wishlist-section__title">Lista de deseos</h2>
+            <div class="wishlist-section__actions">
+              <!-- Alta manual de un pendiente (UI-W03). -->
+              <button id="wishlist-add" class="btn" type="button">Añadir</button>
+              <!-- Importación inversa de las 3 bibliotecas (REQ-W04). -->
+              <button id="wishlist-import" class="btn btn--secondary" type="button">Importar pendientes</button>
+              <!-- Categorías propias (REQ-W01, ALG-W07). -->
+              <button id="wishlist-manage-categories" class="btn btn--secondary" type="button">Gestionar categorías</button>
+              <!-- Impresión nativa (REQ-W08, UI-W05). -->
+              <button id="wishlist-print" class="btn btn--secondary" type="button">Imprimir</button>
+            </div>
+          </header>
+
+          <!-- Avisos generales de la sección. -->
+          <p id="wishlist-error" class="wishlist-message wishlist-message--error" role="alert" hidden></p>
+          <p id="wishlist-status" class="wishlist-message wishlist-message--info" role="status" hidden></p>
+
+          <!-- UI-W04: buscador integrado. El botón alterna entre el modo
+               «pendientes propios» y el modo «catálogos». -->
+          <div class="wishlist-search">
+            <div class="wishlist-field">
+              <label class="wishlist-label" for="wishlist-search">Buscar en la lista de deseos</label>
+              <input id="wishlist-search" class="wishlist-input" type="search" name="query" placeholder="Busca por título o descripción" autocomplete="off">
+            </div>
+            <div class="wishlist-field wishlist-field--actions">
+              <button id="wishlist-search-mode" class="btn btn--secondary" type="button" aria-pressed="false">Buscar en catálogos</button>
+            </div>
+          </div>
+
+          <!-- Resultados de la búsqueda en los catálogos (UI-W04). -->
+          <div id="wishlist-catalog-results" class="wishlist-catalog-results" hidden>
+            <h3 class="wishlist-section__subtitle">Resultados en los catálogos</h3>
+            <div id="wishlist-catalog-list" class="wishlist-catalog-list"></div>
+          </div>
+
+          <!-- UI-W06: filtros combinables y orden (REQ-W06, ALG-W05). -->
+          <div class="wishlist-filters" role="group" aria-label="Filtros de la lista de deseos">
+            <div class="wishlist-field">
+              <label class="wishlist-label" for="wishlist-filter-status">Estado</label>
+              <!-- «all» = sin filtro de estado (ALG-W05). -->
+              <select id="wishlist-filter-status" class="wishlist-input" name="status">
+                <option value="all" selected>Todos</option>
+                <option value="pending">Pendientes</option>
+                <option value="purchased">Comprados</option>
+              </select>
+            </div>
+            <div class="wishlist-field">
+              <label class="wishlist-label" for="wishlist-filter-category">Categoría</label>
+              <!-- «Todas» + las categorías del usuario (DB-W01). -->
+              <select id="wishlist-filter-category" class="wishlist-input" name="categoryId">
+                <option value="all" selected>Todas</option>
+              </select>
+            </div>
+            <div class="wishlist-field">
+              <label class="wishlist-label" for="wishlist-filter-priority">Prioridad</label>
+              <!-- «all» = sin filtro de prioridad (ALG-W05, D-W07). -->
+              <select id="wishlist-filter-priority" class="wishlist-input" name="priority">
+                <option value="all" selected>Todas</option>
+                <option value="high">Alta</option>
+                <option value="normal">Normal</option>
+                <option value="low">Baja</option>
+              </select>
+            </div>
+            <div class="wishlist-field">
+              <label class="wishlist-label" for="wishlist-sort">Ordenar por</label>
+              <!-- Las 4 claves de ALG-W05, con «Fecha de añadido» por defecto. -->
+              <select id="wishlist-sort" class="wishlist-input" name="sort">
+                <option value="addedAt" selected>Fecha de añadido</option>
+                <option value="price">Precio</option>
+                <option value="priority">Prioridad</option>
+                <option value="title">Título (A-Z)</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- UI-W06 / REQ-W07: resumen económico en euros (es-ES). -->
+          <p id="wishlist-summary" class="wishlist-summary">0 pendientes · 0,00 € pendientes · 0 comprados · 0,00 € en total</p>
+
+          <!-- UI-W02: listado de tarjetas de pendientes. -->
+          <div id="wishlist-list" class="wishlist-list"></div>
+          <p id="wishlist-empty" class="wishlist-empty" hidden>Tu lista de deseos está vacía. Añade un artículo o importa los pendientes de tus bibliotecas.</p>
+
+          <!-- =============================================================
+               UI-W03: alta y edición de un pendiente en un `<dialog>`
+               nativo. El diálogo gestiona ESC y la capa modal; el foco
+               inicial va al título (`#wishlist-item-dialog-title`,
+               `tabindex="-1"`).
+               ============================================================= -->
+          <dialog id="wishlist-item-dialog" class="wishlist-dialog" aria-labelledby="wishlist-item-dialog-title">
+            <form id="wishlist-item-form" class="wishlist-form" novalidate>
+              <h2 id="wishlist-item-dialog-title" class="wishlist-dialog__title" tabindex="-1">Añadir a la lista de deseos</h2>
+
+              <div class="wishlist-field">
+                <label class="wishlist-label" for="wishlist-item-title">Título (obligatorio)</label>
+                <input id="wishlist-item-title" class="wishlist-input" type="text" name="title" maxlength="200" required>
+              </div>
+              <div class="wishlist-field">
+                <label class="wishlist-label" for="wishlist-item-price">Precio (€)</label>
+                <input id="wishlist-item-price" class="wishlist-input" type="number" name="price" min="0" step="0.01" inputmode="decimal" placeholder="0,00">
+              </div>
+              <div class="wishlist-field">
+                <label class="wishlist-label" for="wishlist-item-url">URL</label>
+                <input id="wishlist-item-url" class="wishlist-input" type="url" name="url" maxlength="1000" placeholder="https://…">
+              </div>
+              <div class="wishlist-field">
+                <label class="wishlist-label" for="wishlist-item-category">Categoría</label>
+                <!-- Se rellena con las categorías del usuario (DB-W01). -->
+                <select id="wishlist-item-category" class="wishlist-input" name="categoryId"></select>
+              </div>
+              <div class="wishlist-field">
+                <label class="wishlist-label" for="wishlist-item-priority">Prioridad</label>
+                <select id="wishlist-item-priority" class="wishlist-input" name="priority">
+                  <option value="low">Baja</option>
+                  <option value="normal" selected>Normal</option>
+                  <option value="high">Alta</option>
+                </select>
+              </div>
+              <div class="wishlist-field">
+                <label class="wishlist-label" for="wishlist-item-description">Descripción</label>
+                <textarea id="wishlist-item-description" class="wishlist-input" name="description" rows="3" maxlength="1000"></textarea>
+              </div>
+
+              <p id="wishlist-item-error" class="wishlist-message wishlist-message--error" role="alert" hidden></p>
+
+              <div class="wishlist-dialog__actions">
+                <button id="wishlist-item-cancel" class="btn btn--secondary" type="button">Cancelar</button>
+                <button id="wishlist-item-submit" class="btn" type="submit">Guardar</button>
+              </div>
+            </form>
+          </dialog>
+
+          <!-- =============================================================
+               UI-W03 / REQ-W01: alta y borrado de categorías en un
+               `<dialog>` nativo. El identificador sigue el patrón
+               `^cat_[a-z0-9_]+$` (ALG-W07).
+               ============================================================= -->
+          <dialog id="wishlist-category-dialog" class="wishlist-dialog" aria-labelledby="wishlist-category-dialog-title">
+            <form id="wishlist-category-form" class="wishlist-form" novalidate>
+              <h2 id="wishlist-category-dialog-title" class="wishlist-dialog__title" tabindex="-1">Gestionar categorías</h2>
+
+              <div class="wishlist-field">
+                <label class="wishlist-label" for="wishlist-category-id">Identificador</label>
+                <input id="wishlist-category-id" class="wishlist-input" type="text" name="id" pattern="cat_[a-z0-9_]+" placeholder="cat_fotografia" autocomplete="off">
+                <p class="wishlist-hint">Empieza por «cat_» y usa solo minúsculas, números y guiones bajos.</p>
+              </div>
+              <div class="wishlist-field">
+                <label class="wishlist-label" for="wishlist-category-name">Nombre (obligatorio)</label>
+                <input id="wishlist-category-name" class="wishlist-input" type="text" name="nameEs" maxlength="60" required>
+              </div>
+              <div class="wishlist-field">
+                <label class="wishlist-label" for="wishlist-category-color">Color</label>
+                <input id="wishlist-category-color" class="wishlist-input" type="text" name="color" pattern="#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})" placeholder="#8a7f6a" autocomplete="off">
+              </div>
+              <div class="wishlist-field">
+                <label class="wishlist-label" for="wishlist-category-icon">Icono</label>
+                <input id="wishlist-category-icon" class="wishlist-input" type="text" name="icon" maxlength="8" placeholder="🎁" autocomplete="off">
+              </div>
+
+              <p id="wishlist-category-error" class="wishlist-message wishlist-message--error" role="alert" hidden></p>
+
+              <div class="wishlist-dialog__actions">
+                <button id="wishlist-category-cancel" class="btn btn--secondary" type="button">Cancelar</button>
+                <button id="wishlist-category-submit" class="btn" type="submit">Guardar categoría</button>
+              </div>
+            </form>
+
+            <!-- Categorías existentes: solo se pueden borrar las personalizadas. -->
+            <ul id="wishlist-category-list" class="wishlist-category-list"></ul>
+          </dialog>
+        </section>
+
+        <!-- =============================================================
+             Sección de experiencias (UI-E01..UI-E10).
+             Esqueleto en HTML: los datos los inyecta
+             `js/experiences/experiencesView.js` (T-E08..T-E10). Todos los
+             ids estables de la tabla de UI-E01 son los que usa la vista y
+             no deben renombrarse (REQ-C2). La sección arranca oculta: la
+             alterna `#nav-experiences` (REQ-E09, REQ-D2 MOD, REQ-D3 MOD,
+             T-E03).
+             ============================================================= -->
+        <section id="experiences-section" class="experiences-section" hidden aria-labelledby="experiences-heading">
+          <header class="experiences-section__header">
+            <h2 id="experiences-heading" class="experiences-section__title">Experiencias</h2>
+            <div class="experiences-section__actions">
+              <!-- Alta de una experiencia (REQ-E02, UI-E01). -->
+              <button id="experiences-add" class="btn" type="button">Nueva experiencia</button>
+              <!-- Categorías dinámicas (REQ-E01, UI-E05). -->
+              <button id="experiences-manage-categories" class="btn btn--secondary" type="button">Gestionar categorías</button>
+            </div>
+          </header>
+
+          <!-- Avisos generales de la sección (UI-E04, UI-E05). -->
+          <p id="experiences-error" class="experiences-message experiences-message--error" role="alert" hidden></p>
+          <p id="experiences-status" class="experiences-message experiences-message--info" role="status" hidden></p>
+
+          <!-- UI-E10: estadísticas de viajes y conciertos. Los valores los
+               rellena la vista (T-E09) en `es-ES` con `Intl`. -->
+          <section id="experiences-stats" class="experiences-stats" aria-labelledby="experiences-stats-heading">
+            <h3 id="experiences-stats-heading" class="sr-only">Estadísticas de experiencias</h3>
+            <div class="experiences-stats__blocks">
+              <section class="experiences-stats__block" aria-labelledby="experiences-stats-travel-heading">
+                <h4 id="experiences-stats-travel-heading" class="experiences-stats__title">Viajes</h4>
+                <dl class="experiences-stats__list">
+                  <div class="experiences-stats__item">
+                    <dt class="experiences-stats__label">Estado</dt>
+                    <dd id="experiences-stats-travel-status" class="experiences-stats__value">—</dd>
+                  </div>
+                  <div class="experiences-stats__item">
+                    <dt class="experiences-stats__label">Países visitados</dt>
+                    <dd id="experiences-stats-travel-countries" class="experiences-stats__value">—</dd>
+                  </div>
+                  <div class="experiences-stats__item">
+                    <dt class="experiences-stats__label">Ciudades</dt>
+                    <dd id="experiences-stats-travel-cities" class="experiences-stats__value">—</dd>
+                  </div>
+                  <div class="experiences-stats__item">
+                    <dt class="experiences-stats__label">Días</dt>
+                    <dd id="experiences-stats-travel-days" class="experiences-stats__value">—</dd>
+                  </div>
+                  <div class="experiences-stats__item">
+                    <dt class="experiences-stats__label">País más visitado</dt>
+                    <dd id="experiences-stats-travel-top-country" class="experiences-stats__value">—</dd>
+                  </div>
+                </dl>
+              </section>
+
+              <section class="experiences-stats__block" aria-labelledby="experiences-stats-concerts-heading">
+                <h4 id="experiences-stats-concerts-heading" class="experiences-stats__title">Conciertos</h4>
+                <dl class="experiences-stats__list">
+                  <div class="experiences-stats__item">
+                    <dt class="experiences-stats__label">Estado</dt>
+                    <dd id="experiences-stats-concerts-status" class="experiences-stats__value">—</dd>
+                  </div>
+                  <div class="experiences-stats__item">
+                    <dt class="experiences-stats__label">Artista más visto</dt>
+                    <dd id="experiences-stats-concerts-top-artist" class="experiences-stats__value">—</dd>
+                  </div>
+                  <div class="experiences-stats__item">
+                    <dt class="experiences-stats__label">Gasto en entradas</dt>
+                    <dd id="experiences-stats-concerts-cost" class="experiences-stats__value">—</dd>
+                  </div>
+                </dl>
+              </section>
+            </div>
+          </section>
+
+          <!-- UI-E06: pestañas de la sección («Lista» y «Mapa y Países»). -->
+          <div class="experiences-tabs" role="tablist" aria-label="Secciones de experiencias">
+            <button id="experiences-tab-list" class="experiences-tab" type="button" role="tab" aria-selected="true" aria-controls="experiences-panel-list">Lista</button>
+            <button id="experiences-tab-map" class="experiences-tab" type="button" role="tab" aria-selected="false" aria-controls="experiences-panel-map" tabindex="-1">Mapa y Países</button>
+          </div>
+
+          <!-- Pestaña «Lista»: buscador, filtros combinables y orden. -->
+          <section id="experiences-panel-list" class="experiences-panel" role="tabpanel" aria-labelledby="experiences-tab-list" tabindex="0">
+            <div class="experiences-filters" role="group" aria-label="Filtros de las experiencias">
+              <div class="experiences-field">
+                <label class="experiences-label" for="experiences-search">Buscar experiencias</label>
+                <input id="experiences-search" class="experiences-input" type="search" name="query" placeholder="Busca por título, ciudad, país, artista o notas" autocomplete="off">
+              </div>
+              <div class="experiences-field">
+                <label class="experiences-label" for="experiences-filter-status">Estado</label>
+                <!-- «all» = sin filtro de estado (REQ-E09). -->
+                <select id="experiences-filter-status" class="experiences-input" name="status">
+                  <option value="all" selected>Todos</option>
+                  <option value="wishlist">Por hacer</option>
+                  <option value="done">Realizado</option>
+                </select>
+              </div>
+              <div class="experiences-field">
+                <label class="experiences-label" for="experiences-filter-category">Categoría</label>
+                <!-- «all» + las categorías del usuario (DB-E01). -->
+                <select id="experiences-filter-category" class="experiences-input" name="categoryId">
+                  <option value="all" selected>Todas</option>
+                </select>
+              </div>
+              <div class="experiences-field">
+                <label class="experiences-label" for="experiences-filter-ticket">Entrada</label>
+                <!-- «all» + los 3 estados de entrada (contrato 4.1). -->
+                <select id="experiences-filter-ticket" class="experiences-input" name="ticketStatus">
+                  <option value="all" selected>Todas</option>
+                  <option value="pending_ticket">Sin entrada</option>
+                  <option value="ticket_bought">Entrada comprada</option>
+                  <option value="attended">Asistido</option>
+                </select>
+              </div>
+              <div class="experiences-field">
+                <label class="experiences-label" for="experiences-sort">Ordenar por</label>
+                <!-- Las 4 claves de ALG-E05, con «reciente» por defecto. -->
+                <select id="experiences-sort" class="experiences-input" name="sort">
+                  <option value="recent" selected>Más recientes</option>
+                  <option value="date">Fecha</option>
+                  <option value="rating">Puntuación</option>
+                  <option value="cost">Coste</option>
+                </select>
+              </div>
+            </div>
+
+            <p id="experiences-count" class="experiences-count">0 experiencias</p>
+            <div id="experiences-list" class="experiences-list"></div>
+            <p id="experiences-empty" class="experiences-empty" hidden>No hay experiencias que coincidan con los filtros.</p>
+          </section>
+
+          <!-- Pestaña «Mapa y Países»: mapa mundial, atlas de banderas y
+               estadísticas (UI-E06, UI-E07, UI-E10). -->
+          <section id="experiences-panel-map" class="experiences-panel" role="tabpanel" aria-labelledby="experiences-tab-map" tabindex="0" hidden>
+            <!-- UI-E06: the Leaflet map is mounted here by the view (T-E09); the
+                 country layer is built by the controller from the GeoJSON data
+                 in `worldCountriesGeoJson.js`. -->
+            <div id="experiences-map" class="experiences-map" role="group" aria-label="Mapa de países visitados">
+            </div>
+
+            <!-- UI-E07: atlas de banderas con búsqueda y filtro. -->
+            <div class="experiences-flags-toolbar" role="group" aria-label="Búsqueda de países">
+              <div class="experiences-field">
+                <label class="experiences-label" for="experiences-flag-search">Buscar país</label>
+                <input id="experiences-flag-search" class="experiences-input" type="search" name="flagQuery" placeholder="Busca un país por su nombre" autocomplete="off">
+              </div>
+              <div class="experiences-field">
+                <label class="experiences-label" for="experiences-flag-filter">Filtrar países</label>
+                <select id="experiences-flag-filter" class="experiences-input" name="flagFilter">
+                  <option value="all" selected>Todos</option>
+                  <option value="visited">Visitados</option>
+                  <option value="pending">Pendientes</option>
+                </select>
+              </div>
+            </div>
+            <div id="experiences-flags" class="experiences-flags"></div>
+          </section>
+
+          <!-- =============================================================
+               UI-E04: alta y edición de una experiencia en un `<dialog>`
+               nativo. El formulario depende del `modalType` de la
+               categoría (viaje, concierto o general) y lo renderiza la
+               vista (T-E08) dentro de `#experience-fields`.
+               ============================================================= -->
+          <dialog id="experience-dialog" class="experiences-dialog" aria-labelledby="experience-dialog-title">
+            <form id="experience-form" class="experiences-form" novalidate>
+              <h2 id="experience-dialog-title" class="experiences-dialog__title" tabindex="-1">Nueva experiencia</h2>
+
+              <!-- La vista inyecta aquí los campos del formulario según
+                   `modalType` (UI-E04). -->
+              <div id="experience-fields" class="experiences-form__fields"></div>
+
+              <p id="experience-error" class="experiences-message experiences-message--error" role="alert" hidden></p>
+
+              <div class="experiences-dialog__actions">
+                <button id="experience-cancel" class="btn btn--secondary" type="button">Cancelar</button>
+                <button id="experience-submit" class="btn" type="submit">Guardar</button>
+              </div>
+            </form>
+          </dialog>
+
+          <!-- =============================================================
+               UI-E05: gestión de categorías en un `<dialog>` nativo. La
+               lista la renderiza la vista (T-E08).
+               ============================================================= -->
+          <dialog id="experience-category-dialog" class="experiences-dialog" aria-labelledby="experience-category-dialog-title">
+            <h2 id="experience-category-dialog-title" class="experiences-dialog__title" tabindex="-1">Gestionar categorías</h2>
+            <p class="experiences-hint">El identificador técnico va en inglés y solo admite minúsculas, números y guiones bajos, por ejemplo <code>cat_photography</code>.</p>
+
+            <!-- La vista (T-E08) inyecta aquí las filas con el nombre
+                 editable, el slug, el tipo de formulario y las acciones. -->
+            <div id="experience-category-list" class="experiences-category-list"></div>
+
+            <p id="experience-category-error" class="experiences-message experiences-message--error" role="alert" hidden></p>
+
+            <div class="experiences-dialog__actions">
+              <button id="experience-category-close" class="btn btn--secondary" type="button">Cerrar</button>
+            </div>
+          </dialog>
+
+          <!-- =============================================================
+               UI-E08: detalle de un país en un `<dialog>` nativo. La
+               bandera, los recuentos y la lista de viajes los rellena la
+               vista (T-E09).
+               ============================================================= -->
+          <dialog id="experiences-country-dialog" class="experiences-dialog" aria-labelledby="experiences-country-dialog-title">
+            <h2 id="experiences-country-dialog-title" class="experiences-dialog__title" tabindex="-1">País</h2>
+
+            <div class="experiences-country__header">
+              <img id="experiences-country-flag" class="experiences-country__flag" alt="" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" hidden>
+              <div class="experiences-country__data">
+                <p id="experiences-country-name" class="experiences-country__name">—</p>
+                <p id="experiences-country-trips" class="experiences-country__trips">—</p>
+                <p id="experiences-country-days" class="experiences-country__days">—</p>
+                <p id="experiences-country-cost" class="experiences-country__cost">—</p>
+              </div>
+            </div>
+
+            <!-- Chips de ciudades visitadas en el país. -->
+            <ul id="experiences-country-cities" class="experiences-country__cities"></ul>
+
+            <!-- Lista clicable de viajes: al pulsar uno se abre el
+                 formulario de edición (UI-E08). -->
+            <ul id="experiences-country-list" class="experiences-country__list"></ul>
+
+            <div class="experiences-dialog__actions">
+              <button id="experiences-country-close" class="btn btn--secondary" type="button">Cerrar</button>
+            </div>
+          </dialog>
+
+          <!-- =============================================================
+               UI-E09: modo Ruleta «¿Qué hacemos hoy?» en un `<dialog>`
+               nativo. La vista (T-E10) gestiona el pool, la animación y el
+               resultado.
+               ============================================================= -->
+          <dialog id="experiences-roulette-dialog" class="experiences-dialog experiences-dialog--roulette" aria-labelledby="experiences-roulette-dialog-title">
+            <h2 id="experiences-roulette-dialog-title" class="experiences-dialog__title" tabindex="-1">¿Qué hacemos hoy?</h2>
+
+            <div class="experiences-roulette__controls" role="group" aria-label="Filtros de la ruleta">
+              <div class="experiences-field">
+                <label class="experiences-label" for="experiences-roulette-category">Categoría</label>
+                <!-- «all» + las categorías del usuario (DB-E01). -->
+                <select id="experiences-roulette-category" class="experiences-input" name="categoryId">
+                  <option value="all" selected>Todas</option>
+                </select>
+              </div>
+              <div class="experiences-field">
+                <label class="experiences-label" for="experiences-roulette-budget">Presupuesto máximo (€)</label>
+                <!-- Vacío = sin límite de presupuesto (ALG-E09). -->
+                <input id="experiences-roulette-budget" class="experiences-input" type="number" name="maxBudget" min="0" step="0.01" inputmode="decimal" placeholder="Sin límite">
+              </div>
+            </div>
+
+            <!-- Zona de animación (~1,2 s) y resultado (UI-E09). -->
+            <div id="experiences-roulette-stage" class="experiences-roulette__stage" aria-live="polite">
+              <p id="experiences-roulette-empty" class="experiences-message" role="status" hidden>No hay experiencias pendientes para la ruleta</p>
+              <div id="experiences-roulette-result" class="experiences-roulette__result"></div>
+            </div>
+
+            <p id="experiences-roulette-error" class="experiences-message experiences-message--error" role="alert" hidden></p>
+
+            <div class="experiences-dialog__actions">
+              <button id="experiences-roulette-spin" class="btn" type="button">Girar</button>
+              <button id="experiences-roulette-again" class="btn btn--secondary" type="button" hidden>Volver a girar</button>
+              <button id="experiences-roulette-edit" class="btn btn--secondary" type="button" hidden>Ver / Editar</button>
+              <button id="experiences-roulette-done" class="btn" type="button" hidden>Marcar como realizada</button>
+              <button id="experiences-roulette-close" class="btn btn--secondary" type="button">Cerrar</button>
+            </div>
+          </dialog>
+        </section>
       </div>
     </section>
 
@@ -2766,6 +3236,9 @@
     </section>
   </main>
 
+  <!-- Leaflet 1.9.4 from CDN with SRI: classic script (no defer) so `window.L`
+       exists before the ES modules run (REQ-E16). -->
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH" crossorigin="anonymous"></script>
   <script type="module" src="./js/app.js"></script>
 </body>
 </html>

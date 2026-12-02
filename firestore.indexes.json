@@ -60,15 +60,6 @@
       "collectionGroup": "movies",
       "queryScope": "COLLECTION",
       "fields": [
-        { "fieldPath": "status", "order": "ASCENDING" },
-        { "fieldPath": "genreIds", "arrayConfig": "CONTAINS" },
-        { "fieldPath": "collectionIds", "arrayConfig": "CONTAINS" }
-      ]
-    },
-    {
-      "collectionGroup": "movies",
-      "queryScope": "COLLECTION",
-      "fields": [
         { "fieldPath": "isFavorite", "order": "ASCENDING" },
         { "fieldPath": "genreIds", "arrayConfig": "CONTAINS" }
       ]
@@ -78,15 +69,6 @@
       "queryScope": "COLLECTION",
       "fields": [
         { "fieldPath": "isFavorite", "order": "ASCENDING" },
-        { "fieldPath": "collectionIds", "arrayConfig": "CONTAINS" }
-      ]
-    },
-    {
-      "collectionGroup": "movies",
-      "queryScope": "COLLECTION",
-      "fields": [
-        { "fieldPath": "isFavorite", "order": "ASCENDING" },
-        { "fieldPath": "genreIds", "arrayConfig": "CONTAINS" },
         { "fieldPath": "collectionIds", "arrayConfig": "CONTAINS" }
       ]
     },
@@ -110,15 +92,6 @@
       "collectionGroup": "series",
       "queryScope": "COLLECTION",
       "fields": [
-        { "fieldPath": "status", "order": "ASCENDING" },
-        { "fieldPath": "genreIds", "arrayConfig": "CONTAINS" },
-        { "fieldPath": "collectionIds", "arrayConfig": "CONTAINS" }
-      ]
-    },
-    {
-      "collectionGroup": "series",
-      "queryScope": "COLLECTION",
-      "fields": [
         { "fieldPath": "isFavorite", "order": "ASCENDING" },
         { "fieldPath": "genreIds", "arrayConfig": "CONTAINS" }
       ]
@@ -128,15 +101,6 @@
       "queryScope": "COLLECTION",
       "fields": [
         { "fieldPath": "isFavorite", "order": "ASCENDING" },
-        { "fieldPath": "collectionIds", "arrayConfig": "CONTAINS" }
-      ]
-    },
-    {
-      "collectionGroup": "series",
-      "queryScope": "COLLECTION",
-      "fields": [
-        { "fieldPath": "isFavorite", "order": "ASCENDING" },
-        { "fieldPath": "genreIds", "arrayConfig": "CONTAINS" },
         { "fieldPath": "collectionIds", "arrayConfig": "CONTAINS" }
       ]
     },
@@ -160,15 +124,6 @@
       "collectionGroup": "games",
       "queryScope": "COLLECTION",
       "fields": [
-        { "fieldPath": "status", "order": "ASCENDING" },
-        { "fieldPath": "genres", "arrayConfig": "CONTAINS" },
-        { "fieldPath": "collectionIds", "arrayConfig": "CONTAINS" }
-      ]
-    },
-    {
-      "collectionGroup": "games",
-      "queryScope": "COLLECTION",
-      "fields": [
         { "fieldPath": "isFavorite", "order": "ASCENDING" },
         { "fieldPath": "genres", "arrayConfig": "CONTAINS" }
       ]
@@ -182,15 +137,6 @@
       ]
     },
     {
-      "collectionGroup": "games",
-      "queryScope": "COLLECTION",
-      "fields": [
-        { "fieldPath": "isFavorite", "order": "ASCENDING" },
-        { "fieldPath": "genres", "arrayConfig": "CONTAINS" },
-        { "fieldPath": "collectionIds", "arrayConfig": "CONTAINS" }
-      ]
-    },
-    {
       "collectionGroup": "books",
       "queryScope": "COLLECTION",
       "fields": [
@@ -210,15 +156,6 @@
       "collectionGroup": "books",
       "queryScope": "COLLECTION",
       "fields": [
-        { "fieldPath": "status", "order": "ASCENDING" },
-        { "fieldPath": "genreIds", "arrayConfig": "CONTAINS" },
-        { "fieldPath": "collectionIds", "arrayConfig": "CONTAINS" }
-      ]
-    },
-    {
-      "collectionGroup": "books",
-      "queryScope": "COLLECTION",
-      "fields": [
         { "fieldPath": "isFavorite", "order": "ASCENDING" },
         { "fieldPath": "genreIds", "arrayConfig": "CONTAINS" }
       ]
@@ -228,15 +165,6 @@
       "queryScope": "COLLECTION",
       "fields": [
         { "fieldPath": "isFavorite", "order": "ASCENDING" },
-        { "fieldPath": "collectionIds", "arrayConfig": "CONTAINS" }
-      ]
-    },
-    {
-      "collectionGroup": "books",
-      "queryScope": "COLLECTION",
-      "fields": [
-        { "fieldPath": "isFavorite", "order": "ASCENDING" },
-        { "fieldPath": "genreIds", "arrayConfig": "CONTAINS" },
         { "fieldPath": "collectionIds", "arrayConfig": "CONTAINS" }
       ]
     },
@@ -270,6 +198,62 @@
       "fields": [
         { "fieldPath": "isFavorite", "order": "ASCENDING" },
         { "fieldPath": "decadeId", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "wishlist_items",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "status", "order": "ASCENDING" },
+        { "fieldPath": "addedAt", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "wishlist_items",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "categoryId", "order": "ASCENDING" },
+        { "fieldPath": "addedAt", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "wishlist_items",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "status", "order": "ASCENDING" },
+        { "fieldPath": "price", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "wishlist_items",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "categoryId", "order": "ASCENDING" },
+        { "fieldPath": "priority", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "experiences",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "status", "order": "ASCENDING" },
+        { "fieldPath": "categoryId", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "experiences",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "status", "order": "ASCENDING" },
+        { "fieldPath": "startDate", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "experiences",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "categoryId", "order": "ASCENDING" },
+        { "fieldPath": "startDate", "order": "DESCENDING" }
       ]
     }
   ],

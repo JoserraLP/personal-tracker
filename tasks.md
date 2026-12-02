@@ -903,6 +903,170 @@ cambio de repositorio es el export nuevo `syncSteamPlaytime`.
    Cerrada. Delta `proxy-unificado` completo en tareas; pendiente solo de
    negocio: revocar/rotar el token real (SEC-PX07/AC-PX26) antes del
    despliegue.
+ - Delta `openspec/changes/experiences/` aprobado: T-E01..T-E21 añadidas a
+   este fichero (estado `pendiente`) y en GitHub Issues con etiqueta `ready`
+   para las tareas sin dependencias (T-E01, T-E02, T-E03, T-E04, T-E06, T-E11)
+   y `blocked` para las dependientes. Mapa de issues (cambio `experiences`):
+   T-E01=#214, T-E02=#215, T-E03=#216, T-E04=#217, T-E05=#218,
+    T-E06=#219, T-E07=#220, T-E08=#221, T-E09=#222, T-E10=#234,
+    T-E11=#223, T-E12=#224, T-E13=#225, T-E14=#226, T-E15=#227,
+    T-E16=#228, T-E17=#229, T-E18=#230, T-E19=#231, T-E20=#232,
+    T-E21=#233. Las issues bloqueadas se liberan cerrando su dependencia.
+    Liberadas tras el lote: #218 (T-E05) y #224 (T-E12) con etiqueta `ready`.
+- T-E01 (#214), T-E02 (#215) y T-E03 (#216) completadas (01/12/2026):
+  `js/experiences/experiencesState.js` (contrato 4.2, 11 exports, ALG-E01
+  con tolerancia legado, NFD, collator es-ES, ruleta con `random` inyectable
+  e import cruzado de `WORLD_COUNTRY_COUNT`),
+  `js/experiences/worldCountriesData.js` (249 ISO-2 con `nameEs` acentuado,
+  paths SVG simplificados equirectangulares 1000×500 con fallback para
+  microterritorios) y esqueleto de `#experiences-section` + cableado en
+   `js/app.js` (patrón wishlist: import dinámico con `catch` silencioso,
+   visibilidad del botón «Modo Ruleta» por sección). code-reviewer APPROVED;
+   qa PASS (BOM/tildes, `node --check`, imports y exports, 0 IDs
+   duplicados). Cerradas; liberadas #220 (T-E07) y #226 (T-E14) con
+   etiqueta `ready`. Commit local sin `git push`.
+- T-E04 (#217), T-E06 (#219) y T-E11 (#223) completadas (01/12/2026):
+  `js/experiences/experiencesRepository.js` con el bloque Categorías del
+  contrato 4.3 (seed idempotente de las 6 categorías de DB-E01 con tildes
+  exactas D-E02, `upsert` validando slug sin escrituras si falla, rename
+  universal y delete solo `isSystem:false` reasignando a
+  `cat_challenges_other` en lotes ≤400 con recuento total), 
+  `js/experiences/experiencesApiClient.js` con el contrato 4.4 (`searchCities`
+  Open-Meteo 8 s + `toTravelData`, `searchArtists` vía `discogsBaseUrl()`
+  con filtro/dedupe/máx. 8 y degradación a [], `buildManualArtist`) y 
+  `firestore.rules` con el match nuevo `experience_categories` owner-only sin
+  `isValid*()` y el match legado `experiences` intacto byte a byte.
+  code-reviewer APPROVED (1 ronda de fixes en T-E04: chunking ≤400);
+  qa PASS (`node --check`, BOM/tildes, exports de contratos 4.3/4.4, smoke 
+  8/8 con fetch simulado, llaves 90/90). Cerradas; liberadas #218 (T-E05) y
+  #224 (T-E12) con etiqueta `ready`. Commit local sin `git push`.
+- T-E05 (#218), T-E07 (#220) y T-E14 (#226) completadas (01/12/2026):
+  `js/experiences/experiencesRepository.js` con el bloque Experiencias del
+  contrato 4.3 (`listExperiences` híbrido ALG-E05 con solo las 3 consultas
+  servidor de DB-E02, CRUD con defectos DB-E01 y `modalType` denormalizado,
+  `updatedAt` en cada escritura, rating 1-10 persistido solo con `done` y
+  heredado si `isRepeatable:true` (D-E05), Data URL ≤ 120·1024 bytes
+  validando base64 múltiplo de 4 con rechazo en español (D-E10),
+  `migrateLegacyExperiences` idempotente (ALG-E10/D-E11) y
+  `setExperienceStatus` ALG-E07 con reverso `attended → ticket_bought`,
+  invariante `done ⇒ attended` y no-op idempotente); `css/experiences.css`
+  nuevo namespaced (badges, mapa SVG `.is-visited`, atlas de banderas con
+  `grayscale(100%)`/`opacity 0.45`, ruleta `.roulette--spinning` 1,2 s y
+  `prefers-reduced-motion`, contraste real del trazo 3,2:1 con `#756d61`);
+  suite `tests/experiences/experiencesState.test.mjs` 23/23 en verde
+  (AC-E01/E06/E09-base/E10/E11/E12/E14). code-reviewer APPROVED tras 1 ronda
+  (1 MINOR + 3 LOW). smoke del repositorio 10/10. `firestore.indexes.json`
+  con los 3 índices de DB-E02 (29→32) implementado y commiteado; su issue
+  #224 queda abierta por el límite de 3 issues de este lote (cerrarla al
+  inicio de la siguiente ejecución; liberaría T-E13/#225). Cerradas
+  #218, #220 y #226. Commit local sin `git push`.
+- Delta `openspec/changes/wishlist/` aprobado (30/11/2026; auditoría T-W16
+  APPROVED WITH FIXES, 5 hallazgos resueltos en la misma ronda): T-W01..T-W15
+  añadidas a este fichero (estado `todo`) y en GitHub Issues con etiqueta
+  `ready` para las tareas sin dependencias (T-W01, T-W02, T-W03, T-W05,
+  T-W06, T-W10) y `blocked` para las dependientes. Mapa de issues (cambio
+  `wishlist`): T-W01=#199, T-W02=#200, T-W03=#201, T-W04=#205, T-W05=#202,
+  T-W06=#203, T-W07=#206, T-W08=#207, T-W09=#208, T-W10=#204, T-W11=#209,
+  T-W12=#210, T-W13=#211, T-W14=#212, T-W15=#213. Las issues bloqueadas se
+   liberan cerrando su dependencia. T-W16 (auditoría final, `code-reviewer`)
+   cierra el delta sin issue propia.
+- T-W06 (#203) completada: `css/wishlist.css` (~1200 líneas) con tokens, grid de
+   tarjetas, badges de categoría/prioridad/estado, `#wishlist-summary`, diálogos
+   y placeholder de portada que nunca dibuja icono roto (`onerror` ⇒ opacity 0);
+   bloque `@media print` completo (oculta nav/topbar/controles/acciones, columnas
+   por categoría con subtotales y fecha «Generado: …», `@page` 14mm/12mm).
+   1 ronda de fixes (2 HIGH + 4 MED + 2 LOW). Re-review APPROVED. Cerrada.
+- T-W07 (#206) completada: cierre de la cadena del estado en
+   `js/wishlist/wishlistState.js` (colección vacía, `price:null` al final en
+   asc/desc, prioridad interna high > normal > low vía `PRIORITY_RANK`, snapshot
+   sin secciones vacías con `cat_other` al final). Comportamiento ya correcto;
+   API de T-W01 intacta. 1 ronda de fixes (1 LOW: cabecera «supports», cierre
+   vía suite T-W13 pendiente). Review APPROVED; `node --check` OK; UTF-8 sin
+   BOM. Cerrada; liberada T-W13 (#211) si sus dependencias lo permiten.
+- T-W08 (#207) completada: `js/wishlist/wishlistView.js` orquestador base
+   (1595 líneas): mount/unmount con limpieza completa, tarjetas con clases
+   canónicas `wishlist-card-*` y badges data-priority/data-status, diálogo de
+   ítem con alta/edición/borrado contra el repositorio (AC-W04), búsqueda
+   instantánea con debounce 300 ms (D-W06), modo catálogo agrupado por
+   biblioteca con alta prellenada (AC-W06), filtros combinables + 4 órdenes
+   (AC-W10) y resumen Intl es-ES EUR exacto (AC-W11); stubs inertes TODO(T-W09)
+   y sin `window.print`. 2 rondas de fixes (4 LOW). qa smoke: AC-W04/W05/W06/
+   W10/W11/W14 PASS. Cerrada; liberada #213 (T-W15, su dependencia).
+- T-W01 (#199) completada: `js/wishlist/wishlistState.js` puro con el contrato
+   4.2 exacto (`normalizeWishlistItem` con defaults y `titleNormalized` NFD,
+   `filterWishlistItems`, `sortWishlistItems` con nulls al final y collación
+   es-ES, `computeWishlistStats`, `deriveWishlistPrintSnapshot` con `cat_other`
+   al final) + `STATUS_LABELS`/`PRIORITY_LABELS` es-ES. 1 ronda de fixes
+   (labels D-W07/UI-W02). Re-review APPROVED; `node --check` OK; UTF-8 sin BOM.
+   Cerrada; liberada #206 (T-W07).
+- T-W02 (#200) completada: funciones de categorías de
+   `js/wishlist/wishlistRepository.js` (seed idempotente DB-W01, upsert con
+   slug `^cat_[a-z0-9_]+$` y cero escrituras si falla, delete solo
+   `isSystem:false` reasignando a `cat_other`, rename `cat_juegos`→`cat_games`
+   en un `writeBatch`) con `SESSION_EXPIRED` (SEC-W03/SEC-V03). 1 ronda de
+   fixes (1 MAJOR: parámetro `uid` eliminado de la firma —contrato 4.3 vs
+   patrón SEC-V03 de la base de código— y 1 MINOR: `updatedAt` vía
+   `serverTimestamp()`). Re-review APPROVED (2 MINOR anotados para
+   T-W12/T-W08). `node --check` OK; UTF-8 sin BOM. Cerrada; liberada #205
+   (T-W04).
+- T-W03 (#201) completada: `#nav-wishlist` «Lista de deseos» y esqueleto
+   completo de `#wishlist-section` en `index.html` (39 IDs wishlist únicos,
+   2 `<dialog>` y link a `css/wishlist.css`) + cableado en `js/app.js` (rama
+   `wishlist` en `setActiveSection` con `aria-expanded` en los 6 botones,
+   `#app-empty` con texto intacto, import dinámico de `wishlistView.js` con
+   `.catch` silencioso hasta T-W08). 1 ronda de fixes (1 MAJOR: cableado
+   ausente). Probe ad-hoc en temp (toggle excluyente, 0 errores de consola) y
+   `tests/vinyls/ac-v24-nav-vinyls.test.mjs` 7/7 sin regresiones.
+   `node --check` OK; UTF-8 sin BOM. Cerrada.
+
+- Fix de despliegue en `firestore.indexes.json` (01/12/2026): la API de
+   Firestore rechaza índices compuestos con más de un campo `arrayConfig
+   CONTAINS` (HTTP 400 «ARRAY_CONTAINS can be selected for only one field in
+   a composite index»), detectado en el primer deploy real con `--project
+   personal-tracker-e0783`; el patrón dry-run no lo captura porque solo
+   compila reglas y sube definiciones sin validación de la API. Eliminados
+   los 8 bloques con doble `CONTAINS` (movies, series, games y books: cada
+   par status/isFavorite + `genreIds`/`genres` + `collectionIds`), índices
+   37 → 29 (movies/series/games/books 6 → 4 cada uno, catalog 3, entries 2,
+   vinyls 4 y wishlist_items 4 intactos; 3 `fieldOverrides` intactos; JSON
+   válido, sin duplicados, UTF-8 sin BOM). Waiver: las consultas que combinan
+   `array-contains` de género y de colección siguen funcionando vía
+   *index merging* sobre los índices automáticos de un campo (más lentas),
+   patrón ya presente en los repositorios de `js/` (p. ej.
+   `moviesRepository.js:1099-1114`). Despliegue real de índices pendiente de
+   reintentar por el usuario.
+- T-W16 (#sin issue) completada (01/12/2026): auditoría final del delta
+   `wishlist` APPROVED WITH FIXES (0 MAJOR, 5 MINOR de documentación
+   resueltos en la misma ronda: fase actual del Estado del delta, recuento
+   real 29 índices anotado en T-W11 de ambas tablas, ALG-W06 armonizado con
+   D-W02 —el seed invoca el rename—, `titleNormalized` añadido al contrato
+   4.1 y NFR-W01 con tarea propietaria). Verificado por el auditor: cobertura
+   AC-W01..AC-W15 contra `tests/wishlist/` 44/44, reglas owner-only sin
+   `isValid*` con el legado `/wishlist/{itemId}` intacto (`firestore.rules:
+   273-297`), 29 índices con cero multi-CONTAINS y los 4 de DB-W02 intactos.
+   Delta `wishlist` completo: T-W01..T-W15 `done`, issues #199-#213 cerradas,
+   reglas e índices desplegados y verificados por el usuario con
+   `--project personal-tracker-e0783`. Commit y push de cierre.
+- Delta `experiences` completado: T-E01..T-E21 `done` en las dos tablas; QA 77/77 en `tests/experiences/` y 44/44 en regresión `tests/wishlist/`; auditoría T-E21 (#233) APPROVED tras 2 rondas (3 MINOR + 1 LOW en ronda 1, aplicados o descartados como falso positivo; ronda 2 PASS en AC-E15/AC-E16/AC-E18 y un escritor por fichero; 2 LOW de documentación resueltos en el cierre); issues #214-#234 cerradas.
+
+## Cambio «experiences-osm-map» — fronteras reales WGS84 (Natural Earth)
+
+A petición del usuario (02/12/2026): OSM-T01 generó `worldCountriesGeoJson.js`
+convirtiendo linealmente los trazados esquemáticos de `WORLD_MAP_PATHS`, de modo
+que las fronteras no encajan con las teselas reales de OpenStreetMap. Nueva
+tarea OSM-T10 (espejo en `openspec/changes/experiences-osm-map/tasks.md`)
+regenera el módulo con fronteras reales de Natural Earth en WGS84 `[lon, lat]`,
+manteniendo intacta la interfaz (`WORLD_COUNTRIES_GEO_JSON`, `iso_a2`
+mayúsculas, `Polygon`/`MultiPolygon`, paridad 1:1 con los 249 códigos de
+`WORLD_COUNTRIES`) y cerrando con OSM-T11 (QA `tests/experiences/*.test.mjs`,
+incluida la validación geométrica Q-E09) y OSM-T12 (auditoría del diff). Commit
+en `dev` con mensaje ASCII.
+
+| Task | Owner | Files | Spec refs | Depends | Done when (resumen BDD) | Status |
+|---|---|---|---|---|---|---|
+| OSM-T10 | devops | `js/experiences/worldCountriesGeoJson.js` | REQ-E18, §4.2, D-E18, Q-E09 | — | Script temporal de Node (fuera del repo, eliminado al terminar) descarga Natural Earth 110m (+50m como refuerzo) y regenera el módulo con geometrías WGS84 reales: `ISO_A2`/`ISO_A2_EH`/`ADM0_A3` con casos `-99` (FR, NO, AQ→ATA), coords a 3 decimales, anillos cerrados, lon/lat en `[-180, 180]`/`[-85, 85]`, códigos del catálogo ausentes en NE conservan su feature de respaldo; interfaz y paridad 1:1 intactas; UTF-8 sin BOM; `node --check` OK | done (~222 KB, 249 features en orden de catálogo: 174 de NE 110m, 62 de NE 50m y 13 fallback legacy —BQ, GI, GP, GF, BV, CX, CC, SJ, TK, UM, MQ, YT, RE—; 456 anillos cerrados, 3 decimales, lon [-180,180]/lat [-85,83.6]; FR/NO/AQ correctos, CYN/SOL/XK excluidos; `node --check` OK, sin BOM, issue #249) |
+| OSM-T11 | qa-engineer | (read-only + tests) | Q-E09 | OSM-T10 | `node --test --experimental-test-module-mocks "tests/experiences/*.test.mjs"` en verde, incluida la validación geométrica de `WORLD_COUNTRIES_GEO_JSON` | done (89/89 en verde; PASS explícito de «geometrías WGS84 válidas» Q-E09 en experiencesAtlas.test.mjs) |
+| OSM-T12 | code-reviewer | (read-only) `git diff` | REQ-E18, D-E18, Q-E09 | OSM-T11 | Auditoría del diff sin hallazgos abiertos (interfaz, paridad Q-E09, formatos) | done (1 fix LOW aplicado: filas reordenadas tras OSM-T09 en la tabla del delta; el MEDIUM de ejecutar la suite quedó cubierto por OSM-T11 89/89; artefactos `.probe.txt`/`firestore-debug.log` excluidos del commit) |
 
 ## Cambio «dlc-rawg-resolve» (DLCs por título) — delta en curso
 
@@ -1034,3 +1198,211 @@ citadas por ID (`rg "API-PX01" openspec/changes/proxy-unificado/`).
 | T-PX07 | tech-lead | `js/config.js` | SEC-PX04, SEC-PX07, REQ-PX08, REQ-PX11, NFR-PX02, AC-PX18, AC-PX21, AC-PX26 | T-PX06 | `DISCOGS_TOKEN` retirado del cliente; bloqueante de negocio resuelto: token comprometido en e57a2f9 revocado/rotado antes de desplegar (SEC-PX07); limpieza de historial anotada (BFG o rotación como mitigación); UTF-8 sin BOM | done (`DISCOGS_TOKEN`/`IGDB_PROXY_URL` ya ausentes de `js/` (0 apariciones, retirada de T-PX06); nota SEC-PX07/AC-PX26/REQ-PX11 junto a `PROXY_URL` (+8 líneas, solo comentario): token de `e57a2f9` comprometido, revocar/rotar ANTES de desplegar, valor nuevo solo vía `wrangler secret put DISCOGS_TOKEN`, BFG/filter-repo opcional con rotación como mitigación aceptada, sin imprimir el valor; exports y valores byte-idénticos (REM-PX01); AC-PX18 verificado en `vinylsApiClient.js` sin tocar el fichero; AC-PX21 UTF-8 sin BOM sin mojibake; code-reviewer APPROVED sin hallazgos; waiver: rotación real pendiente de confirmación del usuario antes del despliegue) |
 | T-PX08 | qa-engineer | `tests/vinyls/`, `tests/proxy/` | REQ-PX10, AC-PX19, AC-V01 | T-PX06, T-PX07 | Suites actualizadas y en verde sin red con fetch simulado (`mock.module`): tests que citaban `DISCOGS_TOKEN` migrados a `PROXY_URL` con cortocircuito `NO_TOKEN` antes de construir URL; pruebas de rutas Worker (health/login/owned/igdb/discogs) con dobles | done (doble de `js/config.js` en `tests/vinyls/helpers.mjs` migrado a `proxyUrl` con espejo `STEAM_PROXY_URL`, sin `DISCOGS_TOKEN`/`IGDB_PROXY_URL`; aserciones de Discogs sobre `{PROXY_URL}/discogs/...` sin cabecera `Authorization`; AC-V01 con 0 peticiones a Discogs y a PROXY_URL; suite nueva `tests/proxy/proxyWorker.test.mjs` 25 tests offline con fetch simulado (AC-PX02..AC-PX15) y reloj falso en AC-PX09; code-reviewer APPROVED tras 1 ronda de fixes (4 LOW); suites `tests/vinyls/` 93/93 y `tests/proxy/` 25/25 en verde; cero `DISCOGS_TOKEN` en tests/vinyls; UTF-8 sin BOM; waivers: paridad de T-PX02 (`rtime_last_played` date-only, `openid.identity`=`identifier_select` según AC-PX03) y errata 504 ⇒ 502 de NFR-PX01) |
 | T-PX09 | devops | `cloudflare/proxy/README.md` | NFR-PX06, NFR-PX07, SEC-PX01, AC-PX22, AC-PX27 | T-PX05 | README de despliegue: `wrangler deploy`, `wrangler secret put` de los 4 secretos (nombres, nunca valores), `ALLOWED_ORIGIN`, rotación e higiene de secretos; cero secretos en el árbol del repo (verificado con grep) | done |
+
+## Cambio «wishlist» (Lista de Deseos) — delta aprobado
+
+Fuente de verdad: `openspec/changes/wishlist/specs-delta.md` (namespace
+`*-W*`). Micro-tareas de 1–2 ficheros, un solo escritor por fichero,
+dependencias explícitas. Reflejo de `openspec/changes/wishlist/tasks.md`
+(T-W01..T-W15 `done`; solo queda la auditoría final T-W16).
+Specs citadas por ID
+(`rg "REQ-W01" openspec/changes/wishlist/`).
+T-W01/T-W07 comparten `js/wishlist/wishlistState.js`, T-W02/T-W04 comparten
+`js/wishlist/wishlistRepository.js` y T-W08/T-W09 comparten
+`js/wishlist/wishlistView.js`: en cadena, no en paralelo. Tras T-W03 son
+paralelizables T-W05, T-W06 y T-W10; T-W11 va tras T-W10 (reglas primero,
+índices después) y T-W04 tras T-W02. T-W16 (auditoría final,
+`code-reviewer`) cierra el delta sin issue propia. Ejecución de suites:
+`node --test --experimental-test-module-mocks "tests/wishlist/*.test.mjs"`
+(glob, incompatibilidad Windows/Node 24 de la forma de directorio).
+
+| Task | Owner | Files | Spec refs | Depends | Done when (resumen BDD) | Status |
+|---|---|---|---|---|---|---|
+| T-W01 | dev-backend | `js/wishlist/wishlistState.js` | REQ-W06, REQ-W07, REQ-W12, ALG-W01, ALG-W05, DB-W03, D-W05, D-W07 | — | Módulo puro con el contrato 4.2 exacto: `normalizeWishlistItem` (defaults, nunca `undefined`/`NaN`, `titleNormalized` NFD sin tildes), `filterWishlistItems` (estado/categoría/prioridad/query), `sortWishlistItems` (4 claves, nulos al final, collación es-ES), `computeWishlistStats` (sumas por `status` sobre `price != null`) y `deriveWishlistPrintSnapshot` (agrupado por categoría, `cat_other` al final, subtotal por sección); UTF-8 sin BOM | done (1 ronda de fixes: exports `STATUS_LABELS`/`PRIORITY_LABELS` es-ES añadidos según D-W07/UI-W02; review APPROVED tras la 1ª ronda de fixes de T-W02/T-W03; `node --check` OK; UTF-8 sin BOM) |
+| T-W02 | dev-backend | `js/wishlist/wishlistRepository.js` | REQ-W01, DB-W01, SEC-W03, ALG-W06, ALG-W07, D-W02 | — | Categorías en `users/{uid}/wishlist_categories` vía `js/firebase.js` con `SESSION_EXPIRED` sin sesión (patrón SEC-V03): `listWishlistCategories`, `seedWishlistCategories` idempotente con la tabla DB-W01 (solo crea las que falten), `upsertWishlistCategory` validando `^cat_[a-z0-9_]+$` con cero escrituras si falla y rechazo de id de sistema, `deleteWishlistCategory` solo `isSystem:false` reasignando a `cat_other` y `renameLegacyGamesCategory` (`cat_juegos` → `cat_games` en un `writeBatch`) | done (1 ronda de fixes (1 MAJOR + 1 MINOR): parámetro `uid` eliminado de todas las funciones —contrato 4.3 vs SEC-W03/SEC-V03, rutas siempre desde sesión con `SESSION_EXPIRED`— y `updatedAt` de reasignaciones vía `serverTimestamp()` de `js/firebase.js` (DB-W01); re-review APPROVED con 2 MINOR anotados (Timestamp vs ISO en T-W12; nota de montaje fallido en T-W08); `node --check` OK; UTF-8 sin BOM) |
+| T-W03 | dev-frontend | `index.html`, `js/app.js` | REQ-W10, REQ-D2 (MOD), REQ-D3 (MOD), UI-W01, AC-W14 | — | Botón `#nav-wishlist` «Lista de deseos» en `#app-nav` (patrón `nav-vinyls`: `type="button"`, `aria-expanded`, `aria-controls`) y esqueleto completo de `#wishlist-section` con todos los IDs estables de UI-W01, los 2 `<dialog>` y el `<link>` a `css/wishlist.css`; en `js/app.js` alternancia excluyente con las 5 categorías previas y `#app-empty` oculto/restaurado; UTF-8 sin BOM | done (1 ronda de fixes (1 MAJOR): cableado completo de `#nav-wishlist` en `js/app.js` —rama `wishlist` en `setActiveSection`, `aria-expanded` en los 6 botones, `#app-empty` con texto intacto, import dinámico de `wishlistView.js` con `.catch` silencioso y reintento (el fichero no existe hasta T-W08)—; probe ad-hoc en temp: toggle excluyente, contadores mount/unmount y 0 errores de consola; 39 IDs wishlist únicos; `tests/vinyls/ac-v24-nav-vinyls.test.mjs` 7/7 sin regresiones; `node --check` OK; UTF-8 sin BOM) |
+| T-W04 | dev-backend | `js/wishlist/wishlistRepository.js` | REQ-W02, REQ-W04, REQ-W05, REQ-W11, DB-W01, DB-W03, ALG-W02, ALG-W03, D-W01, D-W03 | T-W02 | Ítems: `listWishlistItems` (lectura tolerante + `normalizeWishlistItem`), `add/update/deleteWishlistItem` con defectos de DB-W01 y `updatedAt` en cada escritura, `importPendingFromLibraries` (ALG-W02: consultas `ownershipStatus=="wishlist"`/`owned==false`, dedupe por `sourceLibrary`+`sourceId`, lotes ≤ 400) y `markWishlistItemPurchased` (ALG-W03: idempotente, `getDoc` previo, `updateDoc` solo de los campos decididos + `updatedAt`, `targetAlreadyOwned` sin escrituras) | done (1 ronda de fixes (1 MINOR, DB-W01): docs importados con título en blanco se saltan sin placeholder, contados en `perLibrary[library].skipped`, dedupe/idempotencia ALG-W02 intactos (`seen` poblado antes del check y solo con docs escritos); re-review APPROVED; `node --check` OK; UTF-8 sin BOM) |
+| T-W05 | dev-frontend | `js/wishlist/wishlistSearch.js` | REQ-W03, ALG-W04, D-W04, D-W06, Q-W01 | — | `searchWishlistCatalogs(query)` sin red propia: importa `searchVinyls`, `searchGames`/`searchRawgGames` y `searchBooks` y ejecuta `Promise.allSettled` (Q-W01: adaptar firmas solo aquí si difieren); `< 2` caracteres ⇒ `[]` sin red; mapeo a `WishlistCatalogSuggestion` (`library`, `externalId`, `title`, `subtitle`, `coverUrl`, `catalogUrl`); rechazos omitidos sin error rompiente | done (`searchWishlistCatalogs` con `Promise.allSettled` sobre los 3 clientes vía namespace imports (tolera `searchGames`/`searchRawgGames`, Q-W01), `< 2` caracteres ⇒ `[]` con 0 red, mapeo por campos reales de cada cliente (vinilos `mbid ?? discogsReleaseId`/artista, juegos RAWG `id`/plataformas/`rawgUrl`, libros work key ?? GB id ?? ISBN/autores), items sin título omitidos, `coverUrl`/`catalogUrl` `null` si faltan; extras para la vista: `groupWishlistCatalogSuggestions` y `WISHLIST_LIBRARY_LABELS` es-ES (UI-W04); sin `fetch`/caché propia (D-W04, D-W06); review APPROVED sin hallazgos; `node --check` OK; UTF-8 sin BOM) |
+| T-W06 | dev-frontend | `css/wishlist.css` | REQ-W08, REQ-W12, UI-W02, UI-W05, UI-W06, AC-W12 | — | Estilos de `#wishlist-section` (grid de tarjetas, badges de categoría/prioridad/estado, diálogos, placeholder de portada con `onerror`) y bloque `@media print` completo: ocultar `#app-nav`, topbar, controles y acciones; listado en columnas por categoría con subtotales y fecha de generación | done (1 ronda de fixes (2 HIGH + 4 MED + 2 LOW de code-reviewer: grid duplicado en impresión, portada suelta impresa, `#wishlist-summary`/título ocultos, fecha/subtotales del fallback con `data-generated`/`data-category`/`data-subtotal`, naming canónico `wishlist-card-*`, `@page` y `:focus-visible`). Re-review APPROVED; 138/138 llaves; UTF-8 sin BOM; shell intacto) |
+| T-W07 | dev-backend | `js/wishlist/wishlistState.js` | REQ-W11, AC-W05, AC-W10, AC-W11, AC-W15 | T-W01 | Cierre de la cadena del estado: casos límite documentados en el mismo módulo (colección vacía, `price:null` en el orden, prioridad como orden interno `high > normal > low`, snapshot sin secciones vacías) tras integrar los ajustes de T-W13 | done (comportamiento ya correcto, verificado con probes; cierre documentado en el propio módulo; API de T-W01 intacta; 1 ronda de fixes (1 LOW: cabecera reformulada a «supports», cierre vía suite T-W13 pendiente); review APPROVED; `node --check` OK; UTF-8 sin BOM) |
+| T-W08 | dev-frontend | `js/wishlist/wishlistView.js` | REQ-W02, REQ-W03, REQ-W06, REQ-W07, REQ-W10, UI-W02, UI-W03, UI-W04, UI-W06, D-W06, AC-W04, AC-W05, AC-W06, AC-W10, AC-W11, AC-W14 | T-W03, T-W05 | Orquestador base: render de tarjetas y diálogos, alta/edición/borrado contra el repo, búsqueda instantánea (debounce 300 ms, D-W06) y modo catálogo con resultados agrupados por biblioteca y alta prellenada, filtros combinables + 4 órdenes y resumen `#wishlist-summary` con `Intl es-ES EUR` | done (1595 líneas; `mountWishlist`/`unmountWishlist` patrón vinyls; diálogo de ítem con alta/edición/borrado (AC-W04); debounce 300 ms D-W06; catálogo agrupado con `WISHLIST_LIBRARY_LABELS` y alta prellenada (AC-W06); filtros combinables + 4 órdenes (AC-W10); resumen Intl es-ES EUR exacto (AC-W11); stubs inertes TODO(T-W09), sin `window.print`. 2 rondas de fixes (4 LOW de code-reviewer: prefill `catalogUrl`, lista oculta en modo catálogo, panel catálogo oculto al desmontar, búsqueda limpia al desmontar). qa smoke AC-W04/W05/W06/W10/W11/W14 PASS. `node --check` OK; UTF-8 sin BOM) |
+| T-W09 | dev-frontend | `js/wishlist/wishlistView.js` | REQ-W01, REQ-W05, REQ-W08, UI-W05, ALG-W03, ALG-W05, D-W02, AC-W01, AC-W03, AC-W08, AC-W09, AC-W12 | T-W04, T-W06, T-W08 | Cierre de la vista: `#wishlist-manage-categories` (listar, alta con slug validado, borrado solo de personalizadas), `#wishlist-import` (importación inversa con recuento en español), acción «Comprado» con promoción idempotente y feedback en español, y `#wishlist-print` que llama a `window.print()` sobre el snapshot puro | done (2 rondas de fixes: afterprint limpia `body.has-print` (UI-W05), guards `viewToken` mount/unmount (ALG-W03/AC-W07), llamadas redundantes eliminadas (REQ-W01), `pattern` de index.html alineado (AC-W02), guard anti doble clic (AC-W01) y `generatedAt` estable (UI-W05); qa: `tests/wishlist/` 44/44 con `t-w09-wishlist-view.test.mjs` 11/11, AC-W01/W03/W08/W09/W12 PASS; re-review APPROVED; `node --check` OK; UTF-8 sin BOM) |
+| T-W10 | devops | `firestore.rules` | REQ-W09, SEC-W01, SEC-W02, REQ-F2 (MOD), AC-W13 | — | Añade `match /wishlist_items/{itemId}` y `match /wishlist_categories/{categoryId}` dentro del match de usuario con la helper existente `allow read, write: if isAllowedUser() && isOwner(userId);` sin funciones `isValid*()`; el legado `match /wishlist/{itemId}` y todos los matches y funciones previos quedan intactos; publicación manual anotada (patrón T-V14) | done (matches `wishlist_items/{itemId}` y `wishlist_categories/{categoryId}` dentro de `match /users/{userId}` con la helper exacta `isAllowedUser() && isOwner(userId)`, sin `isValid*`; legado `/wishlist/{itemId}` y matches/funciones previos byte a byte intactos; comentario de publicación manual patrón T-V14; llaves 86/86; dry-run con waiver «No currently active project»; UTF-8 sin BOM; review APPROVED sin hallazgos) |
+| T-W11 | devops | `firestore.indexes.json` | REQ-F2 (MOD), DB-W02, Q-W02 | T-W10 | Los 4 índices compuestos de DB-W02 con `collectionGroup:"wishlist_items"` añadidos con la estructura existente preservada y sin redundantes; publicación manual anotada (patrón T-V15) | done (4 índices exactos: status ASC+addedAt DESC, categoryId ASC+addedAt DESC, status ASC+price DESC, categoryId ASC+priority DESC; tras el fix de despliegue del 01/12/2026 (la API rechaza índices con doble CONTAINS), el total real es 29 índices —33 previos menos 8 con doble CONTAINS— + 3 fieldOverrides intactos, sin duplicados; JSON validado con parse; UTF-8 sin BOM; despliegue real ejecutado por el usuario con --project personal-tracker-e0783; review APPROVED) |
+| T-W12 | qa-engineer | `tests/wishlist/wishlistRepository.test.mjs`, `tests/wishlist/helpers.mjs` | AC-W01, AC-W02, AC-W03, AC-W04, AC-W07, AC-W08, AC-W09, AC-W13 | T-W04 | Suites con `node --test` + `mock.module` (patrón `tests/vinyls/`): seed idempotente con 0 escrituras en la 2ª pasada, validación de slug sin escrituras, rename `cat_juegos` → `cat_games` migrando ítems, CRUD con defectos de DB-W01, importación inversa (6 creados / 0 en la 2ª) y promoción idempotente en las 3 bibliotecas con los campos exactos de ALG-W03 | done (helpers con doble Firestore en memoria + `mock.module` de `js/firebase.js`; 10 tests: seed 10 categorías es con 0 escrituras en 2ª pasada (AC-W01), slug válido/inválido sin escrituras (AC-W02), rename con 3 ítems migrados y no-op en 2ª (AC-W03), CRUD + defectos DB-W01 (AC-W04), importación 6/0 y 6 saltados (AC-W07/W08), promoción vinilo con campos exactos de ALG-W03 (AC-W08), no-op 2ª marca `backlog`/`to_read` (AC-W09), 3 bibliotecas + owner-scope + `SESSION_EXPIRED` (AC-W13); suite glob `tests/wishlist/` 20/20 en verde; `node --check` OK; UTF-8 sin BOM; review APPROVED) |
+| T-W13 | qa-engineer | `tests/wishlist/wishlistState.test.mjs` | AC-W05, AC-W10, AC-W11, AC-W15 | T-W01 | Suite del módulo puro: normalización de docs parciales sin `NaN`, filtros combinables, orden con nulos al final, stats exactas «3 pendientes · 30,00 € pendientes · 1 comprados · 5,00 € en total» y snapshot de impresión con `cat_other` al final; los fallos vuelven a T-W01 → T-W07 | done (10/10 en verde sin red: normalización parcial sin undefined/NaN, defectos EUR/`cat_other`/`normal`/`pending`, precios con coma ⇒ null (AC-W05); filtros AND, `price:null` al final, collación es-ES (AC-W10); stats literales exactas con U+00A0/U+00B7 (AC-W11); snapshot `cat_other` al final sin secciones vacías (AC-W15); `node --check` OK; UTF-8 sin BOM; review APPROVED) |
+| T-W14 | qa-engineer | `tests/wishlist/wishlistSearch.test.mjs` | AC-W06, REQ-W11, Q-W01 | T-W05 | Suite del adaptador con `mock.module` de los 3 clientes: `< 2` caracteres sin red, agregación paralela, degradación cuando una biblioteca rechaza y mapeo de sugerencias con `catalogUrl` | done (6/6 en verde con `mock.module` de los 3 clientes + registro de fetch: `<2` caracteres ⇒ 0 peticiones, agregación paralela con barrera de deadlock, AC-W06 con libros rechazados ⇒ vinilos+juegos conservados y 0 `console.error`, mapeo completo con `catalogUrl` por biblioteca, Q-W01 `searchGames` preferido y fallback `searchRawgGames` vía `restore()`+re-mock; glob `tests/wishlist/` 33/33; `node --check` OK; UTF-8 sin BOM; review APPROVED con 3 LOW + 2 INFO no bloqueantes) |
+| T-W15 | qa-engineer | `tests/wishlist/ac-w14-nav-wishlist.test.mjs` | AC-W14, REQ-D2 (MOD), REQ-D3 (MOD) | T-W08 | Suite de navegación (patrón `ac-v24-nav-vinyls.test.mjs`): `#nav-wishlist` presente con «Lista de deseos», sección excluyente, `#app-empty` oculto y sin imports rotos | done (7/7 en verde: «Lista de deseos» en `#nav-wishlist`, toggle excluyente de las 5 secciones previas, `#app-empty` oculto/restaurado con texto intacto, `aria-expanded` sincronizado, contadores mount/unmount y 0 errores de consola; glob `tests/wishlist/` 33/33; `node --check` OK; UTF-8 sin BOM; review APPROVED) |
+
+## Estado (wishlist)
+
+- T-W11 (#209), T-W12 (#210) y T-W13 (#211) completadas (ficheros disjuntos),
+  revisadas por `code-reviewer` APPROVED sin hallazgos de bloqueo (INFO: el
+  doble de Firestore ignora `orderBy`, índices de DB-W02 no testeables en
+  local, Q-W02). Suites `tests/wishlist/` 20/20 en verde (repository 10 +
+  state 10). Issues cerradas; sin dependientes liberados (T-W09 depende de
+  T-W04/T-W06/T-W08, ya cerradas; T-W16 espera al resto del delta). Commit
+  local sin `git push`.
+- T-W14 (#212) y T-W15 (#213) completadas en paralelo (ficheros disjuntos):
+  `tests/wishlist/wishlistSearch.test.mjs` (6/6: `<2` caracteres sin red,
+  agregación paralela, degradación AC-W06, mapeo con `catalogUrl`, Q-W01
+  `searchGames`/fallback `searchRawgGames`) y
+  `tests/wishlist/ac-w14-nav-wishlist.test.mjs` (7/7: «Lista de deseos»,
+  toggle excluyente, `#app-empty`, `aria-expanded`, 0 errores de consola;
+  filtro de `ExperimentalWarning` de Node en la captura). Glob
+  `tests/wishlist/` 33/33 en verde; `node --check` OK; UTF-8 sin BOM;
+  code-reviewer APPROVED (3 LOW + 2 INFO no bloqueantes: registro `after`
+  antes del import, filtro de ruido acotado). Commit 519cccb local sin
+  `git push`. Cerradas; sin dependientes liberados (T-W09 depende de
+  T-W04/T-W06/T-W08, ya cerradas; T-W16 espera a T-W09).
+- T-W04 (#205), T-W05 (#202) y T-W10 (#204) completadas en paralelo (ficheros
+  disjuntos), revisadas por `code-reviewer` (T-W04: 1 ronda de fixes, 1 MINOR
+  DB-W01; T-W05 y T-W10 APPROVED sin hallazgos) y cerradas. Liberadas con
+  etiqueta `ready`: T-W08 (#207, por T-W03+T-W05), T-W11 (#209, por T-W10),
+  T-W12 (#210, por T-W04) y T-W14 (#212, por T-W05). Quedan `ready`: T-W06
+  (#203), T-W07 (#206), T-W08, T-W11, T-W12 y T-W14. Commit local sin
+  `git push` a petición del usuario.
+- T-W09 (#208) completada: cierre de la vista en `js/wishlist/wishlistView.js`
+  (stubs TODO(T-W09) sustituidos): `#wishlist-manage-categories` con seed
+  idempotente (AC-W01), alta con slug `^cat_[a-z0-9_]+$` y cero escrituras si
+  falla (AC-W02), borrado solo de personalizadas con confirmación y guard
+  anti doble clic; `#wishlist-import` con recuento es y guarda de ocupado;
+  acción «Comprado» idempotente vía `markWishlistItemPurchased`
+  (`targetAlreadyOwned` sin escrituras, AC-W08/W09); `#wishlist-print` con
+  `deriveWishlistPrintSnapshot`, hoja `.wishlist-print`, `generatedAt`
+  estable y `window.print()` con limpieza en `afterprint` (AC-W12, UI-W05).
+  2 rondas de fixes de code-reviewer (2 MEDIUM: afterprint + guards
+  `viewToken`; 4 LOW: llamadas redundantes, `pattern` de index.html alineado
+  a 3/6 hex, guard de borrado y fecha de impresión estable). Re-review
+  APPROVED. qa: nuevo `tests/wishlist/t-w09-wishlist-view.test.mjs` 11/11
+  (patrón helpers + mock.module + DOM falso) y glob `tests/wishlist/` 44/44
+  en verde; AC-W01/W03/W08/W09/W12 PASS. `node --check` OK; UTF-8 sin BOM.
+  Cerrada; queda solo la auditoría final T-W16 del delta (sin issue propia).
+  Commit local sin `git push` a petición del usuario.
+
+## Cambio «experiences» (Experiencias, Viajes y Conciertos) — delta aprobado
+
+Fuente de verdad: `openspec/changes/experiences/specs-delta.md` (namespace
+`*-E*`). Micro-tareas de 1–2 ficheros, un solo escritor por fichero,
+dependencias explícitas. Reflejo de `openspec/changes/experiences/tasks.md`
+(T-E01..T-E21, todas done; delta completo). Specs citadas por ID
+(`rg "REQ-E01" openspec/changes/experiences/`).
+T-E04→T-E05 comparten `js/experiences/experiencesRepository.js` y
+T-E08→T-E09→T-E10 comparten `js/experiences/experiencesView.js`: en cadena,
+no en paralelo. Ejecución de suites:
+`node --test --experimental-test-module-mocks "tests/experiences/*.test.mjs"`
+(glob, incompatibilidad Windows/Node 24 de la forma de directorio).
+Publicación de reglas e índices manual en Firebase console tras T-E11 y
+T-E12 (REQ-F2 MODIFIED).
+
+| Task | Owner | Files | Spec refs | Depends | Done when (resumen BDD) | Status |
+|---|---|---|---|---|---|---|
+| T-E01 | dev-backend | `js/experiences/experiencesState.js` | REQ-E09, REQ-E12, ALG-E01, ALG-E05..ALG-E09, DB-E03, D-E09 | — | Módulo puro con el contrato 4.2 exacto: `normalizeExperience`/`normalizeExperienceCategory` con todos los defectos de ALG-E01 (nunca `undefined`/`NaN`, tolerancia legado `done`/`date`/`description`), `computeDaysCount` inclusive (`end < start` ⇒ null), `isValidCategorySlug` (`^cat_[a-z0-9_]+$`), `filterExperiences` (estado/categoría/ticketStatus/query NFD sin tildes), `sortExperiences` (4 claves, nulos al final, collator es-ES, defecto recent/desc), `computeExperienceStats` (ALG-E06), `getVisitedCountryCodes`, `deriveCountrySummaries`, `computeRoulettePool` y `pickRandomExperience` con `random` inyectable | done (code-reviewer APPROVED; qa: 11/11 exports del contrato 4.2, fechas inclusive, `end < start` ⇒ null, ruleta con `random` 0/0.999, UTF-8 sin BOM; import cruzado de `WORLD_COUNTRY_COUNT` con T-E02) |
+| T-E02 | dev-backend | `js/experiences/worldCountriesData.js` | REQ-E06, D-E04, ALG-E08 | — | Datos puros sin red según el contrato 4.5: `WORLD_COUNTRIES` (~249 ISO-2 con `nameEs` en español acentuado y `flagUrl` flagcdn), `WORLD_COUNTRY_COUNT`, `WORLD_MAP_PATHS` (paths SVG por código), `getCountry` y `flagUrl`; sin dependencias ni build step, UTF-8 sin BOM | done (249 entradas ISO-2, paths SVG simplificados equirectangulares 1000×500 con fallback para microterritorios; qa: BOM/tildes PASS, `node --check` OK) |
+| T-E03 | dev-frontend | `index.html`, `js/app.js` | REQ-E09, REQ-D2 (MOD), REQ-D3 (MOD), UI-E01, UI-E02, UI-E06, AC-E13 | — | Botón `#nav-experiences` «Experiencias» (`aria-expanded`/`aria-controls`), `#experiences-roulette-open` «Modo Ruleta» en el topbar y esqueleto completo de `#experiences-section` (pestañas Lista/Mapa y Países, IDs de UI-E01, 4 `<dialog>`, link a `css/experiences.css`); en `js/app.js` alternancia excluyente con las 6 secciones previas, `#app-empty` oculto/restaurado y visibilidad del botón de ruleta | done (16 IDs de UI-E01, 4 `<dialog>`, pestañas Lista/«Mapa y Países»; `js/app.js` con patrón wishlist: import dinámico con `catch` silencioso; qa: 0 IDs duplicados, `<meta charset>` primera etiqueta; waiver: `css/experiences.css` y `experiencesView.js` llegan con T-E07/T-E08) |
+| T-E04 | dev-backend | `js/experiences/experiencesRepository.js` | REQ-E01, REQ-E10, DB-E01, SEC-E03, ALG-E04, D-E01, D-E02 | — | Bloque Categorías del contrato 4.3: rutas `users/{uid}/experience_categories/{categoryId}` con `SESSION_EXPIRED` sin sesión (patrón SEC-V03); `seedExperienceCategories` idempotente con las 6 de DB-E01 (tildes exactas D-E02, 2ª pasada ⇒ 0 escrituras), `upsertExperienceCategory` validando slug sin escrituras si falla y rechazando ids de sistema, `renameExperienceCategory` y `deleteExperienceCategory` solo `isSystem:false` reasignando en `writeBatch` a `cat_challenges_other` con recuento | done (code-reviewer APPROVED; qa: tildes exactas D-E02, BOM 0, exports 4.3 completos; 1 ronda de fixes: reasignación por lotes ≤400 con recuento total, patrón booksRepository) |
+| T-E05 | dev-backend | `js/experiences/experiencesRepository.js` | REQ-E02..REQ-E05, DB-E01..DB-E03, ALG-E01, ALG-E05, ALG-E07, ALG-E10, D-E03, D-E05, D-E06, D-E08, D-E09, D-E10, D-E11 | T-E04 | Bloque Experiencias del contrato 4.3: `listExperiences` híbrido ALG-E05 (solo las 3 consultas servidor de DB-E02), CRUD con defectos de DB-E01 y `modalType` denormalizado, `updatedAt` en cada escritura, validación rating 1-10 y Data URL ≤ 120·1024 bytes con rechazo en español (D-E10), `migrateLegacyExperiences` idempotente no destructivo (ALG-E10/D-E11) y `setExperienceStatus` (ALG-E07: reverso attended→ticket_bought, limpieza de rating según isRepeatable, invariante done⇒attended, no-op idempotente) | done (code-reviewer APPROVED tras 1 ronda: rating persistido solo con status done + rating heredado si isRepeatable:true (D-E05) y Data URL base64 validada múltiplo de 4 con rechazo es antes de escritura; smoke 10/10 con Firestore en memoria, node --check OK, UTF-8 sin BOM; bloque Categorías de T-E04 intacto) |
+| T-E06 | dev-frontend | `js/experiences/experiencesApiClient.js` | REQ-E03, REQ-E04, API-E01, API-E02, ALG-E02, ALG-E03, D-E07, Q-E01 | — | Contrato 4.4 exacto: `searchCities` Open-Meteo (`?name=…&count=6&language=es&format=json`, AbortSignal 8 s, `country_code` a mayúsculas, error tipado `GEOCODING_UNAVAILABLE` ⇒ fallback manual) + `toTravelData`; `searchArtists` vía `discogsBaseUrl()` reimportado de `js/vinyls/vinylsApiClient.js` (`type=artist&q=…`, filtro type=artist, máx. 8 dedupe, degradación a []) y `buildManualArtist`; `query < 2` ⇒ [] sin red; sin tocar `js/vinyls/*` ni `js/config.js` | done (code-reviewer APPROVED; qa: smoke 8/8 con fetch simulado — query<2 ⇒ [] con 0 fetch, GEOCODING_UNAVAILABLE tipado, filtro/dedupe/máx 8 y degradación a [] —; `node --check` OK; BOM 0; waiver LOW: lat/lon no numéricos ⇒ null defensivo) |
+| T-E07 | dev-frontend | `css/experiences.css` | REQ-E12, UI-E01, UI-E03, UI-E06, UI-E07, UI-E09, AC-E08, AC-E12 | T-E03 | Estilos namespaced de `#experiences-section` (grid de tarjetas, badges categoría/estado/entrada, pestañas, diálogos, placeholder de foto con `onerror`), mapa SVG (`.is-visited` resaltado, path atenuado), atlas `.flag--unvisited` (`grayscale(100%); opacity 0.45`) y `.flag--visited`, ruleta `.roulette--spinning` (~1.2 s) y `@media (prefers-reduced-motion: reduce)` que anula animaciones | done (code-reviewer APPROVED tras 1 ronda: selector scoped bajo `.experiences-dialog--roulette` y contraste real del trazo del mapa 3,2:1 con token `#756d61`; postcss parse limpio, 0 selectores globales, braces 126/126, UTF-8 sin BOM) |
+| T-E08 | dev-frontend | `js/experiences/experiencesView.js` | REQ-E02..REQ-E05, REQ-E09, UI-E03, UI-E04, UI-E05, ALG-E05, D-E08, AC-E03..AC-E07, AC-E14 | T-E03, T-E05, T-E06 | Orquestador base: mount/unmount con guard `viewToken`, tarjetas y filtros combinables (debounce 300 ms) + 4 órdenes, gestión de categorías (UI-E05) y los 3 formularios de `#experience-dialog` por `modalType` con búsqueda de ciudades (fallback manual) y de artistas (chips + manual), validaciones en español, alta/edición/borrado y transiciones de estado contra el repo | done (trabajo existente en el árbol sin commitear; verificado y sincronizado: orquestador de 3442 líneas con guard `viewToken`, 3 debouncers cancelados en unmount, 6 scopes dispuestos, filtros combinables ALG-E05 con debounce 300 ms y 4 órdenes, UI-E05 con slug readOnly y delete deshabilitado en filas de sistema, UI-E04 conmutada por `modalType`, 25 validaciones es-ES pre-escritura, stubs inertes TODO(T-E09)/TODO(T-E10); qa 7/7 PASS — node --check, sin BOM/mojibake, 23/23 imports, 39/39 IDs, suite tests/experiences/ 48/48; code-reviewer APPROVED sin rondas de fix, 2 LOW anotados: reasignación de slug secuencial 3127 y fallback de tamaño de Data URL 2543) |
+| T-E09 | dev-frontend | `js/experiences/experiencesView.js` | REQ-E06, REQ-E07, UI-E06, UI-E07, UI-E08, UI-E10, ALG-E06, ALG-E08, D-E04, AC-E08..AC-E11 | T-E02, T-E08 | Cierre del mapa: pestaña «Mapa y Países», render de `WORLD_MAP_PATHS` con clases visitado/no visitado, atlas con búsqueda y filtro Todos/Visitados/Pendientes, `#experiences-country-dialog` (bandera a color, recuentos, ciudades, días, gasto y lista clicable que abre la edición) y panel `#experiences-stats` con los dos bloques de UI-E10 en Intl es-ES | done (mapa `WORLD_MAP_PATHS` con `.is-visited`/`aria-disabled`, atlas con búsqueda 300 ms + filtro «Todos/Visitados/Pendientes», diálogo de país con recuentos/ciudades/días/gasto Intl es-ES y lista clicable que abre la edición, stats por eje travel/conciertos con «—» solo en top país/artista; limpieza en unmount del debounce y del SVG/flags; 1 ronda de fixes: 1 MEDIUM de gating por eje de UI-E10 + 1 LOW de estado muerto `openCountryCode` eliminado; re-review APPROVED; suite tests/experiences/ 48/48) |
+| T-E10 | dev-frontend | `js/experiences/experiencesView.js` | REQ-E08, UI-E02, UI-E09, ALG-E09, AC-E12 | T-E08 | Modo Ruleta: visibilidad del botón del topbar, `#experiences-roulette-dialog` con filtro de categoría y presupuesto máximo, animación ~1.2 s respetando `prefers-reduced-motion` (resultado inmediato sin animación), pool de pendientes, resultado con «Volver a girar» (re-pick determinista excluyendo el actual), «Ver / Editar» y «Marcar como realizada» (refresca lista/stats/mapa); mensaje es sin pendientes | done (pool vía `computeRoulettePool`/`pickRandomExperience` con random privado inyectado por parámetro ALG-E09; spin 1200 ms con token guard y reduced-motion inmediato; «Volver a girar» excluye el actual; «Marcar como realizada» vía `setExperienceStatus` con refresco; mensaje vacío verbatim; disposal en mount/unmount con `cancelRouletteSpin`; 2 rondas de fixes: 1 MAJOR re-habilitación de `roulette-done` + 4 MINOR de timer/export/stale result; re-review APPROVED; qa 10/10 PASS, suite tests/experiences/ 48/48; ronda extra (revisión de cierre 01/12): 2 LOW — parseo de presupuesto es-ES («1.234,56» ⇒ 1234,56) y reset `rouletteCurrent` al cambiar categoría/presupuesto; re-review APPROVED) |
+| T-E11 | devops | `firestore.rules` | REQ-E10, SEC-E01, SEC-E02, REQ-F2 (MOD), D-E11, AC-E15 | — | Verifica byte a byte intacto el match preexistente `match /experiences/{itemId}` (`firestore.rules:302`, esquema legado) y añade únicamente `match /experience_categories/{categoryId}` con `allow read, write: if isAllowedUser() && isOwner(userId);` sin `isValid*()`; matches y funciones previos intactos; publicación manual anotada (patrón T-V14) | done (code-reviewer APPROVED; qa: inserción pura +14/−0, `:302` intacto, 29→30 matches, 0 `isValid*()` nuevos, llaves 90/90, BOM 0; waiver dry-run sin proyecto activo, patrón T-V14) |
+| T-E12 | devops | `firestore.indexes.json` | REQ-F2 (MOD), DB-E02, Q-E02, AC-E16 | T-E11 | Los 3 índices compuestos de DB-E02 con `collectionGroup:"experiences"` (status+categoryId, status+startDate DESC, categoryId+startDate DESC) sin duplicados, estructura existente preservada, JSON validado; publicación manual anotada (patrón T-V15) | done (3 índices DB-E02 añadidos, 29→32 sin duplicados ni doble CONTAINS, 3 fieldOverrides intactos; JSON validado; waiver dry-run/publicación sin proyecto Firebase activo, patrón T-V15; issue #224 verificada y cerrada (01/12/2026), liberadas #225 (T-E13) y #228 (T-E16)) |
+| T-E13 | qa-engineer | `tests/experiences/helpers.mjs` | REQ-E11, Q-E03 | T-E05 | Doble Firestore en memoria + `mock.module` de `js/firebase.js` (patrón `tests/wishlist/helpers.mjs`): store por usuario, `writeBatch`, contadores de escritura para probar la idempotencia del seed y sesión ausente ⇒ `SESSION_EXPIRED` | done (helpers 622 líneas: 15 nombres de `firebase.js` mockeados, store por usuario con `writeBatch` atómico, contadores de escritura, `orderBy` excluyente, `simulateMissingSession` ⇒ `SESSION_EXPIRED`; suite `tests/experiences/` 23/23 en verde; 1 ronda de fixes; re-review APPROVED; UTF-8 sin BOM; issue #225 cerrada, liberada #227 (T-E15)) |
+| T-E14 | qa-engineer | `tests/experiences/experiencesState.test.mjs` | REQ-E11, AC-E01, AC-E06, AC-E10, AC-E11, AC-E12, AC-E14 | T-E01 | Suite del módulo puro sin red: normalización parcial sin `undefined`/`NaN` con defectos DB-E01, `computeDaysCount` inclusive y `end < start` ⇒ null, filtros combinables + query NFD, 4 órdenes con nulos al final y collator es-ES, stats de viajes (AC-E10) y conciertos con desglose de entradas (AC-E11), `deriveCountrySummaries`, pool por presupuesto y `pickRandomExperience` con `random` inyectable | done (suite pura sin red 23/23 en verde con `node --test --experimental-test-module-mocks "tests/experiences/*.test.mjs"`; 1 fix de aserción: totalDays 8 inclusive; cobertura AC-E01/E06/E09-base/E10/E11/E12/E14; UTF-8 sin BOM) |
+| T-E15 | qa-engineer | `tests/experiences/experiencesRepository.test.mjs` | REQ-E11, AC-E01, AC-E02, AC-E07, AC-E15, AC-E19 | T-E05, T-E13 | Suite con `node --test` + `mock.module`: seed idempotente (6 categorías acentuadas, 0 escrituras en 2ª pasada), slug válido/inválido sin escrituras, rechazo de borrado de sistema, borrado reasignando 2 experiencias a `cat_challenges_other`, CRUD con defectos, validación rating/Data URL sin escrituras, `setExperienceStatus` (isRepeatable, done⇒attended, reverso attended→ticket_bought, no-op), `migrateLegacyExperiences` (AC-E19) y `SESSION_EXPIRED` | done (trabajo existente en el árbol sin commitear; verificado y sincronizado: suite 35/35 en verde con `node --test --experimental-test-module-mocks "tests/experiences/*.test.mjs"`; cobertura AC-E01/E02/E07/E15/E19 (base64 122880 límite inclusive, malformado %4 ⇒ 0 escrituras, AC-E15 11 puntos de entrada, AC-E19 con baseline y guard); UTF-8 sin BOM; code-reviewer APPROVED sin hallazgos; issue #227 cerrada) |
+| T-E16 | qa-engineer | `tests/experiences/experiencesApiClient.test.mjs` | REQ-E11, AC-E04, AC-E05, Q-E01, Q-E03 | T-E06 | Suite con `globalThis.fetch` simulado: `searchCities` mapea Open-Meteo con `country_code` a mayúsculas, `query < 2` sin red, rechazo/timeout ⇒ `GEOCODING_UNAVAILABLE`, `searchArtists` filtra type=artist y dedupe, degradación a [] con proxy caído, sin config ⇒ sin petición y `buildManualArtist` con `source:"manual"` | done (suite nueva 13/13; glob `tests/experiences/` 48/48 en verde; fetch simulado con save/restore y mock timers (Q-E03), firmas reales de `discogsBaseUrl`/`isDiscogsConfigured` (Q-E01); AC-E04 con `toTravelData` directa tras 1 ronda de fixes (1 MEDIUM); AC-E05 con dedupe/degradación/0 peticiones sin config; UTF-8 sin BOM; code-reviewer APPROVED; issue #228 cerrada) |
+| T-E17 | qa-engineer | `tests/experiences/ac-e13-nav-experiences.test.mjs` | REQ-E11, AC-E13, REQ-D2 (MOD), REQ-D3 (MOD) | T-E08 | Suite de navegación (patrón `ac-w14-nav-wishlist.test.mjs`): `#nav-experiences` presente con «Experiencias», sección excluyente con las 6 previas, `#app-empty` oculto, botón «Modo Ruleta» en el topbar y sin imports rotos | done (7/7 en verde: exclusividad con las 6 secciones previas, `#app-empty` restaurado con texto intacto, `aria-expanded` sincronizado, `#experiences-roulette-open` «Modo Ruleta» presente, exclusividad cruzada con `#nav-movies` y 0 errores de consola; 1 ronda de fixes (2 LOW: anclaje en el `<button` real y filtro de ruido solo para mensajes con prefijo `ExperimentalWarning:`); code-reviewer APPROVED) |
+| T-E18 | qa-engineer | `tests/experiences/experiencesAtlas.test.mjs` | REQ-E11, AC-E08, AC-E09, AC-E10, AC-E11 | T-E09 | Suite del atlas y estadísticas sin DOM real de mapa: códigos visitados derivados de viajes `done` (mayúsculas, dedupe), clases coherentes con `WORLD_COUNTRIES`/`WORLD_MAP_PATHS`, resumen de país (recuento, ciudades dedupe, días, gasto) y stats de viajes con % del mundo y stats de conciertos con desglose y artista top | done (6/6 en verde: AC-E08 con clases reales extraídas de `experiencesView.js` (`experiences-flag flag--visited`, `is-visited`, `aria-disabled`), AC-E09 resumen de país con ciudades dedupe y «420,50 €», AC-E10 stats de viajes «2 países visitados (1%)» y AC-E11 desglose de conciertos «95,00 € en entradas» con artista top; 1 ronda de fixes (1 MEDIUM de espejo local + 1 LOW de bloques exactos redundantes); code-reviewer APPROVED) |
+| T-E19 | qa-engineer | `tests/experiences/experiencesView.test.mjs` | REQ-E11, AC-E03, AC-E12, AC-E14 | T-E10 | Suite de la vista con mocks ligeros: dispatch del `#experience-dialog` por `modalType` (3 formularios), filtros combinables aplicados a la lista renderizada, ruleta con pool filtrado por presupuesto, resultado inmediato con `prefers-reduced-motion` simulado y acciones «Ver / Editar»/«Marcar como realizada» invocando `setExperienceStatus` | done (suite nueva 7/7 —AC-E03 ×2, AC-E14 ×2, AC-E12 ×3—; glob `tests/experiences/` 68/68 en verde; DOM falso ligero + `mock.module` de repository/apiClient (doble a nivel de vista, comentario justificado), timers simulados y doble de `window.matchMedia` (Q-E03); `Math.random` restaurado con `t.after()` (ALG-E09); UTF-8 sin BOM; code-reviewer APPROVED con 2 LOW corregidos en 1 ronda) |
+| T-E20 | qa-engineer | `tests/experiences/ac-e18-language-encoding.test.mjs` | REQ-E11, AC-E18, NFR-E01 | T-E01..T-E19 | Suite de idioma y codificación: ficheros nuevos UTF-8 sin BOM con tildes/enes correctas en UI y documentación («Gastronomía», «Modo Ruleta», «¿Qué hacemos hoy?» y los `name` del seed), identificadores y valores internos en inglés, `npm test` sin romperse y sin dependencias nuevas ni build step | done (suite nueva 9/9: 21 ficheros del delta UTF-8 sin BOM sin mojibake, seed DB-E01 con tildes exactas D-E02, textos es verbatim, literales ingleses (`experiences`, `cat_travel`, `pending_ticket`, `startDate`) y sin dependencias/build step; glob `tests/experiences/` 77/77 en verde. Waiver: `package.json` sin `scripts.test` preexistente —el effective runner es el comando REQ-E11—, modificación fuera del alcance; code-reviewer APPROVED con 2 LOW corregidos en 1 ronda) |
+| T-E21 | code-reviewer | `openspec/changes/experiences/` (read-only) | todos los `*-E*` (incl. AC-E17, NFR-E01) | T-E01..T-E20 | Auditoría final del delta sobre `proposal.md`, `specs-delta.md` y `tasks.md`: ambigüedad, IDs huérfanos, criterios no testables (AC-E16..AC-E18 y NFR-E01) y coherencia propuesta↔specs↔tareas; veredicto en `tasks.md` sin crear issues ni código de aplicación | done (APPROVED WITH FIXES: 1 MAJOR + 3 MINOR + 2 LOW, todos de documentación. Cobertura AC-E01..AC-E19 con tarea propietaria; cero IDs huérfanos tras citar AC-E17/NFR-E01 en T-E21; reglas owner-only sin `isValid*()` (`firestore.rules:316`, legado `:302` intacto); 3 índices DB-E02 intactos; suites `tests/experiences/` 77/77; UTF-8 sin BOM sin mojibake. Fixes aplicados en ambas tablas tasks.md; las 3 ediciones de una línea de `specs-delta.md` (comentario `isSystem`, errata «contenter», nota waiver `scripts.test` en NFR-E01) quedan definitivamente aplazadas por restricción de permisos del entorno (solo `tasks.md` editable), waiver documentado en el §Estado del delta; issue #233 cerrada) |
+
+## Cambio «experiences-map-pan-zoom» (pan/zoom del mapa + orden de fechas del viaje) — delta en curso
+
+Fuente de verdad: `openspec/changes/experiences-map-pan-zoom/specs-delta.md`
+(namespace `MP`; delta ADDED sobre el cambio `experiences`: REQ-E13, REQ-E14,
+REQ-E15 + ALG-E11, UI-E11, UI-E12, AC-E20..AC-E25). Micro-tareas de 1–2
+ficheros, un solo escritor por fichero, dependencias explícitas. Reflejo de
+`openspec/changes/experiences-map-pan-zoom/tasks.md` (MP-T01..MP-T05).
+Specs citadas por ID (`rg "REQ-E13" openspec/changes/experiences-map-pan-zoom/`).
+`index.html`, `worldCountriesData.js`, `experiencesState.js`,
+`experiencesRepository.js`, `experiencesApiClient.js`, `firestore.rules` e
+`firestore.indexes.json` NO se tocan. Ejecución de suites:
+`node --test --experimental-test-module-mocks "tests/experiences/*.test.mjs"`.
+
+| Task | Owner | Files | Spec refs | Depends | Done when (resumen BDD) | Status |
+|---|---|---|---|---|---|---|
+| MP-T01 | dev-frontend | `js/experiences/mapViewport.js` | REQ-E13 (d, e), ALG-E11, §3.1 (contrato TS), D-E13 | — | Módulo puro nuevo (sin DOM, sin red) con el contrato exacto §3.1: `MAP_ZOOM_MIN=1`, `MAP_ZOOM_MAX=8`, `MAP_DRAG_THRESHOLD_PX=5`, `MAP_WHEEL_FACTOR=1.2`; `initialMapTransform()` ⇒ `{scale:1, tx:0, ty:0}`; `clampMapScale` acota a `[1, 8]` con entrada no finita ⇒ `MAP_ZOOM_MIN`; `zoomAtPoint` ancla `(ox, oy)` (`tx' = ox - (ox - tx) * (s'/s)`) y después clampa; `panBy` traslada y acota; `clampMapTranslation` (`w' >= viewportW` ⇒ `tx ∈ [viewportW - w', 0]`; `w' < viewportW` ⇒ `tx ∈ [0, viewportW - w']`, análogo en Y); `node --check` OK; UTF-8 sin BOM | done (9 exports exactos + `@typedef MapTransform`; `node --check` OK; smoke PASS; UTF-8 sin BOM) |
+| MP-T02 | dev-frontend | `css/experiences.css` | UI-E11, REQ-E13 (a–c), NFR-E02 | — | `#experiences-map` `position:relative; overflow:hidden; cursor:grab;`, `.experiences-map--panning { cursor: grabbing; }`, `.experiences-map__controls` absoluto y 3 botones con anillo de foco visible; 0 selectores globales; reglas previas intactas; UTF-8 sin BOM | done (bloque namespaced añadido al final: `#experiences-map` relative/hidden/grab + `touch-action:none`, `--panning` grabbing, controles absolutos y botones 40×40 con `:focus-visible`; 132/132 llaves; líneas 1–1103 byte-idénticas; UTF-8 sin BOM) |
+| MP-T03 | dev-frontend | `js/experiences/experiencesView.js` | REQ-E13 (a–e), REQ-E14, UI-E11, UI-E12, D-E12, D-E14, D-E15, Q-E04, Q-E05, NFR-E02 | MP-T01, MP-T02 | Wiring: `wheel` `{ passive: false }` + `preventDefault()` con zoom ×1.2/÷1.2 anclado al cursor y escala acotada `[1, 8]`; Pointer Events con `setPointerCapture`, umbral 5 px (clic < 5 px abre `#experiences-country-dialog` como AC-E09; pan ≥ 5 px lo suprime y traslada), pinch de dos punteros, `pointercancel` limpio; controles `#experiences-map-zoom-in/out/reset` («Acercar»/«Alejar»/«Restablecer vista», `type="button"`) creados por la vista una vez por montaje; transformación CSS inline sobre `#experiences-map-svg` vía `applyMapTransform()`; re-render no resetea la vista; `unmountExperiences` libera listeners y resetea los 3 estados; expresión `isVisited ? ["is-visited"]` intacta (Q-E04); modal travel con `#experience-start-date` antes y adyacente a `#experience-end-date` y `#experience-days-count` justo después (REQ-E14/UI-E12), ALG-E01 y validaciones intactas; extensión mínima del stub del arnés (style, `setPointerCapture`, `options`) o waiver Q-E06 anotado; `node --check` OK; UTF-8 sin BOM | done (wiring completo con guards de stub: `on()` extendido con options, `applyMapTransform()` doble vía, `ensureMapControls()` idempotente, `setupMapViewport()` con umbral 5 px/supresión de clic/pinch, reset de estados en mount/unmount; fechas travel vía `buildStartDateField()`; Q-E04 intacta; Q-E06 sin extender el FakeElement; `node --check` OK; UTF-8 sin BOM; suite 77/77 en verde) |
+| MP-T04 | qa-engineer | `tests/experiences/*.test.mjs` | REQ-E15, AC-E20..AC-E25, Q-E06 | MP-T03 | Suite en verde con `node --test --experimental-test-module-mocks "tests/experiences/*.test.mjs"`: tests puros de `mapViewport.js`, presencia/etiquetas de controles, orden de fechas con `compareDocumentPosition` (AC-E23, sin `#experience-end-date` en `cat_concerts`/`cat_routes`), supresión de clic tras arrastre si el stub lo soporta; AC-E24 sin diffs en otras bibliotecas ni `index.html`; AC-E25 pinch con tests puros + waiver manual; waiver Q-E06 anotado | done (`mapViewport.test.mjs` nuevo AC-E20/21/22/25 + 3 bloques de vista AC-E21/22/23 con waiver Q-E06 (adyacencia por índice, arnés con `style`+`listenerOptions` anotado); suite **92/92** en verde; `node --check` OK; sin BOM; AC-E24 sin diffs en otras bibliotecas ni `index.html`) |
+| MP-T05 | code-reviewer | (solo lectura) `openspec/changes/experiences-map-pan-zoom/*.md` + `git diff` | todos los IDs del delta | MP-T04 | Auditoría sin hallazgos abiertos: cobertura AC-E20..AC-E25 con tarea propietaria, cero inconsistencias de IDs entre las dos tablas, Q-E04/Q-E05/NFR-E02 verificados y waiver Q-E06 anotado | done (APPROVED WITH FIXES tras 2 rondas: ronda 1 —guard idempotente `mapViewportBound`, pinch container-relative, skip `deltaY===0`, clampAxis/comentario; ronda 2 —`modalType` parametrizado en `buildCommonFields`, token `--experiences-border` en css:1168, `suppressNextMapClick` limpiado en teclado; HIGH «untracked» resuelto en staging y fix-4 verificado en fuente; hallazgo de `preventDefault` descartado con verificación en fuente 2546-2549; suite 92/92; BOM 0) |
+
+## Estado (experiences-map-pan-zoom)
+
+- Delta aprobado por el usuario (02/12/2026): REQ-E13 (pan/zoom), REQ-E14
+  (orden de fechas del viaje) y REQ-E15 (tests). Matriz MP-T01..MP-T05
+  rellenada en las dos tablas. Mapa de issues: MP-T01=#235 (ready),
+  MP-T02=#236 (ready), MP-T03=#237, MP-T04=#238, MP-T05=#239 (blocked;
+  se liberan cerrando su dependencia). MP-T01..MP-T03 delegadas a
+  `dev-frontend`; MP-T04 a `qa-engineer` y MP-T05 a `code-reviewer`
+  tras la implementación. Commit final previsto en la rama `dev`.
+
+## Cambio «experiences-osm-map» (Leaflet + mapa OSM) — delta aprobado
+
+Fuente de verdad: `openspec/changes/experiences-osm-map/specs-delta.md`
+(namespace `OSM`; delta ADDED/MODIFIED sobre los cambios `experiences` y
+`experiences-map-pan-zoom`, ambos aplicados: REQ-E16..E20, REQ-E06/E13/E15,
+UI-E06/E13/E14, ALG-E08/E11/E12, ALG-E13, AC-E08, AC-E20..E25, AC-E26..E31,
+NFR-E02/E03, Q-E04..E10, D-E12..E19). Micro-tareas de 1–2 ficheros, un solo
+escritor por fichero, dependencias explícitas. Reflejo de
+`openspec/changes/experiences-osm-map/tasks.md` (OSM-T01..OSM-T09). Specs
+citadas por ID (`rg "REQ-E16" openspec/changes/experiences-osm-map/`).
+Sustituye el render SVG y la matemática de viewport por Leaflet 1.9.4 (CDN con
+SRI) + teselas OpenStreetMap + capa GeoJSON; `worldCountriesData.js` queda
+byte-idéntico (D-E19). Ejecución de suites:
+`node --test --experimental-test-module-mocks "tests/experiences/*.test.mjs"`.
+
+| Task | Owner | Files | Spec refs | Depends | Done when (resumen BDD) | Status |
+|---|---|---|---|---|---|---|
+| OSM-T01 | dev-frontend | `js/experiences/worldCountriesGeoJson.js` (nuevo) | REQ-E18, §4.2, D-E18, Q-E09 | — | Módulo de datos puros sin red con `WORLD_COUNTRIES_GEO_JSON`: fuente única = conversión determinista de `WORLD_MAP_PATHS` (`lon = x·0.36 − 180`, `lat = 90 − y·0.36`); `FeatureCollection` con exactamente `WORLD_COUNTRY_COUNT` features, `properties.iso_a2` `^[A-Z]{2}$` en paridad con `WORLD_COUNTRIES`; geometrías solo `Polygon`/`MultiPolygon` WGS84 (anillo cerrado, ≥ 4 posiciones, coordenadas en rango; paths abiertos se cierran); `node --check` OK; UTF-8 sin BOM | done (fallback degenerado con clamp WGS84 —corrige Tuvalu con `lon` 180,072→≤180—; 249 features, paridad Q-E09, 173 Polygon/76 MultiPolygon, anillos cerrados ≥ 4 posiciones; `node --check` OK; sin BOM) |
+| OSM-T02 | dev-frontend | `index.html` | REQ-E16, UI-E06, UI-E13, D-E12, Q-E07 | — | `<link>` de `leaflet.css` tras `css/experiences.css` (línea 22) y `<script>` clásico sin `defer` de `leaflet.js` antes de `js/app.js` (línea 3238), versión fijada 1.9.4 con `integrity` sha384 y `crossorigin="anonymous"` (hashes verificados por el orquestador contra fuentes publicadas: QGIS, LINZ basemaps, Leaflet.TileLayer.Swiss); `<svg id="experiences-map-svg">` retirado y comentario UI-E06 reescrito, `#experiences-map` vacío; resto byte-idéntico; UTF-8 sin BOM | done (etiquetas CDN con los SRI de #240; script clásico antes de `app.js`; diff 8+/4− con el resto byte-idéntico; `#experiences-map` vacío; UTF-8 sin BOM) |
+| OSM-T03 | dev-frontend | `js/experiences/mapViewport.js` | REQ-E13, REQ-E17..E19, ALG-E11/E12/E13, §4.1, D-E13/E14/E16/E17, NFR-E02 | OSM-T01 | Refactor completo a controlador Leaflet con el contrato §4.1 exacto: sin matemática de viewport; exports `MAP_INIT_OPTIONS`, `MAP_INITIAL_VIEW`, `MAP_TILE_URL`, `MAP_TILE_ATTRIBUTION`, `MAP_FALLBACK_MESSAGE`, `MAP_GEOJSON_STYLE_VISITED/_UNVISITED` (hex exactos D-E16), `isLeafletAvailable()`, `collectCityMarkers()` (ALG-E13, dedupe local `markerCityKey`, primera ocurrencia) y `createMapController()` con `mount()` (setView único del módulo, tileLayer OSM, zoom topright «Acercar»/«Alejar», `L.geoJSON` con `style` por `iso_a2 ∈ currentVisited`, clics resueltos en el momento, popup ligero solo en no visitados) + `render()` (setStyle + rebuild de marcadores, sin `L.map`/`setView`) + `invalidateSize()` + `destroy()` idempotente; `node --check` OK | done (497 líneas, los 10 exports exactos del §4.1; setView único en `mount()`, clics contra `currentVisited` mutable, popup `nameEs` solo no visitados, `markerCityKey` local sin importar `experiencesState.js`; `node --check` OK; sin BOM) |
+| OSM-T04 | dev-frontend | `css/experiences.css` | REQ-E13, UI-E11, UI-E13, UI-E14, D-E16 | OSM-T02 | `.experiences-map` con `height: 60vh; min-height: 320px;`, estilos de `.leaflet-container` y del `<p role="status">` de degradación; retiradas las reglas `.experiences-map__svg*` (676-707), `.experiences-map__controls*`, `.experiences-map--panning`, el bloque de pan/zoom propio (1105-1175) y la referencia en `prefers-reduced-motion` (1098); tokens `--experiences-map-fill/-muted/-stroke` sin uso retirados; reglas `.experiences-flags*/.experiences-flag*` byte-idénticas; UTF-8 sin BOM | done (60vh/320px + `#experiences-map.leaflet-container` + `p[role="status"]`; 0 restos de reglas/tokens retirados; banderas byte-idénticas salvo el terminador obligatorio del selector en `prefers-reduced-motion`; llaves 124/124; UTF-8 sin BOM) |
+| OSM-T05 | dev-frontend | `js/experiences/experiencesView.js` | REQ-E06, REQ-E13, REQ-E17..E19, UI-E06/E11/E13/E14, ALG-E08, §4.3, D-E15, NFR-E02/E03 | OSM-T02, OSM-T03 | Wiring: imports de `createMapController`/`collectCityMarkers`/`MAP_FALLBACK_MESSAGE` y `WORLD_COUNTRIES_GEO_JSON`; eliminados el import/consumo de `WORLD_MAP_PATHS` y todo el código SVG (renderWorldMap, mapTransform, pinch, controles, suppressNextMapClick); `activateTab("map")` ⇒ renderMapTab() → ensureMapMounted() (mount con datos iniciales; `MAP_FALLBACK_MESSAGE` si no hay `window.L`) → invalidateMapSize(); callbacks `openCountryDialog` (línea 2052 intacta); `unmountExperiences` ⇒ `mapController?.destroy()`; `createFlagEntry` byte-idéntica; `node --check` OK | done (wiring §4.3 completo con orden único renderMapTab→ensureMapMounted→invalidateMapSize; `showMapFallback()` con `p role="status"`; unmount con `destroy()`; `eventCountryCode` conservado porque lo usan los handlers de banderas byte-idénticos —decisión Q-E10—; 0 referencias muertas; `node --check` OK; sin BOM) |
+| OSM-T06 | qa-engineer | `tests/experiences/experiencesAtlas.test.mjs` | AC-E08 (MOD), AC-E28, AC-E30, Q-E04, Q-E09, Q-E10 | OSM-T01, OSM-T05 | Suite en verde: importa `WORLD_COUNTRIES_GEO_JSON`; paridad bitónica con `WORLD_COUNTRIES` y geometrías WGS84 válidas; regex de fuente sustituidas (`WORLD_COUNTRIES_GEO_JSON`, `MAP_GEOJSON_STYLE_VISITED`, `collectCityMarkers`, `openCountryDialog`); `aria-disabled` de banderas extraído de `createFlagEntry`; aserciones de la cuadrícula y AC-E09/E10/E11 byte-idénticas; sin imports muertos | done (7/7 en verde: paridad bitónica Q-E09, test WGS84 nuevo, regex de fuente nuevas, `FLAG_ARIA_DISABLED` de `createFlagEntry`, `MAP_VISITED_STYLE/_UNVISITED` de `styleForFeature`; cuadrícula byte-idéntica; `ac-e18` 9/9) |
+| OSM-T07 | qa-engineer | `tests/experiences/mapViewport.test.mjs`, `tests/experiences/experiencesView.test.mjs` | REQ-E15, REQ-E20, AC-E20..E22, AC-E24, AC-E25, AC-E26..E29, Q-E05..E08 | OSM-T03, OSM-T05 | Doble observable de `window.L` (spies setStyle/bindTooltip/invalidateSize/remove): constantes exactas, `collectCityMarkers` puro, mount idempotente con `setView([20,0],2)` exactamente una vez, render sin `L.map`/`setView`, destroy idempotente, clic dinámico contra `currentVisited` vigente; en la vista: `L.map` una vez con las 6 opciones, `invalidateSize()` tras activar la pestaña, degradación con `window.L === undefined` sin excepción, clic visitado ⇒ `openCountryDialog`; AC-E23 intacto; waiver Q-E07 en cabecera | done (18/18 en verde: setView count === 1 en mount y 0 en render/invalidate/destroy, AC-E26..E29 PASS, clic dinámico contra `currentVisited` vivo con popup solo en no visitados, AC-E21/22 eliminados por sin vigencia, AC-E23 intacto, waiver Q-E07 anotado) |
+| OSM-T08 | qa-engineer | (verificación) `tests/experiences/*.test.mjs` + `git diff` | REQ-E15, AC-E30, NFR-E03 | OSM-T06, OSM-T07 | Batería completa en verde; `git diff --name-only` sin `js/vinyls|movies|series|games|books|wishlist/`, `firestore.*` ni `js/app.js`; `worldCountriesData.js` byte-idéntico (D-E19); `node --check` de los 3 JS; sin BOM (AC-E18 en verde); verificación manual AC-E31 anotada | done (batería 89/89; diff solo en los 6 ficheros del delta + 3 suites; D-E19 verificado; `node --check` 3/3; sin BOM; AC-E31 queda como verificación manual del usuario, waiver Q-E07) |
+| OSM-T09 | code-reviewer | (solo lectura) `openspec/changes/experiences-osm-map/*.md` + `git diff` | todos los IDs del delta | OSM-T08 | Auditoría sin hallazgos abiertos: cobertura AC-E26..AC-E31 con tarea propietaria, cero inconsistencias de IDs, paridad Q-E09, SRI Q-E07, idempotencia Q-E08, banderas intactas Q-E10, D-E19 y waivers Q-E07/AC-E31 anotados | done (cobertura AC-E26..E31 verificada; D-E19; SRI colocado según #240. 3 LOW: errata OSM-T07→OSM-T09 en proposal.md:112 y enumeración de 5/6 opciones en AC-E27 de specs-delta.md:193 —aplazadas por restricción de permisos, solo tasks.md editable, patrón T-E21—; artefactos sueltos `.probe.txt`/`firestore-debug.log` excluidos del commit) |
+
+### Issues
+
+Mapa de issues (cambio `experiences-osm-map`): OSM-T01=#241, OSM-T02=#240,
+OSM-T03=#242, OSM-T04=#244, OSM-T05=#243, OSM-T06=#245, OSM-T07=#246,
+OSM-T08=#248, OSM-T09=#247 (`blocked` por OSM-T08). Las issues bloqueadas se
+liberan cerrando su dependencia. SRI sha384 de Leaflet 1.9.4 verificado por el
+orquestador contra fuentes publicadas (QGIS developersmap, LINZ basemaps,
+Leaflet.TileLayer.Swiss) e incluido en #240 (Q-E07). Verificación manual de
+AC-E31 (waiver Q-E07) anotada en `openspec/changes/experiences-osm-map/tasks.md`.
+
+### Estado (experiences-osm-map)
+
+- Delta `experiences-osm-map` completado (02/12/2026): OSM-T01..OSM-T09 `done`
+  en las dos tablas; issues #240-#248 cerradas. Implementación delegada a
+  `dev-frontend` en 4 sesiones (OSM-T01/T02 con fix del fallback degenerado de
+  Tuvalu; OSM-T03; OSM-T04; OSM-T05 con `eventCountryCode` conservado porque lo
+  usan los handlers de banderas byte-idénticos, Q-E10). QA: atlas 7/7,
+  controlador/vista 18/18 y batería completa 89/89 en verde con
+  `node --test --experimental-test-module-mocks "tests/experiences/*.test.mjs"`.
+- Auditoría OSM-T09 (code-reviewer): 3 LOW. Los 2 de documentación (errata
+  OSM-T07→OSM-T09 en `proposal.md:112` y enumeración de 5/6 opciones en AC-E27
+  de `specs-delta.md:193`) quedan aplazados por restricción de permisos del
+  entorno (solo `tasks.md` editable), patrón T-E21; waiver documentado aquí.
+  El 3.º (artefactos sueltos `.probe.txt`/`firestore-debug.log`) se resuelve
+  excluyéndolos del commit. Resto del delta verificado por T01..T08 (paridad
+  Q-E09, SRI vs #240 Q-E07, setView único Q-E08, banderas Q-E10, D-E19).
+- AC-E31 (verificación manual: teselas OSM reales, zoom en español, popups,
+  marcadores y CDN bloqueado) pendiente de comprobación por el usuario en
+  `http://localhost:5500`; waiver Q-E07 anotado.
