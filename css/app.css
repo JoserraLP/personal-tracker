@@ -3,9 +3,10 @@
 
    Alcance: shell de la aplicación (`.shell`, `.view`), puerta de
    acceso (`.btn--google`), barra superior con los datos del
-   usuario (`.app-topbar`), navegación placeholder (`.app-nav`),
-   área principal con su estado vacío (`.app-main`, `.app-empty`)
-   y utilidades (`.error`, `.muted`, `.sr-only`).
+   usuario (`.app-topbar`), navegación unificada (`.app-nav`,
+   `.app-nav__item`), área principal con su estado vacío
+   (`.app-main`, `.app-empty`) y utilidades (`.error`, `.muted`,
+   `.sr-only`).
 
    Los textos de UI están en español (specs/00-overview.md, REQ-C3).
    ============================================================= */
@@ -46,15 +47,21 @@ body {
   display: grid;
   place-items: center;
   padding: 24px;
+  max-width: 100%;
+  min-width: 0;
 }
 
 .view {
   width: min(420px, 100%);
+  max-width: 100%;
+  min-width: 0;
   background: var(--panel);
   border-radius: var(--radius);
   padding: 32px 28px;
   text-align: center;
   box-shadow: 0 12px 40px rgb(0 0 0 / 0.35);
+  /* NFR-U01: los textos largos del shell no desbordan el viewport. */
+  overflow-wrap: break-word;
 }
 
 .view--loading { background: none; box-shadow: none; }
@@ -69,13 +76,13 @@ body {
    Textos y utilidades
    ------------------------------------------------------------- */
 
-.title { margin: 0 0 8px; font-size: 1.5rem; }
+.title { margin: 0 0 8px; font-size: 1.5rem; overflow-wrap: break-word; }
 
 .subtitle { margin: 0 0 20px; color: var(--muted); overflow-wrap: anywhere; }
 
 .muted { color: var(--muted); }
 
-.error { margin: 16px 0 0; color: var(--error); font-size: 0.95rem; }
+.error { margin: 16px 0 0; color: var(--error); font-size: 0.95rem; overflow-wrap: break-word; }
 
 .sr-only {
   position: absolute;
@@ -156,6 +163,7 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  min-width: 0;
   padding-bottom: 16px;
   border-bottom: 1px solid var(--border);
 }
@@ -182,18 +190,61 @@ body {
   overflow-wrap: anywhere;
 }
 
-.app-topbar__actions { display: flex; align-items: center; gap: 8px; }
+.app-topbar__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
 
 /* -------------------------------------------------------------
-   Navegación placeholder
+   Navegación principal (`.app-nav` / `.app-nav__item`)
    ------------------------------------------------------------- */
 
 .app-nav {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
   min-height: 0;
+  min-width: 0;
+  max-width: 100%;
   padding: 16px 0;
+}
+
+/* Receta visual única para los 7 botones de `#app-nav`
+   (`#nav-movies`…`#nav-experiences`): se construye solo con los
+   tokens ya declarados en `:root` (`--panel`, `--border`, `--text`,
+   `--accent`, `--radius`), sin paletas ni colores nuevos
+   (REQ-U07, UI-U04, AC-U08). */
+
+.app-nav__item {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  padding: 10px 16px;
+  font: inherit;
+  font-weight: 600;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.app-nav__item:hover,
+.app-nav__item.is-active {
+  color: var(--panel);
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.app-nav__item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 /* -------------------------------------------------------------
@@ -203,6 +254,7 @@ body {
 .app-main {
   padding-top: 8px;
   min-height: 220px;
+  min-width: 0;
 }
 
 .app-empty {
@@ -211,6 +263,8 @@ body {
   text-align: center;
   border: 1px dashed var(--border);
   border-radius: var(--radius);
+  min-width: 0;
+  overflow-wrap: break-word;
 }
 
 /* -------------------------------------------------------------
@@ -227,4 +281,31 @@ body {
   .app-topbar__actions { width: 100%; }
 
   .btn--logout { width: 100%; }
+
+  /* Carrusel horizontal táctil de `#app-nav` (D-U01, UI-U04):
+     una sola línea, sin saltos de línea y con scroll-snap. */
+  #app-nav,
+  .app-nav {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 8px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scroll-snap-type: x mandatory;
+    overscroll-behavior-x: contain;
+    -webkit-overflow-scrolling: touch;
+    min-width: 0;
+    max-width: 100%;
+    padding: 16px 0;
+  }
+
+  /* Los botones no se aplastan y cada uno es un punto de anclaje
+     del carrusel (objetivo táctil mínimo 44×44 px, NFR-U02). */
+  .app-nav__item {
+    flex: 0 0 auto;
+    scroll-snap-align: start;
+    min-height: 44px;
+    min-width: 44px;
+  }
 }

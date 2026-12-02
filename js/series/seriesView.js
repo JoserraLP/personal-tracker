@@ -377,9 +377,15 @@ const DETAIL_LOADING_TITLE = "Cargando…";
 const DETAIL_UNKNOWN_SERIES_MESSAGE =
   "No se encontró la serie en tu biblioteca.";
 
-/** Aviso de la vista de catálogo: la serie aún no está en la biblioteca. */
-const DETAIL_CATALOG_HINT =
-  "Esta serie todavía no está en tu biblioteca. Añádela para poder seguirla.";
+/**
+ * Aviso compacto de la vista de catálogo: la serie aún no está en la
+ * biblioteca (UI-U03a, D-U07). El texto es exacto y lo muestran el
+ * badge y el botón «Añadir a biblioteca» de la ficha.
+ */
+const DETAIL_CATALOG_HINT = "No está en tu biblioteca";
+
+/** Texto del botón «Añadir a biblioteca» de la ficha (UI-U03b). */
+const DETAIL_ADD_BUTTON_LABEL = "Añadir a biblioteca";
 
 /** Avisos de la ficha tras una acción correcta. */
 const DETAIL_SAVED_MESSAGE = "Cambios guardados.";
@@ -2092,8 +2098,23 @@ let detailErrorNode = null;
 /** Nodo de aviso creado dentro del diálogo (`role="status"`). */
 let detailStatusNode = null;
 
-/** Nodo de aviso informativo de la vista de catálogo. */
+/**
+ * Nodo de aviso informativo de la vista de catálogo: badge sutil con
+ * el texto compacto y botón «Añadir a biblioteca» (UI-U03a, UI-U03b).
+ */
 let detailHintNode = null;
+
+/**
+ * Botón «Añadir a biblioteca» del aviso compacto de la ficha
+ * (`#series-detail-add`) (UI-U03b).
+ */
+let detailAddButton = null;
+
+/**
+ * `true` mientras el botón «Añadir a biblioteca» está haciendo el alta:
+ * evita altas duplicadas (UI-U03b).
+ */
+let detailAddPending = false;
 
 /** Nodo de aviso del alta manual (`role="status"`). */
 let manualStatusNode = null;
@@ -2293,10 +2314,51 @@ function ensureDetailNodes() {
   }
 
   if (!detailHintNode || !detailHintNode.isConnected) {
+    // Aviso compacto de la vista de catálogo (UI-U03a, UI-U03b):
+    // badge con el texto exacto + botón «Añadir a biblioteca».
+    // `role="status"` se conserva para que el aviso se anuncie.
     detailHintNode = document.createElement("p");
-    detailHintNode.className = "series-message";
+    detailHintNode.className = "series-detail__hint";
+    detailHintNode.setAttribute("role", "status");
     detailHintNode.hidden = true;
+
+    const badge = document.createElement("span");
+    badge.className = "series-detail__hint-badge";
+    badge.textContent = DETAIL_CATALOG_HINT;
+    detailHintNode.append(badge);
+
+    const addButton = document.createElement("button");
+    addButton.id = "series-detail-add";
+    addButton.className = "btn btn--secondary";
+    addButton.type = "button";
+    addButton.textContent = DETAIL_ADD_BUTTON_LABEL;
+    addButton.hidden = true;
+    addButton.addEventListener("click", handleDetailAddSeries);
+    detailHintNode.append(addButton);
+
     body.insertAdjacentElement("afterbegin", detailHintNode);
+  }
+
+  detailAddButton = detailHintNode.querySelector("#series-detail-add");
+}
+
+/**
+ * Muestra u oculta el aviso compacto «No está en tu biblioteca» con su
+ * botón «Añadir a biblioteca» (UI-U03a, UI-U03b).
+ *
+ * La visibilidad depende de `detailState.inLibrary` y no del flag
+ * `editable`: así el aviso no reaparece mientras hay una escritura en
+ * curso y desaparece en cuanto la serie entra en la biblioteca.
+ *
+ * @param {boolean} inLibrary
+ */
+function updateDetailHint(inLibrary) {
+  const show = inLibrary !== true;
+
+  if (detailHintNode) detailHintNode.hidden = !show;
+  if (detailAddButton) {
+    detailAddButton.hidden = !show;
+    detailAddButton.disabled = detailAddPending;
   }
 }
 
@@ -2324,7 +2386,10 @@ function showDetailStatus(message) {
 function clearDetailMessages() {
   setMessage(detailErrorNode, "");
   setMessage(detailStatusNode, "");
-  setMessage(detailHintNode, "");
+  // El aviso compacto no se vacía (badge + botón): solo se oculta.
+  // `updateDetailControls` vuelve a decidir su visibilidad según
+  // `detailState.inLibrary` (UI-U03a, UI-U03b).
+  if (detailHintNode) detailHintNode.hidden = true;
 }
 
 /**
@@ -2852,7 +2917,10 @@ function updateDetailControls() {
   // Bloque de episodios (UI-S07): en el catálogo solo se consulta.
   updateEpisodeControls();
 
-  setMessage(detailHintNode, editable ? "" : DETAIL_CATALOG_HINT);
+  // Aviso compacto de la vista de catálogo (UI-U03a, UI-U03b): el
+  // badge y el botón «Añadir a biblioteca» solo se muestran cuando la
+  // serie NO está en la biblioteca.
+  updateDetailHint(detailState.inLibrary);
 }
 
 /**
@@ -5552,6 +5620,32 @@ function openSeriesDetail(model) {
 }
 
 /**
+ * Flujo de alta compartido por el botón «Añadir» de la tarjeta y el
+ * botón «Añadir a biblioteca» de la ficha (UI-U03b, AC-U07).
+ *
+ * El alta usa el estado por defecto del módulo (`status:"watchlist"`)
+ * y avisa en español tanto si funciona como si falla (DB-S04,
+ * AC-S07).
+ *
+ * @param {Record<string, unknown>} payload Datos de TMDB de la serie.
+ * @param {string} title Título visible de la serie.
+ * @returns {Promise<{ ok: boolean, message: string }>} `ok` indica si el
+ *   alta ha sido correcta; `message` lleva el error en español.
+ */
+async function addSeriesToLibrary(payload, title) {
+  try {
+    await addFromTmdb(payload);
+    setMessage(dom?.messages?.error, "");
+    showNotice(`«${title}» añadida a tu biblioteca.`);
+    return { ok: true, message: "" };
+  } catch (error) {
+    const message = describeRepositoryError(error);
+    setMessage(dom?.messages?.error, message);
+    return { ok: false, message };
+  }
+}
+
+/**
  * «Añadir»: alta inmediata con `status:"watchlist"` (DB-S04,
  * AC-S07).
  *
@@ -5565,16 +5659,78 @@ async function handleAddSeries(button) {
   button.disabled = true;
   button.textContent = "Añadiendo…";
 
-  try {
-    await addFromTmdb(model.raw);
+  const result = await addSeriesToLibrary(model.raw, model.title);
+
+  if (result.ok) {
     updateAddButton(button, model, true);
-    setMessage(dom?.messages?.error, "");
-    showNotice(`«${model.title}» añadida a tu biblioteca.`);
-  } catch (error) {
+  } else {
     button.disabled = false;
     button.textContent = "Añadir";
-    setMessage(dom?.messages?.error, describeRepositoryError(error));
   }
+}
+
+/**
+ * Datos de TMDB para el alta desde la ficha de catálogo: el modelo
+ * pintado (`tmdbDetailToSeries`) con el id de TMDB y la nota de TMDB,
+ * que el modelo guarda con otros nombres (UI-U03b, AC-U07).
+ *
+ * @returns {Record<string, unknown>|null} `null` si no hay id válido.
+ */
+function buildDetailAddPayload() {
+  const series = detailState.series;
+  if (!series) return null;
+
+  const tmdbId = Number(detailState.tmdbId);
+  if (!Number.isInteger(tmdbId) || tmdbId <= 0) return null;
+
+  return {
+    ...series,
+    id: tmdbId,
+    voteAverage: series.tmdbRating,
+    voteCount: series.tmdbVoteCount,
+  };
+}
+
+/**
+ * «Añadir a biblioteca» de la ficha: usa el mismo flujo de alta que el
+ * botón «Añadir» de la tarjeta (UI-U03b, AC-U07). Cuando la serie ya
+ * está en la biblioteca el botón está oculto.
+ */
+async function handleDetailAddSeries() {
+  if (detailAddPending) return;
+  if (detailState.inLibrary) return;
+
+  const payload = buildDetailAddPayload();
+  if (!payload) {
+    showDetailError(DETAIL_UNKNOWN_SERIES_MESSAGE);
+    return;
+  }
+
+  const title =
+    typeof detailState.series?.name === "string" && detailState.series.name.trim() !== ""
+      ? detailState.series.name.trim()
+      : "la serie";
+
+  detailAddPending = true;
+  updateDetailHint(detailState.inLibrary);
+
+  const result = await addSeriesToLibrary(payload, title);
+
+  detailAddPending = false;
+
+  if (result.ok) {
+    // La serie ya está en la biblioteca: el aviso compacto desaparece
+    // y la ficha pasa a modo biblioteca. El id del documento es el
+    // mismo que usa `addFromTmdb` (`String(tmdbId)`) (DB-S04).
+    detailState.docId = String(detailState.tmdbId);
+    detailState.inLibrary = true;
+    initEpisodeBlock();
+  } else {
+    showDetailError(result.message);
+  }
+
+  updateDetailHint(detailState.inLibrary);
+  updateDetailControls();
 }
 
 /**
@@ -6489,6 +6645,8 @@ export function unmountSeries() {
   detailStatusNode = null;
   detailHintNode?.remove();
   detailHintNode = null;
+  detailAddButton = null;
+  detailAddPending = false;
   manualStatusNode?.remove();
   manualStatusNode = null;
 

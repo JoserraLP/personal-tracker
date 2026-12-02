@@ -270,10 +270,23 @@ const WATCH_COUNT_ERROR_MESSAGE =
 /** Tope de visionados (DB-M01). */
 const MAX_WATCH_COUNT = 1000;
 
-/** Aviso cuando la ficha se abre para una película que no está en la biblioteca. */
-const DETAIL_CATALOG_HINT =
-  "Esta película no está en tu biblioteca: añádela desde el catálogo " +
-  "para poder seguirla.";
+/**
+ * Aviso compacto cuando la ficha se abre para una película que no está
+ * en la biblioteca (UI-U03a, D-U07).
+ */
+const DETAIL_CATALOG_HINT = "No está en tu biblioteca";
+
+/** Etiqueta del botón «Añadir a biblioteca» de la ficha (UI-U03b). */
+const DETAIL_ADD_BUTTON_LABEL = "Añadir a biblioteca";
+
+/** Estado pendiente del botón «Añadir a biblioteca» (UI-U03b). */
+const DETAIL_ADDING_BUTTON_LABEL = "Añadiendo…";
+
+/** Mensaje de éxito del alta desde la ficha (UI-U03b). */
+const DETAIL_ADDED_MESSAGE = "Película añadida a tu biblioteca.";
+
+/** Estado por defecto del módulo al dar de alta una película (DB-M03). */
+const DEFAULT_LIBRARY_STATUS = "watchlist";
 
 /** Mensaje de éxito del alta manual (UI-M08). */
 const MANUAL_SUCCESS_MESSAGE = "Película añadida a tu biblioteca.";
@@ -529,6 +542,8 @@ const tabListeners = new Map();
  * @property {boolean} spoilerRevealed `true` si la reseña se ha revelado.
  * @property {boolean} busy `true` mientras hay una escritura en curso.
  * @property {HTMLElement|null} trigger Elemento que abrió la ficha.
+ * @property {Record<string, unknown>|null} raw Datos de TMDB listos para
+ *   el alta desde la ficha (UI-U03b).
  */
 
 /**
@@ -546,6 +561,7 @@ function createDetailState() {
     spoilerRevealed: false,
     busy: false,
     trigger: null,
+    raw: null,
   };
 }
 
@@ -560,6 +576,9 @@ let detailStatusNode = null;
 
 /** Aviso de la ficha cuando la película no está en la biblioteca. */
 let detailHintNode = null;
+
+/** Botón «Añadir a biblioteca» de la ficha (UI-U03b). */
+let detailAddButton = null;
 
 /** Nodo de aviso del alta manual (role="status"). */
 let manualStatusNode = null;
@@ -1967,6 +1986,20 @@ function openMovieDetail(model) {
 }
 
 /**
+ * Alta de una película del catálogo en la biblioteca (DB-M03). El estado
+ * por defecto del módulo lo fija el repositorio (`watchlist`).
+ *
+ * Es el flujo compartido por el botón «Añadir» de la tarjeta y por el
+ * botón «Añadir a biblioteca» de la ficha (UI-U03b).
+ *
+ * @param {Record<string, unknown>} raw Datos de TMDB de la película.
+ * @returns {Promise<string>} Id del documento de la biblioteca.
+ */
+function addCatalogMovie(raw) {
+  return addFromTmdb(raw);
+}
+
+/**
  * «Añadir»: alta inmediata con `status:"watchlist"` (DB-M03).
  *
  * @param {HTMLElement} button
@@ -1980,7 +2013,7 @@ async function handleAddMovie(button) {
   button.textContent = "Añadiendo…";
 
   try {
-    await addFromTmdb(model.raw);
+    await addCatalogMovie(model.raw);
     updateAddButton(button, model, true);
     setMessage(dom?.messages?.error, "");
   } catch (error) {
@@ -2413,7 +2446,8 @@ function ensureDetailStatusNode() {
 /**
  * Crea (una sola vez) el nodo de aviso del diálogo cuando la película
  * no está en la biblioteca: el bloque «seguimiento» queda deshabilitado
- * y se explica por qué (UI-M06).
+ * y se explica por qué (UI-M06). El aviso es compacto (badge sutil) y
+ * lleva consigo el botón «Añadir a biblioteca» (UI-U03a, UI-U03b).
  *
  * @returns {HTMLElement|null}
  */
@@ -2424,16 +2458,69 @@ function ensureDetailHintNode() {
   if (!dialog) return null;
 
   const node = document.createElement("p");
-  node.className = "movies-hint";
+  node.className = "movies-hint movie-detail__hint";
   node.setAttribute("role", "status");
-  node.textContent = DETAIL_CATALOG_HINT;
   node.hidden = true;
+
+  // Badge sutil con el texto compacto del aviso (UI-U03a).
+  const badge = document.createElement("span");
+  badge.className = "movie-detail__hint-badge";
+  badge.textContent = DETAIL_CATALOG_HINT;
+  node.append(badge);
+
+  // Botón de alta: mismo flujo que el «Añadir» de la tarjeta (UI-U03b).
+  const addButton = document.createElement("button");
+  addButton.id = "movie-detail-add";
+  addButton.type = "button";
+  addButton.className = "movie-detail__add";
+  addButton.textContent = DETAIL_ADD_BUTTON_LABEL;
+  addButton.hidden = true;
+  addButton.addEventListener("click", handleDetailAddClick);
+  node.append(addButton);
 
   const body = dialog.querySelector(".movie-detail__body");
   if (body) body.prepend(node);
 
   detailHintNode = node;
+  detailAddButton = addButton;
   return node;
+}
+
+/**
+ * Estado del botón «Añadir a biblioteca» de la ficha: visible solo si
+ * la película todavía no está en la biblioteca y se dispone de los
+ * datos de TMDB para el alta (UI-U03b).
+ */
+function updateDetailAddButton() {
+  const button = detailAddButton;
+  if (!button) return;
+
+  const tmdbId = detailState.tmdbId;
+  const alreadyInLibrary =
+    detailState.inLibrary === true ||
+    (typeof tmdbId === "string" &&
+      tmdbId !== "" &&
+      state.libraryByTmdbId.has(tmdbId));
+
+  const canAdd = !alreadyInLibrary && Boolean(detailState.raw);
+  button.hidden = !canAdd;
+
+  if (canAdd && !button.disabled) {
+    button.textContent = DETAIL_ADD_BUTTON_LABEL;
+  }
+
+  const title =
+    typeof detailState.movie?.title === "string" && detailState.movie.title !== ""
+      ? detailState.movie.title
+      : "";
+  if (title !== "") {
+    button.setAttribute(
+      "aria-label",
+      `Añadir ${title} a tu biblioteca`
+    );
+  } else {
+    button.removeAttribute("aria-label");
+  }
 }
 
 /**
@@ -2444,6 +2531,49 @@ function ensureDetailHintNode() {
  */
 function setDetailHintVisible(inLibrary) {
   if (detailHintNode) detailHintNode.hidden = inLibrary === true;
+  updateDetailAddButton();
+}
+
+/**
+ * «Añadir a biblioteca» de la ficha: alta con el mismo flujo que el
+ * botón «Añadir» de la tarjeta y con el estado por defecto del módulo
+ * (UI-U03b, AC-U07).
+ *
+ * @returns {Promise<void>}
+ */
+async function handleDetailAddClick() {
+  const button = detailAddButton;
+  if (!button || button.disabled) return;
+
+  const raw = detailState.raw;
+  if (!raw) return;
+
+  button.disabled = true;
+  button.textContent = DETAIL_ADDING_BUTTON_LABEL;
+
+  try {
+    const docId = await addCatalogMovie(raw);
+
+    // La película ya está en la biblioteca: se retira el aviso y el
+    // bloque de seguimiento queda operativo.
+    detailState.inLibrary = true;
+    if (typeof docId === "string" && docId !== "") {
+      detailState.docId = docId;
+    }
+    detailState.movie = {
+      ...(detailState.movie ?? {}),
+      id: detailState.docId,
+      status: DEFAULT_LIBRARY_STATUS,
+    };
+    renderDetailTracking(detailState.movie);
+    updateDetailControls();
+    setMessage(dom?.messages?.error, "");
+    showDetailStatus(DETAIL_ADDED_MESSAGE);
+  } catch (error) {
+    button.disabled = false;
+    button.textContent = DETAIL_ADD_BUTTON_LABEL;
+    setMessage(dom?.messages?.error, describeRepositoryError(error));
+  }
 }
 
 /**
@@ -3051,6 +3181,7 @@ async function openMovieDetailDialog(model) {
     ...createDetailState(),
     docId,
     tmdbId: model?.tmdbId ?? null,
+    raw: model?.context === "catalog" ? model.raw : null,
     inLibrary: Boolean(docId),
     trigger,
   };
@@ -3146,6 +3277,10 @@ async function loadCatalogDetail(tmdbId) {
   try {
     const tmdbDetail = await getMovieDetail(Number(tmdbId));
     if (detailState.tmdbId !== String(tmdbId)) return false;
+
+    // Si la ficha se abrió sin el resumen de la tarjeta, el detalle de
+    // TMDB sirve para el alta desde la ficha (UI-U03b).
+    if (!detailState.raw) detailState.raw = tmdbDetail;
 
     const movie = tmdbDetailToMovie(tmdbDetail);
     detailState.movie = movie;
@@ -4427,6 +4562,7 @@ export function mountMovies(options = {}) {
   libraryLoadError = "";
   detailState = createDetailState();
   detailHintNode = null;
+  detailAddButton = null;
   detailErrorNode = null;
   detailStatusNode = null;
   manualStatusNode = null;
@@ -4668,6 +4804,7 @@ export function unmountMovies() {
   detailStatusNode?.remove();
   manualStatusNode?.remove();
   detailHintNode = null;
+  detailAddButton = null;
   detailErrorNode = null;
   detailStatusNode = null;
   manualStatusNode = null;

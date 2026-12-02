@@ -10,6 +10,11 @@
      estanterías y alta manual).
    - Rejillas responsivas y tarjeta de libro
      (`<article class="book-card">`).
+   - Geometría común de tarjeta (T-U07, REQ-U01, REQ-U03, D-U02):
+     altura uniforme, portada con `aspect-ratio` fijo y truncado
+     limpio de títulos y subtítulos.
+   - Aviso compacto de biblioteca (`UI-U03a`, `UI-U03c`) y
+     sinopsis colapsable (`details.book-detail__synopsis`).
    - Barras de progreso (tarjeta y ficha).
    - Filas de nota/cita (`<article class="note-row">`).
    - Estados vacíos, de error y de aviso.
@@ -499,7 +504,11 @@
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
   gap: 16px;
-  align-items: start;
+  /* REQ-U01: los ítems se estiran a la altura de la fila para que
+     ninguna tarjeta desalinee el resto (las tarjetas se alinean por
+     su borde inferior). */
+  align-items: stretch;
+  min-width: 0;
 }
 
 /* -------------------------------------------------------------
@@ -509,6 +518,9 @@
 .book-card {
   display: flex;
   flex-direction: column;
+  /* REQ-U01, UI-U05: la tarjeta ocupa toda la altura de su fila de
+     la rejilla (con `min-width: 0` no desborda a 360 px). */
+  height: 100%;
   min-width: 0;
   background: var(--books-surface);
   border: 1px solid var(--books-border);
@@ -522,7 +534,7 @@
   transform: translateY(-2px);
 }
 
-/* Botón principal: portada + título + autor + año + nota. */
+/* Botón principal: portada + título + autor. */
 .book-card__open {
   position: relative;
   display: block;
@@ -570,38 +582,70 @@
   visibility: hidden;
 }
 
+/* Título: dos líneas como máximo, con elipsis (REQ-U03, UI-U01). */
 .book-card__title {
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
   padding: 10px 12px 0;
   font-size: 0.95rem;
   font-weight: 600;
   line-height: 1.3;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
+/* Subtítulo corto: autor, en una sola línea con elipsis
+   (REQ-U03, NFR-U01). */
 .book-card__author {
-  padding: 2px 12px 0;
-  color: var(--muted);
-  font-size: 0.85rem;
-  overflow-wrap: anywhere;
-}
-
-.book-card__year {
-  padding: 2px 12px 0;
-  color: var(--muted);
-  font-size: 0.8rem;
-  font-variant-numeric: tabular-nums;
-}
-
-.book-card__rating {
+  display: block;
+  max-width: 100%;
   padding: 2px 12px 10px;
-  color: var(--accent);
+  color: var(--muted);
   font-size: 0.85rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  overflow-wrap: break-word;
+}
+
+/* Año: insignia compacta de la fila de insignias (UI-U01). */
+.book-card__year {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 2px 8px;
+  color: var(--muted);
+  background: var(--books-surface-raised);
+  border: 1px solid var(--books-border-strong);
+  border-radius: 999px;
+  font-size: 0.75rem;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Valoración externa (★): insignia compacta de la fila de
+   insignias (UI-U01, D-U06). */
+.book-card__rating {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 2px 8px;
+  color: var(--accent);
+  background: rgb(138 180 248 / 0.16);
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .book-card__meta {
@@ -993,7 +1037,11 @@ h4.book-detail__subtitle {
   gap: 16px;
   min-height: 0;
   padding: 16px;
+  /* UI-U06: scroll interno suave del diálogo (contenido en la
+     caja, sin arrastrar la página). */
   overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
 }
 
 .book-detail__block {
@@ -1064,6 +1112,104 @@ h4.book-detail__subtitle {
 .book-detail__warning-text {
   margin: 0;
   font-weight: 600;
+}
+
+/* -------------------------------------------------------------
+   Aviso compacto de biblioteca (UI-U03a, UI-U03c, REQ-U06):
+   badge sutil «No está en tu biblioteca» + botón «Añadir a
+   biblioteca». El contenedor usa `box-sizing: border-box`,
+   `width: 100%` y `overflow-wrap: break-word` para no desbordar
+   horizontalmente a 360 px (NFR-U01).
+   ------------------------------------------------------------- */
+
+.book-detail__hint {
+  box-sizing: border-box;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 8px 10px;
+  color: var(--muted);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  font-size: 0.85rem;
+  overflow-wrap: break-word;
+}
+
+/* Texto del badge cuando la vista lo separa del botón. */
+.book-detail__hint-badge {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 2px 8px;
+  color: var(--muted);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  overflow-wrap: break-word;
+}
+
+/* Botón «Añadir a biblioteca»: mismo aspecto que los botones
+   secundarios de la ficha y objetivo táctil de 44×44 px
+   (UI-U03b, UI-U07, NFR-U02). */
+.book-detail #book-detail-add {
+  min-height: 44px;
+  min-width: 44px;
+  width: auto;
+  max-width: 100%;
+  padding: 8px 12px;
+  font-size: 0.85rem;
+  color: var(--text);
+  background: var(--books-surface-raised);
+  border: 1px solid var(--books-border-strong);
+  border-radius: 10px;
+}
+
+.book-detail #book-detail-add:hover {
+  background: #35302a;
+  border-color: var(--accent);
+}
+
+/* -------------------------------------------------------------
+   Descripción colapsable de la ficha (UI-U02b, REQ-U05):
+   `<details class="book-detail__synopsis">` cerrado por
+   defecto; el `<summary>` es el disparador accesible nativo.
+   ------------------------------------------------------------- */
+
+details.book-detail__synopsis {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  overflow-wrap: break-word;
+}
+
+details.book-detail__synopsis > summary {
+  min-height: 44px;
+  padding: 4px 0;
+  color: var(--text);
+  font-weight: 600;
+  cursor: pointer;
+  overflow-wrap: break-word;
+}
+
+details.book-detail__synopsis > summary:hover {
+  color: var(--accent);
+}
+
+details.book-detail__synopsis .book-detail__description {
+  margin-top: 8px;
 }
 
 .book-detail__collections {
@@ -1204,9 +1350,11 @@ h4.book-detail__subtitle {
 }
 
 @media (max-width: 560px) {
+  /* REQ-U08, UI-U05: dos columnas compactas en móvil, con hueco
+     corto (≤ 10 px) y sin desbordamiento horizontal. */
   .books-grid {
-    grid-template-columns: repeat(auto-fill, minmax(124px, 1fr));
-    gap: 12px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
   }
 
   .books-stats__list {
@@ -1217,9 +1365,13 @@ h4.book-detail__subtitle {
     grid-template-columns: 1fr;
   }
 
+  /* UI-U06: el diálogo ocupa como máximo el 90 % del alto de la
+     ventana (`90vh` como respaldo y `90dvh` cuando el motor lo
+     soporta); el cuerpo hace el scroll interno. */
   #book-detail {
     width: calc(100vw - 16px);
-    max-height: 92vh;
+    max-height: 90vh;
+    max-height: 90dvh;
   }
 
   .book-detail__headline {
@@ -1237,6 +1389,27 @@ h4.book-detail__subtitle {
   .book-detail__actions .btn,
   .books-collection__actions .btn {
     width: 100%;
+  }
+
+  /* UI-U07, NFR-U02: objetivo táctil mínimo de 44×44 px en los
+     botones de tarjeta, navegación de la sección y ficha. */
+  .book-card__open,
+  .book-card__actions .btn,
+  .book-detail__actions .btn,
+  .books-collection__actions .btn,
+  .book-detail #book-detail-add,
+  details.book-detail__synopsis > summary,
+  .books-tab,
+  .books-chip,
+  .book-detail .books-input {
+    min-height: 44px;
+  }
+
+  .book-card__actions .btn,
+  .book-detail__actions .btn,
+  .books-collection__actions .btn,
+  .book-detail #book-detail-add {
+    min-width: 44px;
   }
 }
 

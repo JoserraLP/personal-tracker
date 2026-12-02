@@ -328,27 +328,9 @@
             </div>
 
             <div class="movie-detail__body">
-              <!-- Bloque «catálogo»: metadatos de TMDB (API-M06, AC-M04). -->
-              <section class="movie-detail__block" aria-labelledby="movie-detail-info-heading">
-                <h3 id="movie-detail-info-heading" class="sr-only">Datos de la película</h3>
-                <p id="movie-detail-overview" class="movie-detail__overview"></p>
-                <dl class="movie-detail__facts-list">
-                  <dt class="movies-label">Director</dt>
-                  <dd id="movie-detail-director" class="movie-detail__director"></dd>
-                  <dt class="movies-label">Reparto</dt>
-                  <dd id="movie-detail-cast" class="movie-detail__cast"></dd>
-                </dl>
-                <p class="movie-detail__links">
-                  <a id="movie-detail-trailer" class="btn btn--secondary" href="#" target="_blank" rel="noopener noreferrer" hidden>Ver tráiler</a>
-                </p>
-                <!-- «Dónde ver»: la sección se oculta si no hay proveedores (UI-M06). -->
-                <section id="movie-detail-providers" class="movie-detail__providers" hidden aria-labelledby="movie-detail-providers-heading">
-                  <h3 id="movie-detail-providers-heading" class="movie-detail__subtitle">Dónde ver</h3>
-                  <ul id="movie-detail-providers-list" class="movie-detail__list"></ul>
-                </section>
-              </section>
-
-              <!-- Bloque «seguimiento»: estado, favoritos, visionados y notas. -->
+              <!-- Bloque «seguimiento»: estado, favoritos, visionados y notas.
+                   Va antes que la sinopsis para que los datos personales
+                   aparezcan primero (REQ-U04, UI-U02a). -->
               <section class="movie-detail__block" aria-labelledby="movie-detail-tracking-heading">
                 <h3 id="movie-detail-tracking-heading" class="movie-detail__subtitle">Seguimiento</h3>
 
@@ -429,6 +411,30 @@
                   <button id="movie-detail-delete" class="btn btn--danger" type="button">Eliminar</button>
                 </div>
               </section>
+
+              <!-- Bloque «catálogo»: metadatos de TMDB (API-M06, AC-M04). -->
+              <section class="movie-detail__block" aria-labelledby="movie-detail-info-heading">
+                <h3 id="movie-detail-info-heading" class="sr-only">Datos de la película</h3>
+                <!-- Sinopsis colapsable: cerrada por defecto (REQ-U05, UI-U02a). -->
+                <details class="movie-detail__synopsis">
+                  <summary>Sinopsis</summary>
+                  <p id="movie-detail-overview" class="movie-detail__overview"></p>
+                </details>
+                <dl class="movie-detail__facts-list">
+                  <dt class="movies-label">Director</dt>
+                  <dd id="movie-detail-director" class="movie-detail__director"></dd>
+                  <dt class="movies-label">Reparto</dt>
+                  <dd id="movie-detail-cast" class="movie-detail__cast"></dd>
+                </dl>
+                <p class="movie-detail__links">
+                  <a id="movie-detail-trailer" class="btn btn--secondary" href="#" target="_blank" rel="noopener noreferrer" hidden>Ver tráiler</a>
+                </p>
+                <!-- «Dónde ver»: la sección se oculta si no hay proveedores (UI-M06). -->
+                <section id="movie-detail-providers" class="movie-detail__providers" hidden aria-labelledby="movie-detail-providers-heading">
+                  <h3 id="movie-detail-providers-heading" class="movie-detail__subtitle">Dónde ver</h3>
+                  <ul id="movie-detail-providers-list" class="movie-detail__list"></ul>
+                </section>
+              </section>
             </div>
           </dialog>
 
@@ -445,11 +451,12 @@
                 <img class="movie-card__poster" data-movie-role="poster" alt="" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" loading="lazy" decoding="async">
                 <span class="movie-card__title" data-movie-role="title"></span>
                 <span class="movie-card__year" data-movie-role="year"></span>
-                <span class="movie-card__rating" data-movie-role="rating"></span>
               </button>
               <p class="movie-card__meta">
                 <span class="movie-card__status" data-movie-role="status"></span>
                 <span id="movie-card-watchcount" class="movie-card__watchcount" data-movie-role="watchcount" hidden></span>
+                <!-- «★ 8,1»: valoración externa como insignia compacta opcional (D-U06). -->
+                <span class="movie-card__rating" data-movie-role="rating"></span>
               </p>
               <div class="movie-card__actions">
                 <!-- Solo catálogo: alta inmediata con `status:"watchlist"`. -->
@@ -733,27 +740,9 @@
             </div>
 
             <div class="series-detail__body">
-              <!-- Bloque «catálogo»: metadatos de TMDB (API-S06, AC-S04). -->
-              <section class="series-detail__block" aria-labelledby="series-detail-info-heading">
-                <h3 id="series-detail-info-heading" class="sr-only">Datos de la serie</h3>
-                <p id="series-detail-overview" class="series-detail__overview"></p>
-                <dl class="series-detail__facts-list">
-                  <dt class="series-label">Creadores</dt>
-                  <dd id="series-detail-creators" class="series-detail__creators"></dd>
-                  <dt class="series-label">Reparto</dt>
-                  <dd id="series-detail-cast" class="series-detail__cast"></dd>
-                </dl>
-                <p class="series-detail__links">
-                  <a id="series-detail-trailer" class="btn btn--secondary" href="#" target="_blank" rel="noopener noreferrer" hidden>Ver tráiler</a>
-                </p>
-                <!-- «Dónde ver»: la sección se oculta si no hay proveedores (UI-S06). -->
-                <section id="series-detail-providers" class="series-detail__providers" hidden aria-labelledby="series-detail-providers-heading">
-                  <h3 id="series-detail-providers-heading" class="series-detail__subtitle">Dónde ver</h3>
-                  <ul id="series-detail-providers-list" class="series-detail__list"></ul>
-                </section>
-              </section>
-
-              <!-- Bloque «seguimiento»: estado, favoritos, progreso y notas. -->
+              <!-- Bloque «seguimiento»: estado, favoritos, progreso y notas.
+                   Va antes que la sinopsis para que los datos personales
+                   aparezcan primero (REQ-U04, UI-U02a). -->
               <section class="series-detail__block" aria-labelledby="series-detail-tracking-heading">
                 <h3 id="series-detail-tracking-heading" class="series-detail__subtitle">Seguimiento</h3>
 
@@ -849,6 +838,30 @@
                 </div>
               </section>
 
+              <!-- Bloque «catálogo»: metadatos de TMDB (API-S06, AC-S04). -->
+              <section class="series-detail__block" aria-labelledby="series-detail-info-heading">
+                <h3 id="series-detail-info-heading" class="sr-only">Datos de la serie</h3>
+                <!-- Sinopsis colapsable: cerrada por defecto (REQ-U05, UI-U02a). -->
+                <details class="series-detail__synopsis">
+                  <summary>Sinopsis</summary>
+                  <p id="series-detail-overview" class="series-detail__overview"></p>
+                </details>
+                <dl class="series-detail__facts-list">
+                  <dt class="series-label">Creadores</dt>
+                  <dd id="series-detail-creators" class="series-detail__creators"></dd>
+                  <dt class="series-label">Reparto</dt>
+                  <dd id="series-detail-cast" class="series-detail__cast"></dd>
+                </dl>
+                <p class="series-detail__links">
+                  <a id="series-detail-trailer" class="btn btn--secondary" href="#" target="_blank" rel="noopener noreferrer" hidden>Ver tráiler</a>
+                </p>
+                <!-- «Dónde ver»: la sección se oculta si no hay proveedores (UI-S06). -->
+                <section id="series-detail-providers" class="series-detail__providers" hidden aria-labelledby="series-detail-providers-heading">
+                  <h3 id="series-detail-providers-heading" class="series-detail__subtitle">Dónde ver</h3>
+                  <ul id="series-detail-providers-list" class="series-detail__list"></ul>
+                </section>
+              </section>
+
               <!-- =========================================================
                    UI-S07: bloque de episodios dentro de la ficha.
                    ========================================================= -->
@@ -921,13 +934,14 @@
                 <img class="series-card__poster" data-series-role="poster" alt="" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" loading="lazy" decoding="async">
                 <span class="series-card__title" data-series-role="title"></span>
                 <span class="series-card__year" data-series-role="year"></span>
-                <span class="series-card__rating" data-series-role="rating"></span>
               </button>
               <p class="series-card__meta">
                 <!-- Badge de estado en español (UI-S12, AC-S09). -->
                 <span class="series-card__status" data-series-role="status"></span>
                 <!-- «×N» de revisionados: visible con `rewatchCount > 1` (UI-S04). -->
                 <span id="series-card-rewatch" class="series-card__rewatch" data-series-role="rewatch" hidden>×2</span>
+                <!-- «★ 8,1»: valoración externa como insignia compacta opcional (D-U06). -->
+                <span class="series-card__rating" data-series-role="rating"></span>
               </p>
               <!-- Barra «6/24 · 25%»: se oculta sin `numberOfEpisodes` (UI-S04). -->
               <div id="series-card-progress" class="series-card__progress" data-series-role="progress" hidden>
@@ -1279,35 +1293,9 @@
             </div>
 
             <div class="game-detail__body">
-              <!-- Bloque «catálogo»: metadatos de RAWG y de la tienda (API-G05, AC-G04). -->
-              <section class="game-detail__block" aria-labelledby="game-detail-info-heading">
-                <h3 id="game-detail-info-heading" class="sr-only">Datos del juego</h3>
-                <p id="game-detail-overview" class="game-detail__overview"></p>
-                <dl class="game-detail__facts-list">
-                  <dt class="games-label">Plataformas</dt>
-                  <dd id="game-detail-platforms" class="game-detail__platforms"></dd>
-                  <dt class="games-label">Desarrollador</dt>
-                  <dd id="game-detail-developers" class="game-detail__developers"></dd>
-                  <dt class="games-label">Editor</dt>
-                  <dd id="game-detail-publishers" class="game-detail__publishers"></dd>
-                  <dt class="games-label">Géneros</dt>
-                  <dd id="game-detail-genres" class="game-detail__genres"></dd>
-                  <dt class="games-label">Etiquetas del catálogo</dt>
-                  <dd id="game-detail-rawg-tags" class="game-detail__rawg-tags"></dd>
-                </dl>
-                <p class="game-detail__facts">
-                  <span id="game-detail-playtime-avg" class="game-detail__playtime-avg">— h de media</span>
-                  <span id="game-detail-metacritic" class="game-detail__metacritic">—</span>
-                  <span id="game-detail-rawg-rating" class="game-detail__rawg-rating">—</span>
-                </p>
-                <p class="game-detail__links">
-                  <!-- Ambos enlaces se ocultan si la URL es `null` (AC-G04). -->
-                  <a id="game-detail-store-link" class="btn btn--secondary" href="#" target="_blank" rel="noopener noreferrer" hidden>Ver en tienda</a>
-                  <a id="game-detail-rawg-link" class="btn btn--secondary" href="#" target="_blank" rel="noopener noreferrer" hidden>Ver en RAWG</a>
-                </p>
-              </section>
-
-              <!-- Bloque «seguimiento»: estado, favorito, propiedad, horas y notas. -->
+              <!-- Bloque «seguimiento»: estado, favorito, propiedad, horas y notas.
+                   Va antes que la sinopsis para que los datos personales
+                   aparezcan primero (REQ-U04, UI-U02a). -->
               <section class="game-detail__block" aria-labelledby="game-detail-tracking-heading">
                 <h3 id="game-detail-tracking-heading" class="game-detail__subtitle">Seguimiento</h3>
 
@@ -1433,6 +1421,38 @@
                 </div>
               </section>
 
+              <!-- Bloque «catálogo»: metadatos de RAWG y de la tienda (API-G05, AC-G04). -->
+              <section class="game-detail__block" aria-labelledby="game-detail-info-heading">
+                <h3 id="game-detail-info-heading" class="sr-only">Datos del juego</h3>
+                <!-- Sinopsis colapsable: cerrada por defecto (REQ-U05, UI-U02a). -->
+                <details class="game-detail__synopsis">
+                  <summary>Sinopsis</summary>
+                  <p id="game-detail-overview" class="game-detail__overview"></p>
+                </details>
+                <dl class="game-detail__facts-list">
+                  <dt class="games-label">Plataformas</dt>
+                  <dd id="game-detail-platforms" class="game-detail__platforms"></dd>
+                  <dt class="games-label">Desarrollador</dt>
+                  <dd id="game-detail-developers" class="game-detail__developers"></dd>
+                  <dt class="games-label">Editor</dt>
+                  <dd id="game-detail-publishers" class="game-detail__publishers"></dd>
+                  <dt class="games-label">Géneros</dt>
+                  <dd id="game-detail-genres" class="game-detail__genres"></dd>
+                  <dt class="games-label">Etiquetas del catálogo</dt>
+                  <dd id="game-detail-rawg-tags" class="game-detail__rawg-tags"></dd>
+                </dl>
+                <p class="game-detail__facts">
+                  <span id="game-detail-playtime-avg" class="game-detail__playtime-avg">— h de media</span>
+                  <span id="game-detail-metacritic" class="game-detail__metacritic">—</span>
+                  <span id="game-detail-rawg-rating" class="game-detail__rawg-rating">—</span>
+                </p>
+                <p class="game-detail__links">
+                  <!-- Ambos enlaces se ocultan si la URL es `null` (AC-G04). -->
+                  <a id="game-detail-store-link" class="btn btn--secondary" href="#" target="_blank" rel="noopener noreferrer" hidden>Ver en tienda</a>
+                  <a id="game-detail-rawg-link" class="btn btn--secondary" href="#" target="_blank" rel="noopener noreferrer" hidden>Ver en RAWG</a>
+                </p>
+              </section>
+
               <!-- =========================================================
                    UI-G07: bloque de DLCs y Expansiones dentro de la ficha.
                    ========================================================= -->
@@ -1499,13 +1519,14 @@
                 <img class="game-card__cover" data-game-role="cover" alt="" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" loading="lazy" decoding="async">
                 <span class="game-card__title" data-game-role="title"></span>
                 <span class="game-card__year" data-game-role="year"></span>
-                <span class="game-card__rating" data-game-role="rating"></span>
               </button>
               <p class="game-card__meta">
                 <!-- Badge de estado en español (UI-G11). -->
                 <span class="game-card__status" data-game-role="status"></span>
                 <span id="game-card-owned" class="game-card__owned" data-game-role="owned" hidden>En propiedad</span>
                 <span id="game-card-hours" class="game-card__hours" data-game-role="hours" hidden>0 h</span>
+                <!-- Valoración externa (RAWG) como insignia compacta opcional (D-U06). -->
+                <span class="game-card__rating" data-game-role="rating"></span>
               </p>
               <div class="game-card__actions">
                 <!-- Solo catálogo: alta inmediata con `status:"backlog"`; si el
@@ -1874,17 +1895,9 @@
             </div>
 
             <div class="book-detail__body">
-              <!-- Bloque «catálogo»: metadatos de Open Library / Google Books. -->
-              <section class="book-detail__block" aria-labelledby="book-detail-info-heading">
-                <h3 id="book-detail-info-heading" class="sr-only">Datos del libro</h3>
-                <p id="book-detail-description" class="book-detail__description"></p>
-                <p class="book-detail__links">
-                  <!-- El enlace se oculta si no hay `catalogUrl` (AC-B04). -->
-                  <a id="book-detail-ol-link" class="btn btn--secondary" href="#" target="_blank" rel="noopener noreferrer" hidden>Ver en Open Library</a>
-                </p>
-              </section>
-
-              <!-- Bloque «seguimiento»: estado, favorito, propiedad, formato, progreso y relecturas. -->
+              <!-- Bloque «seguimiento»: estado, favorito, propiedad, formato, progreso y relecturas.
+                   Va antes que la descripción para que los datos personales
+                   aparezcan primero (REQ-U04, UI-U02b). -->
               <section class="book-detail__block" aria-labelledby="book-detail-tracking-heading">
                 <h3 id="book-detail-tracking-heading" class="book-detail__subtitle">Seguimiento</h3>
 
@@ -2003,6 +2016,20 @@
                 </div>
               </section>
 
+              <!-- Bloque «catálogo»: metadatos de Open Library / Google Books. -->
+              <section class="book-detail__block" aria-labelledby="book-detail-info-heading">
+                <h3 id="book-detail-info-heading" class="sr-only">Datos del libro</h3>
+                <!-- Descripción colapsable: cerrada por defecto (REQ-U05, UI-U02b). -->
+                <details class="book-detail__synopsis">
+                  <summary>Descripción</summary>
+                  <p id="book-detail-description" class="book-detail__description"></p>
+                </details>
+                <p class="book-detail__links">
+                  <!-- El enlace se oculta si no hay `catalogUrl` (AC-B04). -->
+                  <a id="book-detail-ol-link" class="btn btn--secondary" href="#" target="_blank" rel="noopener noreferrer" hidden>Ver en Open Library</a>
+                </p>
+              </section>
+
               <!-- =========================================================
                    UI-B07: bloque «Notas y Citas» dentro de la ficha.
                    Las notas se cargan de forma perezosa al abrir la ficha
@@ -2069,14 +2096,16 @@
                 <img class="book-card__cover" data-book-role="cover" alt="" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" loading="lazy" decoding="async">
                 <span class="book-card__title" data-book-role="title"></span>
                 <span class="book-card__author" data-book-role="author"></span>
-                <span class="book-card__year" data-book-role="year"></span>
-                <!-- «★ 4,3 (1.205)»: solo si hay valoración externa (AC-B42). -->
-                <span class="book-card__rating" data-book-role="rating" hidden></span>
               </button>
               <p class="book-card__meta">
                 <!-- Badge de estado en español (UI-B11). -->
                 <span class="book-card__status" data-book-role="status"></span>
                 <span id="book-card-owned" class="book-card__owned" data-book-role="owned" hidden>En propiedad</span>
+                <!-- Año de publicación: dato compacto de la fila de insignias
+                     (el subtítulo corto es el autor, UI-U01). -->
+                <span class="book-card__year" data-book-role="year"></span>
+                <!-- «★ 4,3 (1.205)»: solo si hay valoración externa (AC-B42). -->
+                <span class="book-card__rating" data-book-role="rating" hidden></span>
               </p>
               <!-- Barra de progreso: se oculta si no se conocen las páginas (AC-B12). -->
               <div id="book-card-progress" class="book-card__progress" data-book-role="progress" hidden>
@@ -2671,13 +2700,15 @@
                 <!-- `onerror`: la portada rota se sustituye por el
                      placeholder de `css/vinyls.css` (D-V06, AC-V05). -->
                 <img class="vinyl-card__cover" data-vinyl-role="cover" alt="" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" loading="lazy" decoding="async" onerror="this.dataset.missing='true'">
-                <span class="vinyl-card__artist" data-vinyl-role="artist"></span>
                 <span class="vinyl-card__title" data-vinyl-role="title"></span>
-                <span class="vinyl-card__year" data-vinyl-role="year"></span>
+                <span class="vinyl-card__artist" data-vinyl-role="artist"></span>
               </button>
               <p class="vinyl-card__meta">
                 <!-- Badge de estado en español (UI-V12). -->
                 <span id="vinyl-card-status" class="vinyl-card__status" data-vinyl-role="status"></span>
+                <!-- Año de edición: dato compacto de la fila de insignias
+                     (el subtítulo corto es el artista, UI-U01). -->
+                <span class="vinyl-card__year" data-vinyl-role="year"></span>
                 <!-- Badge de formato (`LP`, `7"`, …). -->
                 <span id="vinyl-card-format" class="vinyl-card__format" data-vinyl-role="format" hidden></span>
                 <!-- «20,00 €»: precio pagado o valor estimado (solo colección). -->

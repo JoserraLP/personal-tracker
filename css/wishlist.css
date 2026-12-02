@@ -2,7 +2,8 @@
    Personal Tracker — estilos de la sección de lista de deseos.
 
    Alcance (T-W06, REQ-W08 / REQ-W12, UI-W02, UI-W05, UI-W06,
-   AC-W12):
+   AC-W12; T-U09, REQ-U01…REQ-U03, REQ-U08, UI-U05…UI-U07, D-U02,
+   NFR-U01, NFR-U02):
 
    - Sección `#wishlist-section` y su cabecera.
    - Barra de resumen (`#wishlist-summary`).
@@ -39,6 +40,13 @@
      `wishlist-card-delete`. Forma canónica de clases: guiones
      (`wishlist-card-title`), tal y como fija UI-W02 de forma
      literal; no se admiten variantes BEM (`wishlist-card__title`).
+   - Exterior mínimo de tarjeta (UI-U01, REQ-U02, D-U03): portada
+     (`aspect-ratio: 4 / 3` + `object-fit: cover`) → título
+     (truncado a 2 líneas) → subtítulo corto (categoría) → fila de
+     insignias compactas (prioridad, precio compacto y estado). La
+     descripción no pertenece al exterior: vive en
+     `#wishlist-item-dialog`, así que aquí no se declara ningún
+     estilo que la renderice como texto largo.
    - Badges: el texto lo pone la vista en español («Baja»,
      «Normal», «Alta», «Pendiente», «Comprado»); el color lo
      dirige el atributo `data-priority` (`low|normal|high`) y
@@ -456,7 +464,16 @@
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
   gap: 16px;
-  align-items: start;
+  /* REQ-U01 / AC-U01: los ítems se estiran a la altura de su fila,
+     de modo que ninguna tarjeta sobresalga ni rompa la alineación. */
+  align-items: stretch;
+}
+
+/* Cada ítem de la rejilla se limita a su columna: sin `min-width: 0`
+   un título largo ensancha la columna y desborda el viewport
+   (NFR-U01, AC-U09). */
+.wishlist-list > * {
+  min-width: 0;
 }
 
 /* Agrupación por categoría (respaldo de impresión, AC-W12): en
@@ -475,6 +492,8 @@
 .wishlist-card {
   display: flex;
   flex-direction: column;
+  /* REQ-U01 / AC-U01: la tarjeta ocupa toda la altura de la fila. */
+  height: 100%;
   min-width: 0;
   background: var(--wishlist-surface);
   border: 1px solid var(--wishlist-border);
@@ -503,7 +522,8 @@
   position: relative;
   display: block;
   width: 100%;
-  aspect-ratio: 1 / 1;
+  /* Portada con proporción fija 4/3 (D-U02, REQ-U01, AC-U02). */
+  aspect-ratio: 4 / 3;
   background-color: var(--wishlist-surface-raised);
   background-image: var(--wishlist-cover-placeholder);
   background-repeat: no-repeat;
@@ -544,7 +564,8 @@
   z-index: auto;
   width: 100%;
   height: auto;
-  aspect-ratio: 1 / 1;
+  /* Misma proporción fija que el contenedor (D-U02, AC-U02). */
+  aspect-ratio: 4 / 3;
 }
 
 /* Sin portada (o imagen marcada como ausente): la imagen se
@@ -563,6 +584,9 @@
   gap: 8px;
   min-width: 0;
   padding: 12px;
+  /* Los textos restantes no desbordan la tarjeta a 360 px
+     (NFR-U01, AC-U09). */
+  overflow-wrap: break-word;
 }
 
 .wishlist-card-title {
@@ -570,15 +594,20 @@
   font-size: 0.95rem;
   font-weight: 600;
   line-height: 1.3;
-  overflow-wrap: anywhere;
+  /* Título truncado a 2 líneas (REQ-U03, AC-U04). */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  overflow-wrap: break-word;
 }
 
-.wishlist-card-description {
-  margin: 0;
-  color: var(--muted);
-  font-size: 0.85rem;
-  overflow-wrap: anywhere;
-}
+/* La descripción no forma parte del exterior de la tarjeta
+   (UI-U01, REQ-U02, D-U03): se edita y se muestra dentro de
+   `#wishlist-item-dialog`, así que aquí no se declara ningún estilo
+   que la renderice como texto largo. */
 
 .wishlist-card-meta {
   display: flex;
@@ -588,12 +617,23 @@
   margin: 0;
 }
 
-/* Precio (UI-W02): «20,00 €» en `es-ES`. */
+/* Precio (UI-W02, UI-U01): «20,00 €» en `es-ES` como metadato
+   compacto de la fila de insignias (inline, sin texto largo). */
 .wishlist-card-price {
-  font-size: 1.05rem;
-  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  color: var(--text);
+  background: var(--wishlist-surface-raised);
+  border: 1px solid var(--wishlist-border-strong);
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Sin precio: la vista omite el elemento o lo marca vacío. */
@@ -623,6 +663,38 @@
    categoría (DB-W01) y el texto el nombre en español. */
 .wishlist-card-category {
   border-color: var(--wishlist-category-color);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Subtítulo de la tarjeta (UI-U01): una sola línea con elipsis
+   (REQ-U03, AC-U04). */
+.wishlist-card-subtitle {
+  margin: 0;
+  min-width: 0;
+  max-width: 100%;
+  color: var(--muted);
+  font-size: 0.85rem;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Cuando la categoría se renderiza como subtítulo (fuera de la fila
+   de insignias) se muestra como texto compacto, no como chip. */
+.wishlist-card-body > .wishlist-card-category {
+  align-self: flex-start;
+  padding: 0;
+  color: var(--muted);
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  font-size: 0.85rem;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .wishlist-card-category::before {
@@ -660,22 +732,31 @@
   border-color: var(--wishlist-success);
 }
 
-/* Fecha de compra (UI-W02). */
+/* Fecha de compra (UI-W02): metadato compacto, una sola línea
+   (UI-U01). */
 .wishlist-card-purchased-date {
   color: var(--muted);
-  font-size: 0.78rem;
+  font-size: 0.75rem;
   font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Enlace externo «Ver» (UI-W02). */
 .wishlist-card-link {
+  display: inline-flex;
+  align-items: center;
   align-self: flex-start;
+  max-width: 100%;
   color: var(--accent);
   font-size: 0.85rem;
   font-weight: 600;
   text-decoration: none;
-  overflow-wrap: anywhere;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .wishlist-card-link:hover,
@@ -734,6 +815,7 @@
 
 .wishlist-dialog {
   width: min(620px, calc(100vw - 32px));
+  max-width: 100%;
   max-height: min(88vh, 900px);
   padding: 0;
   color: var(--text);
@@ -742,6 +824,8 @@
   border-radius: var(--radius);
   box-shadow: 0 20px 60px rgb(0 0 0 / 0.5);
   overflow: hidden;
+  /* Los textos del diálogo no desbordan el viewport (NFR-U01). */
+  overflow-wrap: break-word;
 }
 
 .wishlist-dialog[open] {
@@ -753,12 +837,18 @@
   background: rgb(0 0 0 / 0.65);
 }
 
+/* Área de scroll interno del diálogo: el formulario crece hasta el
+   alto máximo del diálogo y se desplaza dentro (UI-U06, AC-U11). */
 .wishlist-form {
   display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
   gap: 12px;
+  min-height: 0;
   padding: 16px;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
 }
 
 /* Foco inicial del diálogo: anillo visible con la navegación por
@@ -958,10 +1048,6 @@
     gap: 4px;
   }
 
-  .wishlist-card-description {
-    font-size: 0.8rem;
-  }
-
   /* Los badges conservan su color para identificar la categoría. */
   .wishlist-card-category,
   .wishlist-card-priority,
@@ -1158,16 +1244,33 @@
    ------------------------------------------------------------- */
 
 @media (max-width: 720px) {
-  .wishlist-dialog {
+  /* Diálogos en móvil (UI-U06, REQ-U08, AC-U11): ancho adaptado al
+     viewport con márgenes mínimos y alto máximo con fallback
+     progresivo (`90vh` → `90dvh`), con scroll interno. */
+  .wishlist-dialog,
+  #wishlist-item-dialog,
+  #wishlist-category-dialog {
     width: calc(100vw - 16px);
-    max-height: 92vh;
+    max-width: calc(100vw - 16px);
+    max-height: 90vh;
+    max-height: 90dvh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
   }
 }
 
 @media (max-width: 560px) {
+  /* Cuadrícula de 2 columnas con gap compacto (UI-U05, REQ-U08,
+     AC-U09). */
   .wishlist-list {
-    grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
-    gap: 12px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  /* Ningún ítem ensancha su columna (NFR-U01, AC-U09). */
+  .wishlist-list > * {
+    min-width: 0;
   }
 
   .wishlist-filters {
@@ -1184,8 +1287,36 @@
     width: 100%;
   }
 
+  /* Acciones compactas de la tarjeta: caben en la columna de 2
+     columnas y conservan el objetivo táctil de 44 px. */
+  .wishlist-card-actions {
+    gap: 6px;
+    padding: 8px;
+  }
+
   .wishlist-card-actions .btn {
     width: 100%;
+    padding: 8px 10px;
+  }
+
+  /* Objetivos táctiles ≥ 44×44 px (UI-U07, NFR-U02, AC-U10). */
+  .wishlist-section .btn,
+  .wishlist-dialog .btn,
+  .wishlist-card-actions .btn,
+  .wishlist-card-buy,
+  .wishlist-card-edit,
+  .wishlist-card-delete,
+  .wishlist-category__actions .btn {
+    min-height: 44px;
+    min-width: 44px;
+  }
+
+  .wishlist-input {
+    min-height: 44px;
+  }
+
+  .wishlist-card-link {
+    min-height: 44px;
   }
 }
 

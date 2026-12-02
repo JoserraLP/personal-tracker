@@ -147,9 +147,15 @@ const STEAM_ID_PATTERN = /^\d{17}$/;
 
 /** Título provisional de la ficha mientras llegan los datos. */
 const DETAIL_LOADING_TITLE = 'Cargando…';
-/** Mensaje mostrado cuando el juego no tiene metadatos de RAWG. */
-const DETAIL_CATALOG_HINT =
-  'Este juego no está en tu biblioteca. Añádelo para seguir tu progreso.';
+/**
+ * Aviso compacto del catálogo: el juego todavía no está en la biblioteca
+ * (D-U07, UI-U03a).
+ */
+const DETAIL_CATALOG_HINT = 'No está en tu biblioteca';
+/** Etiqueta del botón «Añadir a biblioteca» de la ficha (UI-U03b). */
+const DETAIL_ADD_BUTTON_LABEL = 'Añadir a biblioteca';
+/** Etiqueta del botón «Añadir a biblioteca» mientras guarda (UI-U03b). */
+const DETAIL_ADDING_BUTTON_LABEL = 'Añadiendo…';
 /** Aviso de error genérico de la ficha. */
 const DETAIL_ERROR_MESSAGE = 'No se pudo completar la operación.';
 /** Aviso de error al cargar o recargar los metadatos. */
@@ -329,6 +335,8 @@ let debouncedLibrarySearch = null;
  * @property {boolean} spoilerRevealed The spoilered review is visible.
  * @property {HTMLElement|null} trigger Element that opened the dialog.
  * @property {DetailPersonal} saved Last persisted personal values.
+ * @property {object|null} raw Catalog payload of RAWG used to add the game
+ *   to the library (only in the catalog context).
  */
 
 /**
@@ -344,11 +352,37 @@ function createDetailState() {
     spoilerRevealed: false,
     trigger: null,
     saved: { userRating: '', userReview: '', tags: '', hasSpoilers: false },
+    raw: null,
   };
 }
 
 /** @type {DetailState} */
 let detail = createDetailState();
+
+/**
+ * Aviso compacto del catálogo dentro de la ficha: badge con el texto
+ * «No está en tu biblioteca» y botón «Añadir a biblioteca»
+ * (UI-U03a, UI-U03b).
+ *
+ * @type {HTMLElement|null}
+ */
+let detailHintNode = null;
+
+/**
+ * Botón «Añadir a biblioteca» del aviso compacto de la ficha
+ * (`#game-detail-add`) (UI-U03b).
+ *
+ * @type {HTMLElement|null}
+ */
+let detailAddButton = null;
+
+/**
+ * `true` mientras el botón «Añadir a biblioteca» está haciendo el alta:
+ * evita altas duplicadas (UI-U03b).
+ *
+ * @type {boolean}
+ */
+let detailAddPending = false;
 
 /* ------------------------------------------------------------------ */
 /* Generic helpers                                                    */
@@ -1148,6 +1182,28 @@ function createGameCard(doc, mode) {
 }
 
 /**
+ * Adds a catalog game to the library (UI-U03b, AC-U07).
+ *
+ * Shared by the «Añadir» button of the catalog cards and the
+ * «Añadir a biblioteca» button of the detail dialog: both use the same
+ * repository write (`addFromRawg`) with the default status of the module.
+ *
+ * @param {object} summary Catalog summary of the game.
+ * @param {string} rawgId RAWG id of the game, as text.
+ * @returns {Promise<string>} Id of the library document.
+ */
+async function addCatalogGameToLibrary(summary, rawgId) {
+  const numericId = Number(rawgId);
+  const docId = await addFromRawg({
+    ...summary,
+    rawgId: Number.isFinite(numericId) ? numericId : rawgId,
+  });
+  tracked.set(String(rawgId), summary);
+  refreshCatalogAddButtons();
+  return docId;
+}
+
+/**
  * Adds a catalog game to the library.
  * @param {HTMLElement} button
  */
@@ -1155,19 +1211,13 @@ async function handleAddToLibrary(button) {
   const summary = catalogSummaries.get(button);
   const rawgId = button?.dataset?.rawgId;
   if (!summary || !rawgId) return;
-  const numericId = Number(rawgId);
   button.disabled = true;
   setText(button, 'Añadiendo…');
   try {
-    await addFromRawg({
-      ...summary,
-      rawgId: Number.isFinite(numericId) ? numericId : rawgId,
-    });
-    tracked.set(String(rawgId), summary);
+    await addCatalogGameToLibrary(summary, rawgId);
     // The success goes to the `role="status"` node, the errors to the
     // `role="alert"` one.
     showStatusNotice(ADD_SUCCESS_MESSAGE);
-    refreshCatalogAddButtons();
   } catch (error) {
     showAlertNotice(ADD_ERROR_MESSAGE);
     button.disabled = false;
@@ -2679,6 +2729,10 @@ function showDetailStatus(message) {
 
 /**
  * Clears the messages of the dialog.
+ *
+ * Only the notice (`role="status"`) and the error (`role="alert"`) nodes
+ * are emptied: the compact notice of the library (`.game-detail__hint`)
+ * keeps its badge and its button (UI-U03a, UI-U03b).
  */
 function clearDetailMessages() {
   setMessage(els.detailError, '');
@@ -2779,6 +2833,11 @@ function updateDetailControls() {
     if (detailSteamBusy) els.detailSteamSync.setAttribute('aria-busy', 'true');
     else els.detailSteamSync.removeAttribute('aria-busy');
   }
+
+  // Aviso compacto del catálogo (UI-U03a, UI-U03b): el badge y el botón
+  // «Añadir a biblioteca» solo se muestran cuando el juego NO está en la
+  // biblioteca.
+  updateDetailHint(detail.inLibrary);
 
   updateDlcControls();
 }
@@ -2884,6 +2943,9 @@ async function openGameDetail(doc, mode, trigger) {
     docId,
     inLibrary: docId !== '',
     trigger: trigger ?? null,
+    // El payload de RAWG solo se guarda en el contexto del catálogo: es
+    // lo que permite el alta desde la ficha (UI-U03b).
+    raw: null,
   };
 
   renderDetailSkeleton();
@@ -2918,16 +2980,23 @@ async function openGameDetail(doc, mode, trigger) {
     // llama a RAWG si la subcolección está vacía y `dlcsSyncedAt` no
     // está escrito, así que reabrir la ficha no cuesta peticiones.
     await loadDlcs();
+    // El juego está en la biblioteca: el aviso compacto del catálogo no
+    // se muestra (UI-U03a, UI-U03b).
+    updateDetailHint(true);
     return;
   }
 
   // Juego del catálogo sin documento en la biblioteca: metadatos en solo
-  // lectura.
+  // lectura. El payload de RAWG se conserva para el alta desde la ficha
+  // (UI-U03b).
+  detail.raw = doc;
   renderDetailMeta(doc);
   renderDetailTracking({});
   renderDetailPersonal({});
   updateDetailControls();
-  showDetailStatus(DETAIL_CATALOG_HINT);
+  // Aviso compacto «No está en tu biblioteca» con el botón «Añadir a
+  // biblioteca» (UI-U03a, UI-U03b).
+  updateDetailHint(detail.inLibrary);
 }
 
 /**
@@ -3408,6 +3477,8 @@ function onDetailDialogClose() {
   detail = createDetailState();
   resetDlcBlock();
   clearDetailMessages();
+  // El aviso compacto se oculta al cerrar la ficha (UI-U03a).
+  updateDetailHint(true);
   // El aviso de la sincronización con Steam se limpia al cerrar la ficha.
   clearSteamSyncStatus();
   if (trigger && trigger.isConnected && typeof trigger.focus === 'function') {
@@ -3461,10 +3532,138 @@ function ensureDetailMessageNodes() {
 }
 
 /**
+ * Creates the compact notice of the library of the dialog (UI-U03a,
+ * UI-U03b, D-U07): a container `game-detail__hint` with `role="status"`
+ * that holds the badge «No está en tu biblioteca» and the button
+ * «Añadir a biblioteca» (`#game-detail-add`).
+ *
+ * `index.html` does not ship the notice: the view creates it once per
+ * mount and removes it again on unmount.
+ *
+ * @returns {HTMLElement|null} The container of the notice.
+ */
+function ensureDetailHintNode() {
+  const dialog = els.detail;
+  if (!dialog) return null;
+  const body = dialog.querySelector('.game-detail__body');
+  if (!body) return null;
+
+  if (detailHintNode && detailHintNode.isConnected) return detailHintNode;
+
+  // A notice left by a previous mount is removed first, so the dialog
+  // never shows two of them.
+  const stale = body.querySelector('.game-detail__hint');
+  if (stale) stale.remove();
+
+  const node = document.createElement('p');
+  node.className = 'game-detail__hint';
+  node.setAttribute('role', 'status');
+  node.hidden = true;
+
+  // Badge sutil con el texto compacto del aviso (UI-U03a).
+  const badge = document.createElement('span');
+  badge.className = 'game-detail__hint-badge';
+  badge.textContent = DETAIL_CATALOG_HINT;
+  node.appendChild(badge);
+
+  // Botón de alta: mismo flujo que el «Añadir» de la tarjeta (UI-U03b).
+  const button = document.createElement('button');
+  button.id = 'game-detail-add';
+  button.type = 'button';
+  button.textContent = DETAIL_ADD_BUTTON_LABEL;
+  node.appendChild(button);
+
+  body.insertBefore(node, body.firstChild);
+
+  detailHintNode = node;
+  detailAddButton = button;
+  on(button, 'click', () => {
+    void handleDetailAdd();
+  });
+  return node;
+}
+
+/**
+ * Shows or hides the compact notice of the library (UI-U03a, UI-U03b).
+ *
+ * The badge and the button are only offered when the game is not in the
+ * library yet and the catalog payload is available.
+ *
+ * @param {boolean} inLibrary
+ */
+function updateDetailHint(inLibrary) {
+  const node = detailHintNode;
+  if (!node) return;
+  const show = inLibrary !== true && detail.raw !== null;
+  setVisible(node, show);
+
+  // El badge y el botón se ocultan por separado: el aviso compacto
+  // desaparece por completo cuando el juego ya está en la biblioteca.
+  const badge = node.querySelector('.game-detail__hint-badge');
+  if (badge) setVisible(badge, show);
+
+  const button = detailAddButton;
+  if (!button) return;
+  setVisible(button, show);
+  button.disabled = detailAddPending;
+  if (!detailAddPending) setText(button, DETAIL_ADD_BUTTON_LABEL);
+}
+
+/**
+ * «Añadir a biblioteca» of the detail: the catalog game is added to the
+ * library with the default status of the module, exactly like the
+ * «Añadir» button of the catalog cards (UI-U03b, AC-U07).
+ *
+ * @returns {Promise<void>}
+ */
+async function handleDetailAdd() {
+  if (detailAddPending) return;
+  const button = detailAddButton;
+  const raw = detail.raw;
+  if (!button || !raw || detail.inLibrary) return;
+
+  // Mismo identificador que usa el «Añadir» de la tarjeta (UI-U03b).
+  const rawgId = rawgKey(raw) !== '' ? rawgKey(raw) : documentId(raw);
+  if (rawgId === '') return;
+
+  detailAddPending = true;
+  button.disabled = true;
+  setText(button, DETAIL_ADDING_BUTTON_LABEL);
+
+  try {
+    const docId = await addCatalogGameToLibrary(raw, rawgId);
+    // El juego ya está en la biblioteca: el aviso compacto desaparece y
+    // el bloque de seguimiento queda operativo.
+    detail.inLibrary = true;
+    detail.docId = docId;
+    detail.raw = null;
+    detail.game = {
+      ...raw,
+      id: docId,
+      gameId: docId,
+      rawgId: Number(rawgId),
+      status: typeof raw.status === 'string' && raw.status !== '' ? raw.status : 'backlog',
+    };
+    renderDetailTracking(detail.game);
+    renderDetailPersonal(detail.game);
+    updateDetailControls();
+    updateDetailHint(detail.inLibrary);
+    showDetailStatus(ADD_SUCCESS_MESSAGE);
+  } catch (error) {
+    showDetailError(ADD_ERROR_MESSAGE);
+    button.disabled = false;
+    setText(button, DETAIL_ADD_BUTTON_LABEL);
+  } finally {
+    detailAddPending = false;
+  }
+}
+
+/**
  * Wires the detail dialog (UI-G06).
  */
 function setupGameDetail() {
   ensureDetailMessageNodes();
+  ensureDetailHintNode();
 
   appendMissingOptions(els.detailPlatform, optionEntries(PLATFORM_OPTIONS));
   appendMissingOptions(els.detailStorefront, optionEntries(STORE_VALUES));
@@ -4585,4 +4784,9 @@ export function unmountGames() {
   els.collectionsStatus?.remove();
   els.collectionsError = null;
   els.collectionsStatus = null;
+  // Aviso compacto de la biblioteca: la vista lo crea y lo retira (D-U07).
+  detailHintNode?.remove();
+  detailHintNode = null;
+  detailAddButton = null;
+  detailAddPending = false;
 }
