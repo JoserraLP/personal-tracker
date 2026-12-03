@@ -244,6 +244,7 @@ export async function addAllowedUser(email, addedBy) {
   }
 
   const ref = allowedUserDocRef(normalized);
+  console.log("admin-users: precheck getDoc", normalized);
   const existing = await getDoc(ref);
   if (existing.exists()) {
     throw new AllowlistRepositoryError(
@@ -253,6 +254,7 @@ export async function addAllowedUser(email, addedBy) {
   }
 
   const normalizedAddedBy = normalizeEmail(addedBy);
+  console.log("admin-users: writing setDoc", normalized);
   await setDoc(ref, {
     email: normalized,
     addedBy: normalizedAddedBy,
