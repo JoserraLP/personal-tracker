@@ -2,5 +2,41 @@
   "firestore": {
     "rules": "firestore.rules",
     "indexes": "firestore.indexes.json"
+  },
+  "hosting": {
+    "public": ".",
+    "ignore": [
+      "firebase.json",
+      "**/.*",
+      "**/node_modules/**",
+      "openspec/**",
+      "specs/**",
+      "tests/**",
+      "scripts/**",
+      "cloudflare/**",
+      "tasks.md",
+      "README.md",
+      "firestore.rules",
+      "firestore.indexes.json",
+      "firestore-debug.log",
+      "run-next-issues.ps1",
+      "_site/**",
+      "temp-original-clone/**",
+      "opencode-session.log",
+      "session-failure.txt",
+      "candidate.json",
+      "sdd_prompt.md",
+      "__pycache__/**"
+    ],
+    "headers": [
+      {
+        "source": "**",
+        "headers": [
+          { "key": "X-Content-Type-Options", "value": "nosniff" },
+          { "key": "Referrer-Policy", "value": "no-referrer" },
+          { "key": "X-Frame-Options", "value": "DENY" }
+        ]
+      }
+    ]
   }
 }

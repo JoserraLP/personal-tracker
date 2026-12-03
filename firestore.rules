@@ -1,43 +1,64 @@
 rules_version = '2';
 
 // =============================================================
-// Modelo: cualquier correo de la lista puede registrarse y usar la
-// app. Como el acceso ya está controlado por esa lista, todos los
-// usuarios registrados se consideran "amigos" entre sí:
-//   - Cada uno solo puede ESCRIBIR sus propios datos.
-//   - El perfil de usuario lo puede leer cualquiera de la lista
-//     (para la sección de Amigos).
-//   - Los datos de ocio (movies, series, books, games, anime) son
-//     PRIVADOS: solo el dueño puede leerlos o escribirlos (D-006).
-//   - Las notificaciones son privadas: cada uno solo ve las suyas.
+// Modelo (admin-allowlist-and-docs, REQ-L01/REQ-A2): la allowlist ya NO
+// vive en dos copias hardcodeadas. El administrador principal es
+// ADMIN_EMAIL = "djoserralozanopinilla@gmail.com" (isAdmin(), SEC-L01) y
+// el resto de usuarios autorizados viven en la colección raíz
+// allowedUsers/{normalizedEmail} (docs inmutables, DB-L01), gestionada
+// desde la app por el admin (SEC-L03). isAllowedUser() (SEC-L02) exige
+// sesión con email_verified == true y admin o doc en allowedUsers.
+//   - Aislamiento owner-only estricto (REQ-L04, SEC-L04): perfil y
+//     recipes/ingredients/menus/tags/gym-workouts/gym-exercises solo los
+//     lee/ellos su dueño. Excepción declarada: /catalog/{mediaId} sigue
+//     compartido (solo lectura) por ser catálogo global.
 //
-// IMPORTANTE (spec 001): la lista de correos autorizados vive en DOS
-// sitios sincronizados a mano:
-//   1) js/allowed-emails.js — puerta de acceso de la WEB (login con
-//      Google + aviso «Tu correo no está en la lista de invitados»).
-//   2) isAllowedUser() aquí abajo — protección de DATOS en el
-//      servidor: esta copia es la que Firestore realmente exige.
-// Para añadir o quitar un invitado: edita AMBAS listas y publica
-// estas reglas en Firebase console → Firestore Database → Reglas.
-//
-// IMPORTANTE: publicar estas reglas es manual — Firebase console →
-// Firestore Database → Reglas.
+// IMPORTANTE (Q-L02): publicar estas reglas es MANUAL — Firebase console
+// → Firestore Database → Reglas. Hasta publicarlas, allowedUsers no
+// existe en el proyecto y el gate *fail-closed* deniega a todos los
+// no-admin (REQ-F2 MODIFIED).
 // =============================================================
 
 service cloud.firestore {
   match /databases/{database}/documents {
 
+    // SEC-L01: administrador principal embebido (REQ-L01).
+    function isAdmin() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == "djoserralozanopinilla@gmail.com";
+    }
+
+    // SEC-L02 (REQ-A2 MODIFIED): la lista hardcodeada se elimina; el
+    // acceso es admin o documento propio en allowedUsers, siempre con
+    // email_verified == true.
     function isAllowedUser() {
       return request.auth != null
         && request.auth.token.email_verified == true
-        && request.auth.token.email in [
-          "admin@admin.es",
-          "djoserralozanopinilla@gmail.com"
-        ];
+        && (isAdmin()
+          || exists(/databases/$(database)/documents/allowedUsers/$(request.auth.token.email)));
     }
 
     function isOwner(userId) {
       return request.auth.uid == userId;
+    }
+
+    // Allowlist dinámica (REQ-L01, SEC-L03, DB-L02): colección raíz de
+    // docs inmutables (update denegado, AC-L10) gestionada solo por el
+    // admin. El delete de ADMIN_EMAIL está prohibido (AC-L03). Publicación
+    // manual (Q-L02, patrón T-V14): ver cabecera.
+    match /allowedUsers/{allowedEmail} {
+      allow get: if isAllowedUser() && (isAdmin() || request.auth.token.email == allowedEmail);
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && request.resource.data.hasOnly(["email", "addedBy", "addedAt"])
+        && request.resource.data.email is string
+        && request.resource.data.email.matches('^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$')
+        && request.resource.data.email == allowedEmail
+        && request.resource.data.addedBy is string
+        && request.resource.data.addedAt is timestamp;
+      allow update: if false;
+      allow delete: if isAdmin() && allowedEmail != "djoserralozanopinilla@gmail.com";
     }
 
     // Validaciones condicionales (SEC-03): solo se exigen si el campo
@@ -119,9 +140,9 @@ service cloud.firestore {
     }
 
     match /users/{userId} {
-      // El perfil (nombre, foto, email) lo puede ver cualquier usuario
-      // autorizado, para poder listar "amigos". Solo el dueño lo edita.
-      allow read: if isAllowedUser();
+      // REQ-L04 / SEC-L04: el perfil pasa a owner-only (era lectura
+      // cruzada entre amigos); la sección Amigos deja de leer perfiles.
+      allow read: if isAllowedUser() && isOwner(userId);
       allow write: if isAllowedUser() && isOwner(userId);
 
       // Datos de ocio: privados del propietario (owner-only).
@@ -231,39 +252,33 @@ service cloud.firestore {
       }
 
       // Sección de recetas (issue #64): recetas, catálogo de
-      // ingredientes, menús semanales y etiquetas propias.
-      // Lectura entre amigos autorizados, escritura solo del dueño.
+      // ingredientes, menús semanales y etiquetas propias. Owner-only
+      // estricto desde REQ-L04/SEC-L04 (antes lectura entre amigos).
       match /recipes/{itemId} {
-        allow read: if isAllowedUser();
-        allow write: if isAllowedUser() && isOwner(userId);
+        allow read, write: if isAllowedUser() && isOwner(userId);
       }
 
       match /ingredients/{itemId} {
-        allow read: if isAllowedUser();
-        allow write: if isAllowedUser() && isOwner(userId);
+        allow read, write: if isAllowedUser() && isOwner(userId);
       }
 
       match /menus/{itemId} {
-        allow read: if isAllowedUser();
-        allow write: if isAllowedUser() && isOwner(userId);
+        allow read, write: if isAllowedUser() && isOwner(userId);
       }
 
       match /tags/{itemId} {
-        allow read: if isAllowedUser();
-        allow write: if isAllowedUser() && isOwner(userId);
+        allow read, write: if isAllowedUser() && isOwner(userId);
       }
 
       // Sección de gimnasio (issue #62): entrenos y catálogo de
-      // ejercicios. Mismo patrón que el resto: lectura entre amigos
-      // autorizados, escritura solo del dueño.
+      // ejercicios. Mismo patrón que el resto: owner-only estricto
+      // desde REQ-L04/SEC-L04 (antes lectura entre amigos).
       match /gym-workouts/{itemId} {
-        allow read: if isAllowedUser();
-        allow write: if isAllowedUser() && isOwner(userId);
+        allow read, write: if isAllowedUser() && isOwner(userId);
       }
 
       match /gym-exercises/{itemId} {
-        allow read: if isAllowedUser();
-        allow write: if isAllowedUser() && isOwner(userId);
+        allow read, write: if isAllowedUser() && isOwner(userId);
       }
 
       // Lista de deseos (Compras): cosas que comprar con precio,

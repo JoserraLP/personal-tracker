@@ -9,7 +9,8 @@
 // `js/app.js` importa Firebase (CDN), así que no se puede cargar tal
 // cual en Node. Estas pruebas lo cargan con `mock.module` (flag
 // `--experimental-test-module-mocks`) sustituyendo `firebase.js`,
-// `allowed-emails.js`, `moviesView.js`, `seriesView.js`,
+// `admin/allowlistRepository.js`, `admin/adminView.js`,
+// `moviesView.js`, `seriesView.js`,
 // `games/gamesView.js` y `books/booksView.js` por dobles, contra un
 // DOM falso mínimo. No se modifica ningún fichero de la aplicación.
 // =============================================================
@@ -111,8 +112,26 @@ mock.module(new URL("../../js/firebase.js", import.meta.url).href, {
   },
 });
 
-mock.module(new URL("../../js/allowed-emails.js", import.meta.url).href, {
-  namedExports: { isEmailAllowed: () => true },
+// Doble del gate de acceso (REQ-L08, AC-L06): `checkEmailAllowed`
+// autoriza siempre la sesión y los helpers CRUD quedan stubbeados
+// para que la cadena transitiva no llegue a Firestore (sin red).
+mock.module(
+  new URL("../../js/admin/allowlistRepository.js", import.meta.url).href,
+  {
+    namedExports: {
+      checkEmailAllowed: async () => true,
+      listAllowedUsers: async () => [],
+      addAllowedUser: async () => ({}),
+      removeAllowedUser: async () => {},
+    },
+  },
+);
+
+// `js/app.js` llama a `initAdminView` desde el gate; el doble lo
+// deja como no-op sin arrastrar la cadena transitiva de
+// `adminView.js` (`allowlistRepository.js` → `firebase.js`).
+mock.module(new URL("../../js/admin/adminView.js", import.meta.url).href, {
+  namedExports: { initAdminView: () => {} },
 });
 
 mock.module(new URL("../../js/series/seriesView.js", import.meta.url).href, {

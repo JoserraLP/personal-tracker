@@ -17,7 +17,8 @@
 // `js/app.js` imports Firebase (CDN), so it cannot be loaded as is
 // in Node. These tests load it with `mock.module` (flag
 // `--experimental-test-module-mocks`) replacing `firebase.js`,
-// `allowed-emails.js`, the six previous view modules and
+// `admin/allowlistRepository.js`, `admin/adminView.js`, the six
+// previous view modules and
 // `experiences/experiencesView.js` with doubles, against a minimal
 // fake DOM. No application file is modified.
 // =============================================================
@@ -158,8 +159,26 @@ mock.module(new URL("../../js/firebase.js", import.meta.url).href, {
   },
 });
 
-mock.module(new URL("../../js/allowed-emails.js", import.meta.url).href, {
-  namedExports: { isEmailAllowed: () => true },
+// Access gate double (REQ-L08, AC-L06): `checkEmailAllowed` always
+// authorises the session, and the CRUD helpers are stubbed so the
+// transitive chain never reaches Firestore (no network).
+mock.module(
+  new URL("../../js/admin/allowlistRepository.js", import.meta.url).href,
+  {
+    namedExports: {
+      checkEmailAllowed: async () => true,
+      listAllowedUsers: async () => [],
+      addAllowedUser: async () => ({}),
+      removeAllowedUser: async () => {},
+    },
+  },
+);
+
+// `js/app.js` calls `initAdminView` straight from the gate, so its
+// double keeps it a no-op without dragging `adminView.js`'s own
+// transitive chain (`allowlistRepository.js` → `firebase.js`).
+mock.module(new URL("../../js/admin/adminView.js", import.meta.url).href, {
+  namedExports: { initAdminView: () => {} },
 });
 
 // Movies view: double with counters, needed to prove the exclusive

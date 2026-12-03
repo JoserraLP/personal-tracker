@@ -1,0 +1,399 @@
+/* =============================================================
+   Personal Tracker — estilos del panel de administración de la
+   allowlist.
+
+   Alcance (T-L05, REQ-L09 / REQ-L03, UI-L01…UI-L03, AC-L01):
+
+   - Botón `#admin-users-open` de la barra superior (`.app-topbar__actions`).
+   - Diálogo nativo `<dialog id="admin-users-dialog">` con su fondo
+     (`::backdrop`) y su contenido (`.admin-dialog__*`).
+   - Listado `#admin-users-list` con las filas de correos autorizados
+     (`data-allowed-email`), la etiqueta «Administrador principal» y
+     el estado vacío en español.
+   - Formulario `#admin-users-form` (alta de correo) y avisos
+     `#admin-users-error` en español.
+
+   Depende de los tokens de `css/app.css` (`--bg`, `--panel`,
+   `--text`, `--muted`, `--accent`, `--error`, `--border`,
+   `--radius`); aquí no se redefine ninguno, de modo que el shell
+   queda intacto.
+
+   Aislamiento: todos los selectores están prefijados (`admin-` en las
+   clases, `#admin-` en los identificadores). No hay selectores
+   globales (`*`, `body`, `button`, `input`, `.btn`…), así que ni el
+   shell ni el resto de secciones se ven afectados (REQ-L09).
+
+   Contrato con `js/admin/adminView.js` (T-L07):
+
+   - Fila de usuario (inyectada en `#admin-users-list`):
+     `<li class="admin-user" data-allowed-email="correo@ejemplo.com">`
+     con `.admin-user__email`, `.admin-user__meta` (`.admin-user__date`
+     y `.admin-user__added-by`), la insignia `.admin-user__badge`
+     («Administrador principal», solo en la fila de `ADMIN_EMAIL`) y
+     el botón `.admin-user__remove` con el atributo repetible
+     `data-admin-remove` (sin botón de baja en la fila del admin).
+   - Estado vacío: `<li class="admin-users-list__empty">Todavía no hay
+     usuarios autorizados.</li>`; como respaldo, si la lista queda sin
+     hijos, `:empty::before` pinta el mismo texto en español.
+   - Errores: `#admin-users-error` (`role="alert"`) muestra los avisos
+     en español («No se pudo consultar la lista. Inténtalo de nuevo.»).
+
+   Accesibilidad (NFR-B02): objetivos táctiles ≥ 44×44 px en botón,
+   filas e inputs; anillo de foco visible en todos los controles;
+   contraste AA (≥ 4,5:1 en texto normal) sobre las superficies
+   propias del panel.
+
+   Mobile-first: los estilos base corresponden a la vista estrecha y
+   las adaptaciones a pantallas anchas van en `@media (min-width: …)`.
+   ============================================================= */
+
+/* -------------------------------------------------------------
+   Botón de la barra superior (UI-L01)
+   ------------------------------------------------------------- */
+
+#admin-users-open {
+  width: auto;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 10px 16px;
+  white-space: nowrap;
+}
+
+/* -------------------------------------------------------------
+   Diálogo (UI-L02, UI-L03)
+   ------------------------------------------------------------- */
+
+.admin-dialog {
+  width: min(520px, calc(100vw - 24px));
+  max-width: 100%;
+  max-height: 88vh;
+  max-height: 88dvh;
+  padding: 0;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 20px 60px rgb(0 0 0 / 0.5);
+  overflow: hidden;
+  overflow-wrap: break-word;
+}
+
+.admin-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+/* Fondo modal de `showModal()` (UI-L03). */
+.admin-dialog::backdrop {
+  background: rgb(0 0 0 / 0.68);
+}
+
+.admin-dialog__inner {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-height: 0;
+  padding: 16px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.admin-dialog__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.admin-dialog__title {
+  margin: 0;
+  font-size: 1.15rem;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+/* Foco inicial del diálogo (foco programático sobre el título). */
+.admin-dialog__title:focus-visible,
+.admin-dialog:focus-within .admin-dialog__title {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+  border-radius: 4px;
+}
+
+#admin-users-close {
+  min-height: 44px;
+  min-width: 44px;
+  padding: 10px 16px;
+  font: inherit;
+  font-weight: 600;
+  color: var(--text);
+  background: #2b2620;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+#admin-users-close:hover {
+  background: #38332b;
+}
+
+#admin-users-close:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* -------------------------------------------------------------
+   Listado de usuarios autorizados (UI-L02, UI-L03, AC-L01)
+   ------------------------------------------------------------- */
+
+.admin-users-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* Fila de un correo autorizado (el atributo `data-allowed-email`
+   identifica al usuario de la fila). */
+#admin-users-list > li[data-allowed-email] {
+  overflow-wrap: anywhere;
+}
+
+/* Cualquier fila del listado (incluida la fila sintética del
+   administrador principal). El estado vacío tiene su propio estilo. */
+#admin-users-list > li:not(.admin-users-list__empty) {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  min-height: 44px;
+  padding: 12px;
+  background: #2b2620;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.admin-user__email {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.admin-user__meta {
+  color: var(--muted);
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
+.admin-user__date,
+.admin-user__added-by {
+  color: var(--muted);
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
+/* Etiqueta «Administrador principal» (AC-L01). */
+.admin-user__badge,
+[data-admin-primary="true"] .admin-user__badge {
+  align-self: flex-start;
+  padding: 4px 10px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--accent);
+  background: rgb(138 180 248 / 0.12);
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  overflow-wrap: anywhere;
+}
+
+/* Botón «Eliminar» de cada fila (atributo repetible
+   `data-admin-remove`, UI-L02). */
+#admin-users-list [data-admin-remove],
+.admin-user__remove {
+  align-self: flex-start;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 10px 16px;
+  font: inherit;
+  font-weight: 600;
+  color: var(--error);
+  background: rgb(255 138 128 / 0.12);
+  border: 1px solid rgb(255 138 128 / 0.55);
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+#admin-users-list [data-admin-remove]:hover,
+.admin-user__remove:hover {
+  background: rgb(255 138 128 / 0.2);
+}
+
+#admin-users-list [data-admin-remove]:focus-visible,
+.admin-user__remove:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Estado vacío en español (UI-L03): lo inyecta la vista y, si la
+   lista queda sin hijos, lo pinta el propio CSS. */
+.admin-users-list__empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  margin: 0;
+  padding: 16px 12px;
+  color: var(--muted);
+  text-align: center;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+}
+
+#admin-users-list:empty::before {
+  content: "Todavía no hay usuarios autorizados.";
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 16px 12px;
+  color: var(--muted);
+  text-align: center;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+}
+
+/* -------------------------------------------------------------
+   Alta de correo y avisos (UI-L02, UI-L03)
+   ------------------------------------------------------------- */
+
+.admin-form {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+  margin: 0;
+}
+
+.admin-label {
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+#admin-users-email {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 12px;
+  font: inherit;
+  color: var(--text);
+  background: #2b2620;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+#admin-users-email::placeholder {
+  color: var(--muted);
+}
+
+#admin-users-email:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+#admin-users-add {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 12px 16px;
+  font: inherit;
+  font-weight: 600;
+  color: #1f1f1f;
+  background: var(--accent);
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+#admin-users-add:hover {
+  background: #a6c6fa;
+}
+
+#admin-users-add:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+#admin-users-add:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+/* Avisos en español: altas inválidas y errores de red (UI-L03). */
+#admin-users-error {
+  margin: 0;
+  padding: 10px 12px;
+  color: var(--error);
+  font-size: 0.9rem;
+  background: rgb(255 138 128 / 0.12);
+  border: 1px solid rgb(255 138 128 / 0.55);
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+
+/* -------------------------------------------------------------
+   Pantallas anchas
+   ------------------------------------------------------------- */
+
+@media (min-width: 720px) {
+  .admin-dialog {
+    width: min(560px, calc(100vw - 48px));
+  }
+
+  .admin-dialog__inner {
+    padding: 20px;
+  }
+
+  /* La fila reparte el contenido: el botón de baja queda a la
+     derecha; en móvil se apila. */
+  #admin-users-list > li:not(.admin-users-list__empty) {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+  }
+
+  #admin-users-list [data-admin-remove],
+  .admin-user__remove {
+    margin-left: auto;
+  }
+
+  /* El alta de correo pasa a fila: campo a la izquierda y botón a la
+     derecha, siempre con objetivo táctil de 44 px. */
+  .admin-form {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: end;
+  }
+
+  .admin-label {
+    grid-column: 1 / -1;
+  }
+
+  #admin-users-add {
+    width: auto;
+  }
+}
+
+/* Respeta la preferencia de movimiento reducido. */
+@media (prefers-reduced-motion: reduce) {
+  #admin-users-open,
+  #admin-users-close,
+  #admin-users-add,
+  #admin-users-list [data-admin-remove],
+  .admin-user__remove {
+    transition: none;
+  }
+}

@@ -3,6 +3,10 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <!-- CSP conservadora (SEC-L05, REQ-L05): allowlist exacta de hosts,
+       sin `unsafe-inline` en `script-src`. `frame-ancestors` no se
+       declara aquí (D-L06). -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://www.gstatic.com https://unpkg.com; style-src 'self' 'unsafe-inline' https://unpkg.com; img-src 'self' data: blob: https://unpkg.com https://image.tmdb.org https://tile.openstreetmap.org https://openlibrary.org https://covers.openlibrary.org https://coverartarchive.org https://flagcdn.com https://api.open-meteo.com https://media.rawg.io https://cdn.akamai.steamstatic.com https://shared.akamai.steamstatic.com https://*.googleusercontent.com; connect-src 'self' https://www.gstatic.com https://*.googleapis.com https://api.themoviedb.org https://api.rawg.io https://openlibrary.org https://covers.openlibrary.org https://coverartarchive.org https://api.open-meteo.com https://geocoding-api.open-meteo.com https://musicbrainz.org https://*.workers.dev; font-src 'self' data:; frame-src https://accounts.google.com; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
   <meta name="theme-color" content="#171512">
   <meta name="description" content="Personal Tracker">
   <title>Personal Tracker</title>
@@ -20,6 +24,8 @@
   <link rel="stylesheet" href="./css/wishlist.css">
   <!-- Estilos de la sección de experiencias (T-E07 los define en `css/experiences.css`). -->
   <link rel="stylesheet" href="./css/experiences.css">
+  <!-- Estilos del panel de administración de la allowlist (T-L05 los define en `css/admin.css`). -->
+  <link rel="stylesheet" href="./css/admin.css">
   <!-- Leaflet 1.9.4 from CDN with SRI: styles of the experiences map (REQ-E16). -->
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H" crossorigin="anonymous">
 </head>
@@ -55,6 +61,10 @@
           <!-- Modo Ruleta (UI-E02): solo visible mientras la sección de
                experiencias está activa; `js/app.js` alterna su visibilidad. -->
           <button id="experiences-roulette-open" class="btn btn--secondary" type="button" hidden>Modo Ruleta</button>
+          <!-- UI-L01 (REQ-L03): gestión de la allowlist. El botón solo
+               se muestra si `isAdminEmail(user.email)`; por defecto
+               queda oculto en `login`/`denied`/`loading`. -->
+          <button id="admin-users-open" class="btn btn--secondary" type="button" hidden>Usuarios</button>
           <button id="btn-logout" class="btn btn--logout" type="button">Salir</button>
         </div>
       </header>
@@ -2697,9 +2707,12 @@
           <template id="vinyl-card-template">
             <article class="vinyl-card" data-vinyl-role="card">
               <button id="vinyl-card-open" class="vinyl-card__open" type="button" data-vinyl-role="open">
-                <!-- `onerror`: la portada rota se sustituye por el
-                     placeholder de `css/vinyls.css` (D-V06, AC-V05). -->
-                <img class="vinyl-card__cover" data-vinyl-role="cover" alt="" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" loading="lazy" decoding="async" onerror="this.dataset.missing='true'">
+                <!-- La portada rota se sustituye por el placeholder de
+                     `css/vinyls.css` (D-V06, AC-V05): el atributo
+                     `data-missing` lo marca ahora la delegación JS del
+                     evento `error` sobre `document` (ALG-L07); aquí no
+                     hay `onerror` inline (SEC-L05). -->
+                <img class="vinyl-card__cover" data-vinyl-role="cover" alt="" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" loading="lazy" decoding="async">
                 <span class="vinyl-card__title" data-vinyl-role="title"></span>
                 <span class="vinyl-card__artist" data-vinyl-role="artist"></span>
               </button>
@@ -3257,6 +3270,37 @@
           </dialog>
         </section>
       </div>
+
+      <!-- =============================================================
+           Panel de administración de la allowlist (UI-L01…UI-L03,
+           REQ-L03). El botón `#admin-users-open` solo se muestra si
+           `isAdminEmail(user.email)`; este `<dialog>` nativo se abre
+           con `showModal()` y la vista (`js/admin/adminView.js`)
+           inyecta las filas en `#admin-users-list`. Todos los ids son
+           estables (REQ-C2) y no deben renombrarse.
+           ============================================================= -->
+      <dialog id="admin-users-dialog" class="admin-dialog" aria-labelledby="admin-users-title">
+        <div class="admin-dialog__inner">
+          <div class="admin-dialog__header">
+            <h2 id="admin-users-title" class="admin-dialog__title" tabindex="-1">Usuarios autorizados</h2>
+            <button id="admin-users-close" class="admin-dialog__close" type="button">Cerrar</button>
+          </div>
+
+          <!-- Listado de correos autorizados: cada fila inyectada lleva
+               `data-allowed-email` y, en su caso, el botón
+               `data-admin-remove` (UI-L02). -->
+          <ul id="admin-users-list" class="admin-users-list"></ul>
+
+          <form id="admin-users-form" class="admin-form" novalidate>
+            <label class="admin-label" for="admin-users-email">Correo electrónico</label>
+            <input id="admin-users-email" class="admin-input" type="email" name="email" autocomplete="email" inputmode="email" placeholder="nombre@ejemplo.com" required>
+            <button id="admin-users-add" class="btn" type="submit">Añadir</button>
+          </form>
+
+          <!-- Avisos en español: altas inválidas y errores de red. -->
+          <p id="admin-users-error" class="admin-error" role="alert" hidden></p>
+        </div>
+      </dialog>
     </section>
 
     <!-- Correo fuera de la lista de invitados. -->

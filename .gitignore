@@ -18,6 +18,10 @@ __pycache__/
 # Hallazgo MEDIUM del security-champion (issue #171): nunca commitear.
 .wrangler/
 
+# Log del Emulator Suite de Firestore (SEC-L06): puede contener datos y
+# rutas locales; nunca versionar ni publicar.
+firestore-debug.log
+
 # Dependencias y clon de referencia local. No versionar.
 node_modules/
 temp-original-clone/

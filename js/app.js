@@ -23,8 +23,10 @@
 //   - Módulos ESM sin build step (specs/00-overview.md §3, REQ-C1).
 //   - Textos de UI en español (REQ-C3).
 //   - `js/firebase.js` es el único punto que conoce las URLs del
-//     CDN de Firebase; `js/allowed-emails.js` es la lista de
-//     correos autorizados (control de acceso web).
+//     CDN de Firebase; la puerta de acceso web es la allowlist
+//     dinámica de Firestore (`js/admin/allowlistRepository.js`,
+//     REQ-L02, ALG-L06). `js/allowed-emails.js` queda deprecado y ya
+//     no es la puerta (D-L02).
 //   - `js/movies/moviesView.js` orquesta la sección de películas,
 //     `js/series/seriesView.js` la de series,
 //     `js/games/gamesView.js` la de videojuegos,
@@ -40,7 +42,8 @@
 // =============================================================
 
 import { login, logout, watchAuthState } from "./firebase.js";
-import { isEmailAllowed } from "./allowed-emails.js";
+import { checkEmailAllowed } from "./admin/allowlistRepository.js";
+import { initAdminView } from "./admin/adminView.js";
 import { mountMovies, unmountMovies } from "./movies/moviesView.js";
 import { mountSeries, unmountSeries } from "./series/seriesView.js";
 import { mountGames, unmountGames } from "./games/gamesView.js";
@@ -767,6 +770,38 @@ function resetSections() {
 }
 
 // -------------------------------------------------------------
+// Delegación de errores de imagen (ALG-L07)
+// -------------------------------------------------------------
+
+/**
+ * Sustituye al atributo inline `onerror` que `index.html` ya no
+ * lleva (SEC-L05, REQ-L05): cuando una imagen falla, se marca con
+ * `data-missing="true"` y las hojas de estilo muestran su marcador
+ * de posición (por ejemplo, la portada rota de un vinilo).
+ *
+ * El evento `error` de `IMG` no se propaga, así que el listener se
+ * registra en fase de captura sobre `document` (ALG-L07).
+ *
+ * @returns {void}
+ */
+function registerImageErrorFallback() {
+  if (typeof document.addEventListener !== "function") return;
+
+  document.addEventListener(
+    "error",
+    (event) => {
+      const target = event.target;
+      if (target && target.tagName === "IMG" && target.dataset) {
+        target.dataset.missing = "true";
+      }
+    },
+    true
+  );
+}
+
+registerImageErrorFallback();
+
+// -------------------------------------------------------------
 // Handlers
 // -------------------------------------------------------------
 
@@ -869,7 +904,15 @@ watchAuthState(async (user) => {
     return;
   }
 
-  if (!isEmailAllowed(user.email)) {
+  // Gate asíncrono y *fail-closed* (REQ-L02, REQ-A2 MOD, REQ-A3 MOD,
+  // ALG-L06): la decisión `allowed|denied` se toma contra Firestore
+  // con `checkEmailAllowed`. Mientras la consulta está en curso la
+  // vista sigue siendo `loading`; cualquier rechazo (red,
+  // `permission-denied`), la ausencia de correo o un
+  // `emailVerified !== true` terminan en `denied` (AC-L06).
+  const allowed = await checkEmailAllowed(user.email, user.emailVerified);
+
+  if (!allowed) {
     deniedAccess = true;
     show("denied");
     try {
@@ -884,6 +927,9 @@ watchAuthState(async (user) => {
   // Cada sesión empieza con el estado vacío y las secciones de
   // categoría plegadas.
   resetSections();
+  // El botón de administración solo se muestra si el correo de la
+  // sesión es el del administrador principal (UI-L01, D-L08).
+  initAdminView(user.email);
   // Las vistas de lista de deseos y de experiencias se cargan en
   // diferido: se adelanta la carga al iniciar la sesión para que la
   // primera pulsación las encuentre listas. Si sus módulos todavía no
