@@ -3,8 +3,11 @@
 // None of these values is "secret" in the traditional sense:
 // the real protection of your data comes from the Firestore security
 // rules (see firestore.rules) and the login flow, not from
-// these keys being hidden. Still, see the README
-// for restricting the Google Books key by domain.
+// these keys being hidden. Still, every browser key MUST be
+// restricted by HTTP referrer to the deployment domain (SEC-L08):
+// Google Cloud Console → Credentials for the Google/Firebase keys,
+// the RAWG dashboard for the RAWG key, and the corresponding
+// provider dashboard for TMDB.
 // =============================================================
 
 // Deployment/cache version. It is incremented by scripts/bump-version.sh
@@ -25,24 +28,32 @@ export const firebaseConfig = {
 };
 
 
-  // The list of who can log in lives in TWO synced places (spec 001):
-  // js/allowed-emails.js (web access gate) and isAllowedUser() in
-  // firestore.rules (server-side data protection). Edit both together.
+  // The list of who can log in now lives in Firestore
+  // (allowedUsers/{normalizedEmail}) and is managed from the admin
+  // dialog. js/allowed-emails.js is deprecated; isAllowedUser() in
+  // firestore.rules remains the server-side authority.
 
   // TMDB API key (free, non-commercial)
 // Get it at https://www.themoviedb.org/settings/api
+// Restrict it by HTTP referrer to the deployment domain in the TMDB
+// account/API settings. This key is public in the client, so the
+// referrer restriction is the only thing keeping third parties from
+// reusing it from other sites.
 export const TMDB_API_KEY = "f23a198de513705e5970b196de181edb";
 
 // RAWG API key (free, non-commercial) for game search, catalog and details.
 // Get it at https://rawg.io/apidocs, and restrict it by HTTP referrer to
-// your GitHub Pages domain from Google Cloud Console → Credentials.
+// the deployment domain from the RAWG dashboard (not Google Cloud Console).
+// This key is public in the client, so the referrer restriction prevents
+// reuse from other origins.
 // With no value (""), exploration degrades to NO_API_KEY and stays disabled,
 // while Steam sync and manual entry keep working.
 export const RAWG_API_KEY = "91fe3e3720524e4c873839065722c917";
 
 // Google Books API key (optional). Get it from
 // Google Cloud Console → Credentials, and restrict it by HTTP referrer
-// to your GitHub Pages domain.
+// to the deployment domain. This key is public in the client, so the
+// referrer restriction prevents reuse from other origins.
 // With no value (""), Google Books enrichment is disabled (NO_API_KEY),
 // no request is sent to googleapis.com, an informative warning is shown,
 // and the catalog stays fully functional with Open Library + manual entry.
@@ -60,11 +71,12 @@ export const PROXY_URL = "https://personal-tracker-proxy.joserralp.workers.dev";
 
 // Discogs token rotation (SEC-PX07, AC-PX26, REQ-PX11): the legacy Discogs
 // token that was committed to this file in e57a2f9 is considered compromised
-// (it was published on GitHub). Revoke/rotate it in Discogs BEFORE deploying
-// this client change; the new value must live only as a Worker secret, set via
-// `wrangler secret put DISCOGS_TOKEN`. History rewrite (BFG/filter-repo) is
-// optional: if it is skipped, rotation is the accepted mitigation. Never print
-// or hint at the old token value.
+// (it was published on GitHub). Rotation is MANDATORY before deploying this
+// client change: revoke the old token in Discogs and set the new value only
+// as a Worker secret with `wrangler secret put DISCOGS_TOKEN`. Never print,
+// log or hint at the old token value anywhere (client, docs or commits).
+// History rewrite (BFG/filter-repo) is optional: if it is skipped, rotation
+// is the accepted mitigation.
 
 // Deprecated compatibility alias. gamesApiClient still reads STEAM_PROXY_URL;
 // do not add new uses, import PROXY_URL instead.

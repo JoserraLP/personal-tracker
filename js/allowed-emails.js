@@ -1,17 +1,16 @@
 // =============================================================
-// Lista de correos autorizados (control de acceso de la web).
+// DEPRECATED — static allowlist kept for compatibility only.
 //
-// Fichero de configuración externa del repositorio: define quién
-// puede entrar a la app. Solo los correos de esta lista completan
-// el acceso tras el login con Google (spec 001).
+// The real access gate now lives in Firestore:
+//   allowedUsers/{normalizedEmail}
+// and is checked asynchronously and fail-closed by js/app.js via
+// checkEmailAllowed() (js/admin/allowlistRepository.js).
 //
-// IMPORTANTE: la protección de DATOS vive en el servidor, en la
-// función isAllowedUser() de firestore.rules, que mantiene su
-// propia copia de esta lista. Al añadir o quitar un correo:
-//   1) Edítalo aquí (control de acceso web).
-//   2) Edítalo también en firestore.rules y publica las reglas en
-//      Firebase console → Firestore Database → Reglas.
-// Ver specs/001-google-login-allowlist/spec.md.
+// Nothing uses this file as the gate anymore. Do not add new
+// emails here: manage them from the admin dialog instead. These
+// exports are frozen during the transition (D-L02) so old imports
+// and documentation references keep working.
+// See openspec/changes/admin-allowlist-and-docs/.
 // =============================================================
 
 export const ALLOWED_EMAILS = [
