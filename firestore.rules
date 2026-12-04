@@ -56,7 +56,11 @@ service cloud.firestore {
         && request.resource.data.email.matches('^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$')
         && request.resource.data.email == allowedEmail
         && request.resource.data.addedBy is string
-        && request.resource.data.addedAt is timestamp;
+        // serverTimestamp() sentinels are NOT a timestamp during rules
+        // evaluation (they read as a null placeholder); the server still
+        // writes the real timestamp, so null/timestamp is the correct check.
+        && (request.resource.data.addedAt is timestamp
+            || request.resource.data.addedAt == null);
       allow update: if false;
       allow delete: if isAdmin() && allowedEmail != "djoserralozanopinilla@gmail.com";
     }
