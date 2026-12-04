@@ -21,6 +21,7 @@ import {
   setDoc,
   deleteDoc,
   serverTimestamp,
+  Timestamp,
 } from "../firebase.js";
 
 import {
@@ -258,7 +259,7 @@ export async function addAllowedUser(email, addedBy) {
   await setDoc(ref, {
     email: normalized,
     addedBy: normalizedAddedBy,
-    addedAt: serverTimestamp(),
+    addedAt: Timestamp.now(), // TODO(diagnostic): serverTimestamp() sentinel suspected to fail rules evaluation; revert after test
   });
 
   try {
