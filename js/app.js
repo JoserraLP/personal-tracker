@@ -9,13 +9,13 @@
 //   3. Área principal con el estado vacío inicial.
 //   4. Navegación por categorías: las entradas «Películas»,
 //      «Series», «Videojuegos», «Libros», «Vinilos», «Lista de
-//      deseos» y «Experiencias» alternan su sección
+//      deseos», «Experiencias» y «Frases» alternan su sección
 //      (`#movies-section`, `#series-section`, `#games-section`,
-//      `#books-section`, `#vinyls-section`, `#wishlist-section` y
-//      `#experiences-section`) de forma **excluyente**, mantienen
-//      sincronizado `aria-expanded` y el estado vacío `#app-empty`
-//      (UI-M01, UI-S01, UI-G01, UI-B01, UI-V01, UI-W01, UI-E01,
-//      REQ-D2 MOD, REQ-D3 MOD).
+//      `#books-section`, `#vinyls-section`, `#wishlist-section`,
+//      `#experiences-section` y `#quotes-section`) de forma
+//      **excluyente**, mantienen sincronizado `aria-expanded` y el
+//      estado vacío `#app-empty` (UI-M01, UI-S01, UI-G01, UI-B01,
+//      UI-V01, UI-W01, UI-E01, UI-Q09, REQ-D2 MOD, REQ-D3 MOD).
 //   5. Botón «Modo Ruleta» (`#experiences-roulette-open`): solo es
 //      visible mientras `#experiences-section` está activa (UI-E02).
 //
@@ -39,6 +39,10 @@
 //     módulos todavía no existen y el shell no debe depender de ellos.
 //     La sección se abre con su esqueleto de HTML y la vista se monta
 //     en cuanto el módulo llega (REQ-W10, REQ-E09, AC-W14, AC-E13).
+//   - La sección de frases (`quotesView.js`, T-Q10) sigue el mismo
+//     patrón: `import()` dinámico, sin ningún import estático de
+//     `js/quotes/*`, y la vista solo se descarga al activar la sección
+//     (UI-Q09, NFR-Q02, AC-NFRQ2-1).
 // =============================================================
 
 import { login, logout, watchAuthState } from "./firebase.js";
@@ -150,6 +154,15 @@ const navExperiences = document.getElementById("nav-experiences");
 
 /** Contenedor de la sección de experiencias (UI-E01). */
 const experiencesSection = document.getElementById("experiences-section");
+
+/**
+ * Entrada de navegación de la sección de frases (UI-Q09, REQ-D2 MOD).
+ * Es un `button` con `aria-expanded` que este módulo mantiene al día.
+ */
+const navQuotes = document.getElementById("nav-quotes");
+
+/** Contenedor de la sección de frases (UI-Q09). */
+const quotesSection = document.getElementById("quotes-section");
 
 /**
  * Botón «Modo Ruleta» de la barra superior (UI-E02). Solo es visible
@@ -271,6 +284,71 @@ let experiencesActive = false;
  */
 let experiencesMounted = false;
 
+/**
+ * Funciones de la vista de frases. Se rellenan en diferido:
+ * `js/quotes/quotesView.js` todavía no existe (T-Q10) y el shell no
+ * puede depender de un módulo ausente (UI-Q09, NFR-Q02).
+ *
+ * El módulo publica `mountSection(uid)` y `unmountSection()` asíncronas
+ * (UI-Q09): las invoca el shell al montar y desmontar la sección.
+ * @type {null | { mountSection: (uid: string) => Promise<void>, unmountSection: () => Promise<void> }}
+ */
+let quotesView = null;
+
+/**
+ * Carga en curso de `js/quotes/quotesView.js`, para no lanzar varias
+ * cargas a la vez.
+ * @type {null | Promise<boolean>}
+ */
+let quotesViewLoading = null;
+
+/**
+ * True mientras la sección de frases está abierta. La visibilidad no
+ * depende del montaje: la vista se carga en diferido (T-Q10) y la
+ * sección se abre con su esqueleto de HTML.
+ * @type {boolean}
+ */
+let quotesActive = false;
+
+/**
+ * True mientras la vista de frases está montada. El montaje y el
+ * desmontaje van ligados a la visibilidad (UI-Q09, AC-D3-Q2).
+ * @type {boolean}
+ */
+let quotesMounted = false;
+
+/**
+ * True mientras el montaje de la vista de frases está en curso. Evita
+ * lanzar dos montajes a la vez cuando la sección se abre y se cierra
+ * deprisa (el módulo se monta de forma asíncrona, UI-Q09).
+ * @type {boolean}
+ */
+let quotesMountPending = false;
+
+/**
+ * Token de montaje de la sección de frases. Cada activación lo
+ * invalida: un montaje que llega tarde de una activación anterior se
+ * desmonta en vez de dejar listeners huérfanos (AC-D3-Q2).
+ * @type {number}
+ */
+let quotesMountToken = 0;
+
+/**
+ * Montaje de la vista de frases en vuelo. Los montajes se encadenan
+ * sobre esta promesa para que la vista nunca se monte dos veces a la
+ * vez (UI-Q09).
+ * @type {null | Promise<void>}
+ */
+let quotesMountTask = null;
+
+/**
+ * Identificador del usuario de la sesión (`uid`). Lo entrega el
+ * observador de sesión y se lo pasa el shell a la vista de frases al
+ * montarla (`mountSection(uid)`, UI-Q09).
+ * @type {string}
+ */
+let currentUserUid = "";
+
 // -------------------------------------------------------------
 // Máquina de estados
 // -------------------------------------------------------------
@@ -325,12 +403,12 @@ function renderAllowed(user) {
 
 // -------------------------------------------------------------
 // Secciones de categoría (UI-M01, UI-S01, UI-G01, UI-B01, UI-V01,
-// UI-W01, REQ-D2 MOD, REQ-D3 MOD)
+// UI-W01, UI-E01, UI-Q09, REQ-D2 MOD, REQ-D3 MOD)
 // -------------------------------------------------------------
 
 /**
  * Identificador de una sección de categoría del shell.
- * @typedef {"movies" | "series" | "games" | "books" | "vinyls" | "wishlist" | "experiences"} SectionKind
+ * @typedef {"movies" | "series" | "games" | "books" | "vinyls" | "wishlist" | "experiences" | "quotes"} SectionKind
  */
 
 /**
@@ -346,6 +424,7 @@ const SECTION_LABELS = Object.freeze({
   vinyls: "vinilos",
   wishlist: "lista de deseos",
   experiences: "experiencias",
+  quotes: "frases",
 });
 
 /**
@@ -354,10 +433,11 @@ const SECTION_LABELS = Object.freeze({
  *
  * Una sección montada siempre está visible: el montaje y el
  * desmontaje van ligados a la visibilidad, así que basta con mirar
- * los indicadores de montaje. La lista de deseos y la de experiencias
- * son la excepción: su vista se carga en diferido (T-W08, T-E08) y la
- * sección se abre con su esqueleto de HTML, de modo que mandan
- * `wishlistActive` y `experiencesActive`.
+ * los indicadores de montaje. La lista de deseos, la de experiencias
+ * y la de frases son la excepción: su vista se carga en diferido
+ * (T-W08, T-E08, T-Q10) y la sección se abre con su esqueleto de
+ * HTML, de modo que mandan `wishlistActive`, `experiencesActive` y
+ * `quotesActive`.
  *
  * @returns {boolean}
  */
@@ -369,7 +449,8 @@ function isAnySectionVisible() {
     booksMounted ||
     vinylsMounted ||
     wishlistActive ||
-    experiencesActive
+    experiencesActive ||
+    quotesActive
   );
 }
 
@@ -508,6 +589,133 @@ function showExperiencesNotice(message) {
 }
 
 /**
+ * Carga en diferido la vista de frases.
+ *
+ * `js/quotes/quotesView.js` todavía no existe (T-Q10), así que la
+ * carga se hace con `import()` dinámico y su fallo se captura: el
+ * shell sigue funcionando y no se ensucia la consola (UI-Q09,
+ * NFR-Q02, AC-NFRQ2-1). El error se reintenta en la siguiente
+ * pulsación, cuando el módulo ya esté publicado.
+ *
+ * @returns {Promise<boolean>} True si la vista queda disponible.
+ */
+function loadQuotesView() {
+  if (quotesView) return Promise.resolve(true);
+  if (!quotesViewLoading) {
+    quotesViewLoading = import("./quotes/quotesView.js")
+      .then((module) => {
+        quotesView = module;
+        return true;
+      })
+      .catch(() => {
+        // El módulo todavía no existe: se reintenta en la siguiente
+        // pulsación y el shell no se rompe.
+        quotesViewLoading = null;
+        return false;
+      });
+  }
+  return quotesViewLoading;
+}
+
+/**
+ * Monta la vista de frases. Solo se llama cuando su módulo ya está
+ * cargado (`quotesView`).
+ *
+ * El módulo expone `mountSection(uid)` y `unmountSection()` asíncronas
+ * (UI-Q09): el shell les pasa el `uid` de la sesión y espera al
+ * montaje para saber si la vista ha quedado lista.
+ *
+ * @param {string} uid Identificador del usuario de la sesión.
+ * @returns {Promise<void>}
+ */
+async function mountQuotesView(uid) {
+  if (!quotesView || typeof quotesView.mountSection !== "function") {
+    throw new Error("La vista de frases no está cargada.");
+  }
+  await quotesView.mountSection(uid);
+}
+
+/**
+ * Desmonta la vista de frases para cancelar sus suscripciones a
+ * Firestore y sus temporizadores.
+ *
+ * @returns {Promise<void>}
+ */
+async function unmountQuotesView() {
+  if (!quotesView || typeof quotesView.unmountSection !== "function") return;
+  await quotesView.unmountSection();
+}
+
+/**
+ * Monta la vista de frases si su módulo está disponible y la sección
+ * sigue abierta.
+ *
+ * El montaje es asíncrono (`mountSection(uid)`), así que se protege
+ * con dos mecanismos: los montajes se encadenan (nunca hay dos en
+ * vuelo a la vez, así la vista no se monta dos veces) y cada montaje
+ * lleva un token de activación: si la sección se pliega o se reabre
+ * mientras el módulo se carga, el montaje que llega tarde se descarta
+ * y se desmonta, de modo que nunca quedan listeners huérfanos
+ * (UI-Q09, AC-D3-Q2).
+ *
+ * @param {number} token Token de la activación que pide el montaje.
+ * @returns {Promise<void>}
+ */
+async function ensureQuotesMounted(token) {
+  if (quotesMounted) return;
+
+  // Se encadena con el montaje anterior: solo uno está en vuelo.
+  const previous = quotesMountTask ?? Promise.resolve();
+  const task = previous.then(() => runQuotesMount(token));
+  quotesMountTask = task.catch(() => {});
+  await task;
+}
+
+/**
+ * Intento real de montaje de la vista de frases.
+ *
+ * @param {number} token Token de la activación que pide el montaje.
+ * @returns {Promise<void>}
+ */
+async function runQuotesMount(token) {
+  if (quotesMounted || !quotesActive) return;
+  quotesMountPending = true;
+
+  let mounted = false;
+
+  try {
+    const available = await loadQuotesView();
+    if (!available) {
+      // El módulo todavía no existe (T-Q10): se reintenta en la
+      // siguiente pulsación y la sección sigue con su esqueleto.
+      return;
+    }
+    if (!quotesActive || token !== quotesMountToken) return;
+
+    await mountQuotesView(currentUserUid);
+    mounted = true;
+
+    if (!quotesActive || token !== quotesMountToken) {
+      // La sección se plegó o se reabrió durante el montaje: se
+      // desmonta para no dejar listeners huérfanos (AC-D3-Q2).
+      await unmountQuotesView();
+      return;
+    }
+    quotesMounted = true;
+  } catch (error) {
+    if (mounted) {
+      await unmountQuotesView();
+    }
+    console.warn(
+      `No se pudo montar la sección de ${SECTION_LABELS.quotes}.`,
+      error,
+    );
+  } finally {
+    quotesMountPending = false;
+  }
+}
+
+/**
  * Monta la vista de una sección de categoría.
  *
  * Un fallo de montaje no debe romper el shell: se avisa por consola
@@ -530,8 +738,12 @@ function mountSection(kind) {
       mountVinyls();
     } else if (kind === "wishlist") {
       mountWishlistView();
-    } else {
+    } else if (kind === "experiences") {
       mountExperiencesView();
+    } else {
+      // La vista de frases se monta en su propia rama asíncrona
+      // (`mountQuotesView`): no cabe en este despachador síncrono.
+      throw new Error(`Sección desconocida: ${kind}.`);
     }
     return true;
   } catch (error) {
@@ -561,8 +773,12 @@ function unmountSection(kind) {
       unmountVinyls();
     } else if (kind === "wishlist") {
       unmountWishlistView();
-    } else {
+    } else if (kind === "experiences") {
       unmountExperiencesView();
+    } else {
+      // La vista de frases se desmonta en su propia rama asíncrona
+      // (`unmountQuotesView`): no cabe en este despachador síncrono.
+      throw new Error(`Sección desconocida: ${kind}.`);
     }
   } catch (error) {
     console.warn(`No se pudo desmontar la sección de ${SECTION_LABELS[kind]}.`, error);
@@ -594,6 +810,7 @@ function setActiveSection(kind) {
   const vinylsWanted = kind === "vinyls";
   const wishlistWanted = kind === "wishlist";
   const experiencesWanted = kind === "experiences";
+  const quotesWanted = kind === "quotes";
 
   // --- Montaje y desmontaje -------------------------------------
   if (moviesWanted) {
@@ -694,6 +911,31 @@ function setActiveSection(kind) {
     }
   }
 
+  // La vista de frases se carga en diferido: mientras su módulo
+  // (`quotesView.js`, T-Q10) no esté disponible, la sección se abre
+  // igualmente con su esqueleto de HTML y el montaje ocurre en cuanto
+  // el módulo llega (UI-Q09, NFR-Q02).
+  //
+  // El montaje es asíncrono (`mountSection(uid)`), así que va ligado a
+  // la visibilidad con un token de activación: si la sección se
+  // pliega o se reabre mientras el módulo se carga, el montaje que
+  // llega tarde se descarta, se desmonta y no deja listeners
+  // huérfanos (AC-D3-Q2).
+  if (quotesWanted) {
+    quotesActive = true;
+    if (!quotesMounted) {
+      // Cada activación invalida los montajes anteriores.
+      quotesMountToken += 1;
+      void ensureQuotesMounted(quotesMountToken);
+    }
+  } else {
+    quotesActive = false;
+    if (quotesMounted) {
+      quotesMounted = false;
+      void unmountQuotesView();
+    }
+  }
+
   // --- Visibilidad y `aria-expanded` ----------------------------
   // La sección solo queda visible si su vista está montada.
   const moviesShown = moviesWanted && moviesMounted;
@@ -707,6 +949,9 @@ function setActiveSection(kind) {
   // Las experiencias se muestran en cuanto se abren: su vista puede
   // cargarse en diferido (T-E08).
   const experiencesShown = experiencesWanted;
+  // Las frases se muestran en cuanto se abren: su vista puede
+  // cargarse en diferido (T-Q10).
+  const quotesShown = quotesWanted;
 
   if (moviesSection) moviesSection.hidden = !moviesShown;
   if (navMovies) navMovies.setAttribute("aria-expanded", moviesShown ? "true" : "false");
@@ -736,6 +981,11 @@ function setActiveSection(kind) {
     );
   }
 
+  if (quotesSection) quotesSection.hidden = !quotesShown;
+  if (navQuotes) {
+    navQuotes.setAttribute("aria-expanded", quotesShown ? "true" : "false");
+  }
+
   // UI-E02: el botón «Modo Ruleta» solo es visible mientras la sección
   // de experiencias está activa.
   if (experiencesRouletteOpen) {
@@ -744,8 +994,9 @@ function setActiveSection(kind) {
 
   // REQ-D3 (MOD): `#app-empty` se oculta mientras `#movies-section`,
   // `#series-section`, `#games-section`, `#books-section`,
-  // `#vinyls-section`, `#wishlist-section` o `#experiences-section`
-  // estén visibles y vuelve al plegarlas. Su texto no cambia.
+  // `#vinyls-section`, `#wishlist-section`, `#experiences-section` o
+  // `#quotes-section` estén visibles y vuelve al plegarlas. Su texto
+  // no cambia.
   if (appEmpty) {
     appEmpty.hidden =
       moviesShown ||
@@ -754,7 +1005,8 @@ function setActiveSection(kind) {
       booksShown ||
       vinylsShown ||
       wishlistShown ||
-      experiencesShown;
+      experiencesShown ||
+      quotesShown;
   }
 }
 
@@ -763,10 +1015,18 @@ function setActiveSection(kind) {
  * sin montar). Se usa al empezar o terminar una sesión para no dejar
  * suscripciones vivas ni una sección abierta de la sesión anterior.
  *
+ * La sección de frases se desmonta en su rama de `setActiveSection`;
+ * aquí se invalidan además su token y su cadena de montaje, de modo
+ * que un montaje que llegue tarde de la sesión anterior se descarte
+ * y no deje listeners huérfanos (AC-D3-Q2).
+ *
  * @returns {void}
  */
 function resetSections() {
   setActiveSection(null);
+  quotesMountToken += 1;
+  quotesMountPending = false;
+  quotesMountTask = null;
 }
 
 // -------------------------------------------------------------
@@ -891,6 +1151,16 @@ navExperiences?.addEventListener("click", () => {
   setActiveSection(isHidden ? "experiences" : null);
 });
 
+// «Frases»: alterna la visibilidad de `#quotes-section` de forma
+// excluyente con `#movies-section`, `#series-section`,
+// `#games-section`, `#books-section`, `#vinyls-section`,
+// `#wishlist-section` y `#experiences-section` (UI-Q09, REQ-D2 MOD,
+// REQ-D3 MOD, AC-D2-Q2, AC-D3-Q2).
+navQuotes?.addEventListener("click", () => {
+  const isHidden = quotesSection ? quotesSection.hidden : !quotesActive;
+  setActiveSection(isHidden ? "quotes" : null);
+});
+
 // -------------------------------------------------------------
 // Observador de sesión
 // -------------------------------------------------------------
@@ -899,6 +1169,7 @@ watchAuthState(async (user) => {
   if (!user) {
     // Al cerrar la sesión se desmontan las secciones de categoría:
     // sus suscripciones a Firestore dejan de vivir.
+    currentUserUid = "";
     resetSections();
     show(deniedAccess ? "denied" : "login");
     return;
@@ -924,6 +1195,10 @@ watchAuthState(async (user) => {
   }
 
   deniedAccess = false;
+  // El `uid` de la sesión se lo pasa el shell a la vista de frases al
+  // montarla (`mountSection(uid)`, UI-Q09). Se toma del observador de
+  // sesión para no añadir un import estático más de `./firebase.js`.
+  currentUserUid = typeof user.uid === "string" ? user.uid : "";
   // Cada sesión empieza con el estado vacío y las secciones de
   // categoría plegadas.
   resetSections();

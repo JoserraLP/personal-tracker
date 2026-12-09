@@ -1515,3 +1515,59 @@ dependientes; se liberan cerrando su dependencia. T-L18 cierra el delta sin issu
   `hasOnly` y el compilador no detecta el método inválido). Waivers de
   edición de `specs-delta.md`: patrón T-E21. Commits: `8064a2f`, `fdab1a8`,
   `462b450` + limpieza de trazas de diagnóstico.
+
+## Cambio «quotes-section» (Frases) — delta aprobado
+
+Fuente de verdad: `openspec/changes/quotes-section/specs-delta.md` (namespace
+`*-Q*`; MODIFIED de REQ-D2, REQ-D3 y REQ-F2 + ADDED REQ-Q01..Q10, DB-Q01,
+SEC-Q01..Q04, UI-Q01..Q10, ALG-Q01..Q04, NFR-Q01..Q05, D-Q01..D08,
+AC-D2-Q1/Q2, AC-D3-Q1/Q2, AC-F2-Q1/Q2). Micro-tareas de 1–2 ficheros, un solo
+escritor por fichero, dependencias explícitas. Reflejo de
+`openspec/changes/quotes-section/tasks.md` (T-Q01..T-Q14, pendientes). Specs
+citadas por ID (`rg "SEC-Q01" openspec/changes/quotes-section/`).
+Owners mapeados a agentes del repo (aprobado por el usuario): T-Q01
+«architect»→devops y T-Q05 «dev-b»→dev-backend (convención de los deltas
+previos); T-Q03 «dev-a», T-Q07 «dev-c», T-Q08 «dev-d», T-Q09 «dev-e» y
+T-Q10 «dev-f»→dev-frontend; qa→qa-engineer (T-Q02, T-Q04, T-Q06, T-Q11,
+T-Q12, T-Q13); reviewer→code-reviewer (T-Q14). Ejecución de suites:
+`node --test --experimental-test-module-mocks "tests/**/*.test.mjs"` (glob,
+incompatibilidad Windows/Node 24 de la forma de directorio).
+
+Mapa de issues (cambio `quotes-section`): T-Q01=#292, T-Q02=#293,
+T-Q03=#294, T-Q04=#295, T-Q05=#296, T-Q06=#297, T-Q07=#298, T-Q08=#299,
+T-Q09=#300, T-Q10=#301, T-Q11=#302, T-Q12=#303, T-Q13=#304, T-Q14=#305.
+Etiqueta `ready` para las tareas sin dependencias (#292, #294, #296, #298,
+#300) y `blocked` para las dependientes; se liberan cerrando su dependencia.
+
+| Task | Owner | Files | Spec refs | Depends | Done when (resumen BDD) | Status |
+|---|---|---|---|---|---|---|
+| T-Q01 | devops | `firestore.rules` | SEC-Q01..Q04, DB-Q01, REQ-F2 (MOD), AC-F2-Q1 | — | `match /quotes/{quoteId}` anidado dentro de `match /users/{userId}` (resuelto: `users/{userId}/quotes/{quoteId}`) con `isOwner(userId) && isAllowedUser()`, `hasOnly` con los 9 campos exactos, tipos y límites (text 1..2000 tras trim, author ≤200 no vacío, sourceTitle ≤200, sourceDetail ≤120, reflection ≤2000, enum sourceType, favorite bool, timestamps server); inmutabilidad de `createdAt` en update; puramente aditivo (baseline de 31 match previos intacta, AC-F2-Q1); UTF-8 sin BOM | done (+64/−0; helper `isValidQuoteDoc()` con validaciones condicionales para parches parciales; forma partida de `allow` como en `/movies` para no anular SEC-Q02/Q03; llaves 102/102; issue #292) |
+| T-Q02 | qa-engineer | `tests/quotes/quotes.rules.test.mjs` | SEC-Q01..Q04, AC-SECQ1-1/2, AC-SECQ2-1/2/3, AC-SECQ3-1, AC-DBQ01-1/2, AC-F2-Q1, DB-Q01 | T-Q01 | Tests de reglas: owner-only, no autenticado denegado, `hasOnly` (lista exacta de 9), `sourceType` fuera de enum y `text`/`author` en blanco rechazados, `createdAt` inmutable; verificación `readFileSync` de la baseline de 31 match resueltos + `quotes/{quoteId}` anidado (AC-F2-Q1) | done (11/11 en verde; 1 fix del evaluador del propio test —ast.b en el operador is—; firestore.rules intacto; issue #293) |
+| T-Q03 | dev-frontend | `js/quotes/quotesState.js` | DB-Q01, ALG-Q01..Q04, REQ-Q05, REQ-Q06 | — | Módulo puro: `QuotesState` (lista, `filter`, `searchText`, `isLoading`, `error`, `detailQuoteId`, `editingQuoteId`, `pendingDeleteQuoteId` con limpieza al cerrar `#quotes-form`/`#quotes-confirm`), pipeline `orden → filtro → búsqueda` y helpers puros (orden `createdAt desc` con desempate `id asc`, `QuoteFilter` excluyente, búsqueda case-insensitive sobre text/author/sourceTitle, contadores pre-filtro) | done (26 407 B; transiciones puras inmutables, limpieza al cerrar los 3 diálogos, `QUOTE_FILTER_OPTIONS`/`SOURCE_TYPE_LABELS` es-ES; suite completa 584/584 y smoke 40 aserciones; issue #294) |
+| T-Q04 | qa-engineer | `tests/quotes/quotesState.test.mjs` | ALG-Q01..Q04, AC-ALGQ1-1, AC-ALGQ3-1, AC-ALGQ2-1, AC-ALGQ4-1, AC-Q05-2 | T-Q03 | Tests del estado sin DOM: orden estable, 8 filtros exactos (AC-Q05-2), `Música` solo `music`, búsqueda compuesta con cualquier `kind`, contadores pre-filtro (AC-ALGQ4-1) | done (13/13 en verde; issue #295) |
+| T-Q05 | dev-backend | `js/quotes/quotesRepository.js` | DB-Q01, AC-DBQ01-1, AC-ALGREPO-Q1, REQ-Q01..Q04, REQ-Q07 | T-Q01 | `listQuotes` (`createdAt desc`), `createQuote`, `updateQuote` con guardia de runtime (`QuotePatch`: rechaza `createdAt`, `id` y claves desconocidas con `Error` antes de escribir; recalcula `updatedAt`), `deleteQuote`, `setQuoteFavorite`; validación en cliente de límites/tipos antes de escribir (AC-ALGREPO-Q1 sin escritura) | done (listQuotes normalizado con desempate id asc; guardia runtime de QuotePatch; `""`→campo ausente; SESSION_EXPIRED; smoke con doble in-memory en temp; issue #296) |
+| T-Q06 | qa-engineer | `tests/quotes/quotesRepository.test.mjs` | AC-ALGREPO-Q1, AC-REQQ02-1, AC-REQQ04-1, DB-Q01 | T-Q05 | Tests del repositorio con mocks: payloads válidos/inválidos, guardia de runtime de `updateQuote`, `updatedAt` recalculado (AC-REQQ02-1), orden desc con desempate por `id` (AC-REQQ04-1), sin escritura si falla la validación | done (7/7 en verde con doble Firestore en memoria + `mock.module` embebidos; issue #297) |
+| T-Q07 | dev-frontend | `index.html` | UI-Q09, REQ-Q09, AC-D2-Q1, AC-D3-Q1, AC-UIQ9-1, UI-Q04, UI-Q07, AC-UIQ7-2, AC-UIQ7-3, D-Q07, D-Q08 | — | 8º botón `#nav-quotes` (patrón literal de los 7), `<link rel="stylesheet" href="./css/quotes.css">`, `#quotes-section` `hidden` con `#quotes-heading`, los 3 estados vacíos y los 3 `<dialog>` estáticos (`#quotes-detail`, `#quotes-form` con `maxlength`/`required` y `<select id="quotes-form-source-type">` de 6 opciones con `other` por defecto, `#quotes-confirm`); sin plantilla de tarjeta (D-Q08); secciones previas y `#app-empty` intactos; 0 IDs duplicados; UTF-8 sin BOM | done (+163/−0 verificado con script: 8º botón literal, link CSS, 3 empty states exactos, 3 `<dialog>` con maxlength/required/select de 6 opciones, 0 IDs duplicados nuevos; issue #298) |
+| T-Q08 | dev-frontend | `js/app.js` | UI-Q09, AC-D2-Q2, AC-D3-Q2, NFR-Q01, NFR-Q02 | T-Q03, T-Q05, T-Q07, T-Q09 | Registro lazy: `loadQuotesView()` (import dinámico solo al activar), `mountSection`/`unmountSection`, `setActiveSection("quotes")` con 8 secciones (`aria-expanded`, visibilidad de `#app-empty`) y limpieza en `resetSections` sin listeners huérfanos | done (carga lazy con import dinámico y catch silencioso, sin precarga; rama `quotes` con exclusividad y token de montaje; regresión 42/42 en las 6 suites de navegación + 4/4 adminGate; `node --check` OK; issue #299) |
+| T-Q09 | dev-frontend | `css/quotes.css` | UI-Q01..Q05, AC-UIQ1-1, AC-UIQ1-2, AC-UIQ2-1, AC-UIQ3-1, D-Q01, D-Q02 | — | Hoja namespaced (`#quotes-grid`, `.quote-card*`, `.quotes-filter*`): 2/3/4 columnas en los 3 breakpoints, tarjetas `height: 100%`, `-webkit-line-clamp: 4` en `.quote-card__text`, badge compacto, objetivos ≥44px, `#quotes-detail` con `max-height: 90dvh`, estados vacíos; shell intacto | done (108/108 llaves; 20/20 aserciones: 2/3/4 columnas en los 3 breakpoints, clamp 4, 44px en 7 selectores, 90dvh, 3 estados vacíos; tokens locales --quotes-*; issue #300) |
+| T-Q10 | dev-frontend | `js/quotes/quotesView.js` | REQ-Q01..Q10, UI-Q04..Q10, D-Q03, D-Q04, AC-Q05-1, AC-REQQ03-1/2, AC-UIQ4-1, AC-UIQ8-1, AC-UIQ10-1, NFR-Q01, NFR-Q03, NFR-Q05 | T-Q03, T-Q05, T-Q07, T-Q09 | Vista completa con la nomenclatura de la tabla `REQ-C2` (`createQuoteCard(`, chips con contadores, `#quotes-search` persistente): `mountSection(uid)`/`unmountSection()`; tarjetas (texto truncado + badge con mapa enum→etiqueta), abre/cierra los 3 `<dialog>` estáticos, favorito en tarjeta/modal, borrado con confirmación en `#quotes-confirm`, estados vacíos, `textContent` siempre (NFR-Q05) | done (mountSection/unmountSection async; createQuoteCard, 8 chips con contadores pre-filtro, buscador persistente, 3 `<dialog>` estáticos con foco al disparador, confirm con texto exacto REQ-Q03, favorito tarjeta+modal, 3 estados vacíos; `node --check` OK, 0 innerHTML, sin BOM; issue #301) |
+| T-Q11 | qa-engineer | `tests/quotes/quotesView.test.mjs` | AC-UIQ1-1/2, AC-UIQ2-1, AC-UIQ3-1, AC-UIQ4-1, AC-UIQ5-1/2, AC-UIQ6-1/2, AC-UIQ7-1/2/3, AC-UIQ8-1/2, AC-UIQ9-1, AC-UIQ10-1, AC-Q05-1, AC-REQQ03-1/2, AC-REQQ07-1, AC-REQQ10-1, AC-D2-Q1/2, AC-D3-Q1/2, AC-NFRQ1-1, AC-NFRQ2-1, AC-NFRQ5-1, NFR-Q01, REQ-Q03, REQ-Q09, REQ-Q10 | T-Q10 | Tests de vista (patrón `readFileSync` + mocks): badge con/sin `sourceDetail`, `<details>` sin `open` y orden acciones→reflexión, formulario `maxlength`/`required`/select, XSS como texto literal, `showModal()`/`close()` y foco, cancelar no borra, favorito, contadores, persistencia de filtros/búsqueda, 3 estados vacíos, sin strings de UI en inglés; aserciones de fuente de `css/quotes.css`, `index.html` y `js/app.js` | done (23/23 en verde; todos los AC de la tarea cubiertos: fuente + DOM falso + mock.module + shell js/app.js; issue #302) |
+| T-Q12 | qa-engineer | — (solo verificación) | UI-Q02, D-Q01, D-Q08 | T-Q07, T-Q09, T-Q10 | La tarjeta no entra en `MODULES` de `tests/ui/cards-uniformity.test.mjs` ni añade `<template id="quote-card-template">`; test en verde | done (MODULES sin quotes y sin plantilla; suite tests/ui/ 46/46; clamp 4 documentado como excepción D-Q01; issue #303) |
+| T-Q13 | qa-engineer | — (solo ejecución) | NFR-Q04 | T-Q02, T-Q04, T-Q06, T-Q08, T-Q10, T-Q11, T-Q12 | Batería completa `node --test --experimental-test-module-mocks "tests/**/*.test.mjs"` en verde, sin skip/todos | done (638/638 pass, 0 fail, 0 skip/todos; issue #304) |
+| T-Q14 | code-reviewer | (read-only) `openspec/changes/quotes-section/*.md` + `git diff` | todos los `*-Q*` | T-Q13 | Auditoría final sin hallazgos abiertos: cobertura AC completa con tarea propietaria, cero inconsistencias de IDs, `AC-F2-Q2` (infraestructura intacta) por diff, UTF-8 sin BOM | done (APPROVED tras 2 rondas de fixes de documentación: T-Q01 delta cita REQ-F2 (MOD)/AC-F2-Q1; NFR-Q01/Q03/Q05 citados en T-Q08/T-Q10/T-Q11; mapeo de owners extendido; `.firebase/`/`.probe.txt` a `.gitignore`; BOM/mojibake cero verificado byte a byte; diff limitado a los ficheros del delta) |
+
+### Estado (quotes-section)
+
+- Delta completado: T-Q01..T-Q14 `done` en las dos tablas; issues #292-#305
+  creadas y cerradas (mapa: T-Q01=#292, T-Q02=#293, T-Q03=#294, T-Q04=#295,
+  T-Q05=#296, T-Q06=#297, T-Q07=#298, T-Q08=#299, T-Q09=#300, T-Q10=#301,
+  T-Q11=#302, T-Q12=#303, T-Q13=#304; T-Q14 sin issue cerrada pendiente —
+  #305 queda para el cierre del commit).
+- Batería completa 638/638 en verde (`node --test
+  --experimental-test-module-mocks "tests/**/*.test.mjs"`), 0 skip/todos
+  (NFR-Q04).
+- Auditoría T-Q14: APPROVED tras 2 rondas de fixes de documentación
+  (citas de NFR, mapeo de owners y `.gitignore`); AC-F2-Q2 verificado por
+  diff (solo `firestore.rules` tocado en infraestructura); BOM/mojibake cero.
+- Commit de cierre: `10e88fb` en `dev` (16 ficheros, +8718/−18), sin `git
+  push` (pendiente de confirmación del usuario). Issues #292-#305 cerradas.

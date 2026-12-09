@@ -1,0 +1,963 @@
+/* =============================================================
+   Personal Tracker — estilos de la sección de frases (citas).
+
+   Alcance (T-Q09, UI-Q01…UI-Q05, UI-Q08, UI-Q09, UI-Q10,
+   AC-UIQ1-1, AC-UIQ1-2, AC-UIQ2-1, AC-UIQ3-1, AC-UIQ4-1,
+   D-Q01, D-Q02, REQ-C2, REQ-Q09):
+
+   - Sección `#quotes-section` (`.quotes-section`) y su cabecera.
+   - Cuadrícula `#quotes-grid` (`.quotes-grid`) con 2/3/4 columnas
+     por rango de anchura (UI-Q01, AC-UIQ1-1, AC-UIQ1-2).
+   - Tarjeta de cita `.quote-card` con texto truncado a 4 líneas
+     (`.quote-card__text`, D-Q01), autor (`.quote-card__author`),
+     badge compacto de origen (`.quote-card__badge`, D-Q02) y
+     acciones (`.quote-card__action`).
+   - Barra de filtros rápidos (chips `.quotes-filter` con contador
+     `.quotes-filter__count`) y buscador `#quotes-search`
+     (UI-Q08, REQ-Q05, REQ-Q06).
+   - Diálogos nativos `<dialog>`: detalle (`#quotes-detail`),
+     formulario (`#quotes-form`) y confirmación (`#quotes-confirm`)
+     (UI-Q04, AC-UIQ4-1).
+   - Campos (`.quotes-form__field`), acciones de formulario
+     (`.quotes-form__action`) y de confirmación
+     (`.quotes-confirm__action`).
+   - Los 3 estados vacíos (`#quotes-empty`,
+     `#quotes-filtered-empty`, `#quotes-favorites-empty`; clase
+     compartida `.quotes-empty`, REQ-Q09).
+
+   Depende de los tokens de `css/app.css` (`--bg`, `--panel`,
+   `--text`, `--muted`, `--accent`, `--error`, `--border`,
+   `--radius`); aquí no se redefine ninguno, de modo que el shell
+   queda intacto. Los tokens propios del módulo se declaran en
+   `.quotes-section`, `#quotes-detail`, `#quotes-form` y
+   `#quotes-confirm`, y heredan a sus hijos.
+
+   Nada de este fichero redefine reglas de `css/app.css` ni de las
+   hojas de los otros 7 módulos: todos los selectores están
+   prefijados con `quotes-`, `quote-` o `#quotes-`, de modo que el
+   shell y las demás secciones no se rompen. No hay selectores
+   globales ni tokens nuevos fuera del módulo.
+
+   Contrato con la vista (T-Q10) y con el markup estático de
+   `index.html` (T-Q07): los 3 `<dialog>` son markup estático y la
+   vista solo los abre y cierra. La tarjeta se renderiza desde
+   `createQuoteCard(` (sin `<template>`; D-Q08).
+
+   Decisiones de módulo:
+   - D-Q01: el texto principal de la cita se trunca a 4 líneas
+     (`-webkit-line-clamp: 4`); el texto completo vive en
+     `#quotes-detail`. Es la excepción documentada frente al clamp
+     de 2 líneas de REQ-U03 (la cita no tiene portada, D-Q08).
+   - D-Q02: badge compacto de origen de una línea
+     (`"{Etiqueta} · {sourceTitle}"`, más `sourceDetail` si
+     existe); el detalle completo vive en el modal.
+
+   Accesibilidad (UI-Q10, NFR-B02): anillo de foco visible en
+   todos los controles, objetivos táctiles ≥ 44 px (UI-Q03,
+   AC-UIQ3-1), contraste AA y textos en es-ES (la vista pone las
+   etiquetas; aquí solo el estilo).
+   ============================================================= */
+
+/* -------------------------------------------------------------
+   Tokens locales del módulo
+   ------------------------------------------------------------- */
+
+.quotes-section,
+#quotes-detail,
+#quotes-form,
+#quotes-confirm {
+  /* Superficies (más oscuras que `--panel` para distinguirlas).
+     `--quotes-surface` reutiliza el token `--bg` del shell. */
+  --quotes-surface: var(--bg, #171512);
+  --quotes-surface-raised: #2a2620;
+  --quotes-surface-sunken: #131110;
+
+  /* Bordes: `--quotes-border` decorativo, `--quotes-border-strong`
+     para los contornos de controles (cumple 3:1 de UI no textual). */
+  --quotes-border: #3a352e;
+  --quotes-border-strong: #7a7266;
+
+  /* Semánticos (contraste AA sobre las superficies anteriores). */
+  --quotes-warning: #ffd479;
+  --quotes-success: #7ee0a8;
+
+  color-scheme: dark;
+}
+
+/* -------------------------------------------------------------
+   Base de la sección
+   ------------------------------------------------------------- */
+
+/* Se usa el id estable `#quotes-section` de `index.html`: así el
+   selector de clase `.quotes-section` no se repite (el bloque de
+   tokens ya lo usa) y la cascada queda equivalente. */
+#quotes-section {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.quotes-section__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.quotes-section__title {
+  margin: 0;
+  font-size: 1.3rem;
+  line-height: 1.2;
+}
+
+.quotes-section__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* Anillo de foco visible para todo control del módulo
+   (UI-Q10, NFR-B02). */
+.quotes-section :focus-visible,
+#quotes-detail :focus-visible,
+#quotes-form :focus-visible,
+#quotes-confirm :focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* -------------------------------------------------------------
+   Botones dentro de la sección
+   ------------------------------------------------------------- */
+
+.quotes-section .btn,
+#quotes-detail .btn,
+#quotes-form .btn,
+#quotes-confirm .btn {
+  width: auto;
+  max-width: 100%;
+}
+
+.quotes-section .btn--secondary,
+#quotes-detail .btn--secondary,
+#quotes-form .btn--secondary,
+#quotes-confirm .btn--secondary {
+  background: var(--quotes-surface-raised);
+  color: var(--text);
+  border-color: var(--quotes-border-strong);
+}
+
+.quotes-section .btn--secondary:hover,
+#quotes-detail .btn--secondary:hover,
+#quotes-form .btn--secondary:hover,
+#quotes-confirm .btn--secondary:hover {
+  background: #35302a;
+  border-color: var(--accent);
+}
+
+.quotes-section .btn--danger,
+#quotes-detail .btn--danger,
+#quotes-form .btn--danger,
+#quotes-confirm .btn--danger {
+  background: transparent;
+  color: var(--error);
+  border-color: var(--error);
+}
+
+.quotes-section .btn--danger:hover,
+#quotes-detail .btn--danger:hover,
+#quotes-form .btn--danger:hover,
+#quotes-confirm .btn--danger:hover {
+  background: rgb(255 138 128 / 0.14);
+}
+
+/* Botón deshabilitado: no es una espera, es un estado final. */
+.quotes-section .btn:disabled,
+#quotes-detail .btn:disabled,
+#quotes-form .btn:disabled,
+#quotes-confirm .btn:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+/* -------------------------------------------------------------
+   Estados vacíos (REQ-Q09)
+   ------------------------------------------------------------- */
+
+/* Los 3 estados vacíos comparten la clase `.quotes-empty`; los ids
+   los distinguen (matiz distinto para «sin citas» y para «sin
+   resultados»). */
+.quotes-empty {
+  margin: 0;
+  padding: 24px 16px;
+  text-align: center;
+  color: var(--muted);
+  background: var(--quotes-surface);
+  border: 1px dashed var(--quotes-border-strong);
+  border-radius: var(--radius);
+  overflow-wrap: anywhere;
+}
+
+/* Sin citas guardadas: el marco destaca algo más, porque la CTA
+   «Añadir frase» es lo principal que hay que hacer. */
+#quotes-empty {
+  border-color: var(--quotes-border-strong);
+}
+
+/* Sin resultados del filtro o de la búsqueda. */
+#quotes-filtered-empty {
+  font-size: 0.95rem;
+}
+
+/* Sin citas favoritas. */
+#quotes-favorites-empty {
+  font-size: 0.95rem;
+}
+
+/* CTA del estado vacío: objetivo táctil ≥ 44 px (UI-Q03). */
+.quotes-empty .btn {
+  min-height: 44px;
+  min-width: 44px;
+}
+
+/* -------------------------------------------------------------
+   Buscador y filtros rápidos (UI-Q08, REQ-Q05, REQ-Q06)
+   ------------------------------------------------------------- */
+
+/* Buscador por texto: coincide con `text`, `author` y
+   `sourceTitle` (REQ-Q06). */
+.quotes-search {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 460px;
+  width: 100%;
+  min-width: 0;
+}
+
+/* Etiqueta de los controles del módulo. */
+.quotes-label {
+  color: var(--muted);
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+/* Control de entrada del módulo (buscador y formulario). */
+.quotes-input {
+  font: inherit;
+  color: var(--text);
+  background: var(--quotes-surface-sunken);
+  border: 1px solid var(--quotes-border-strong);
+  border-radius: 10px;
+  padding: 10px 12px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  /* Objetivo táctil ≥ 44 px (UI-Q03, AC-UIQ3-1). */
+  min-height: 44px;
+}
+
+.quotes-input::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+
+.quotes-input:hover {
+  border-color: #8a8175;
+}
+
+.quotes-input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-color: var(--accent);
+}
+
+.quotes-input:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* El buscador por texto (`#quotes-search`). */
+#quotes-search {
+  font: inherit;
+  color: var(--text);
+  background: var(--quotes-surface-sunken);
+  border: 1px solid var(--quotes-border-strong);
+  border-radius: 10px;
+  padding: 10px 12px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  /* Objetivo táctil ≥ 44 px (UI-Q03, AC-UIQ3-1). */
+  min-height: 44px;
+}
+
+/* Barra que agrupa los chips de filtro. */
+.quotes-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* Chip de filtro rápido (`.quotes-filter`): los 8 de REQ-Q05 con
+   su contador pre-filtro (`.quotes-filter__count`, ALG-Q04). */
+.quotes-filter {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  /* Objetivo táctil ≥ 44 px (UI-Q03, AC-UIQ3-1). */
+  min-height: 44px;
+  padding: 8px 12px;
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text);
+  background: var(--quotes-surface-raised);
+  border: 1px solid var(--quotes-border-strong);
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.quotes-filter:hover {
+  background: #35302a;
+  border-color: var(--accent);
+}
+
+/* Chip activo: `aria-pressed` refleja el estado real. */
+.quotes-filter[aria-pressed="true"] {
+  color: var(--accent);
+  background: rgb(138 180 248 / 0.16);
+  border-color: var(--accent);
+}
+
+.quotes-filter[aria-pressed="true"] .quotes-filter__count {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+/* Si la barra que agrupa los chips comparte la clase
+   `.quotes-filter`, se comporta como contenedor y no como chip. */
+.quotes-filter:has(> .quotes-filter) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0;
+  background: none;
+  border: 0;
+  border-radius: 0;
+  cursor: auto;
+}
+
+/* Contador pre-filtro del chip (ALG-Q04): insignia compacta. */
+.quotes-filter__count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  padding: 0 6px;
+  color: var(--muted);
+  background: var(--quotes-surface-sunken);
+  border: 1px solid var(--quotes-border);
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+/* -------------------------------------------------------------
+   Cuadrícula (UI-Q01, AC-UIQ1-1, AC-UIQ1-2)
+
+   2 columnas en 360-430 px, 3 entre 431 y 1023 px y 4 en
+   ≥ 1024 px. La rejilla parte de 2 columnas (móvil) y los rangos
+   posteriores suben el contador.
+   ------------------------------------------------------------- */
+
+.quotes-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  /* REQ-U01 / UI-Q02: los ítems se estiran a la altura de su
+     fila, de modo que ninguna tarjeta desalinea el resto. */
+  align-items: stretch;
+  min-width: 0;
+}
+
+#quotes-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  align-items: stretch;
+  min-width: 0;
+}
+
+/* Ningún ítem ensancha su columna (NFR-U01). */
+#quotes-grid > *,
+.quotes-grid > * {
+  min-width: 0;
+}
+
+/* -------------------------------------------------------------
+   Tarjeta de cita (UI-Q02, UI-Q05, D-Q01, D-Q02)
+   ------------------------------------------------------------- */
+
+.quote-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  /* La tarjeta ocupa toda la altura de su fila de la rejilla
+     (UI-Q02, REQ-U01, AC-UIQ2-1). */
+  height: 100%;
+  min-width: 0;
+  padding: 12px;
+  color: var(--text);
+  background: var(--quotes-surface);
+  border: 1px solid var(--quotes-border);
+  border-radius: var(--radius);
+  overflow: hidden;
+  transition: border-color 120ms ease, transform 120ms ease;
+}
+
+.quote-card:hover {
+  border-color: var(--quotes-border-strong);
+  transform: translateY(-2px);
+}
+
+/* Texto principal de la cita: truncado a 4 líneas (D-Q01). La
+   reflexión personal nunca se renderiza en el exterior (UI-Q02). */
+.quote-card__text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  line-clamp: 4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin: 0;
+  max-width: 100%;
+  font-size: 0.95rem;
+  line-height: 1.45;
+  overflow-wrap: break-word;
+}
+
+/* Autor de la cita: una sola línea con elipsis (REQ-U03). */
+.quote-card__author {
+  display: block;
+  max-width: 100%;
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+  font-style: italic;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  overflow-wrap: break-word;
+}
+
+/* Badge compacto de origen (D-Q02): `"{Etiqueta} · {sourceTitle}"`
+   (+ `sourceDetail` si existe), en una sola línea. */
+.quote-card__badge {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 2px 8px;
+  color: var(--muted);
+  background: var(--quotes-surface-raised);
+  border: 1px solid var(--quotes-border-strong);
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Fila de metadatos (badge y contador del autor). */
+.quote-card__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  min-width: 0;
+}
+
+/* Acciones de la tarjeta (favorito, editar, borrar…). */
+.quote-card__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px solid var(--quotes-border);
+}
+
+/* Acción de la tarjeta: objetivo táctil ≥ 44 px (UI-Q03,
+   AC-UIQ3-1); en los botones de icono, también ≥ 44 px de ancho. */
+.quote-card__action {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 8px 12px;
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text);
+  background: var(--quotes-surface-raised);
+  border: 1px solid var(--quotes-border-strong);
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.quote-card__action:hover {
+  background: #35302a;
+  border-color: var(--accent);
+}
+
+/* Favorito marcado: `aria-pressed` refleja el estado real
+   (REQ-Q07). */
+.quote-card__action[aria-pressed="true"] {
+  color: var(--accent);
+  background: rgb(138 180 248 / 0.16);
+  border-color: var(--accent);
+}
+
+/* Acción destructiva (borrar) en la tarjeta. */
+.quote-card__action--danger {
+  color: var(--error);
+  background: transparent;
+  border-color: var(--error);
+}
+
+.quote-card__action--danger:hover {
+  background: rgb(255 138 128 / 0.14);
+  border-color: var(--error);
+}
+
+/* -------------------------------------------------------------
+   Diálogo de detalle (UI-Q04, UI-Q06, AC-UIQ4-1)
+   ------------------------------------------------------------- */
+
+#quotes-detail {
+  width: min(720px, calc(100vw - 32px));
+  max-width: 100%;
+  /* Alto máximo con scroll interno: `90vh` como respaldo y
+     `90dvh` cuando el motor lo soporta (AC-UIQ4-1). */
+  max-height: 90vh;
+  max-height: 90dvh;
+  padding: 0;
+  color: var(--text);
+  background: var(--quotes-surface);
+  border: 1px solid var(--quotes-border-strong);
+  border-radius: var(--radius);
+  box-shadow: 0 20px 60px rgb(0 0 0 / 0.5);
+  overflow: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  overflow-wrap: break-word;
+}
+
+#quotes-detail[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+#quotes-detail::backdrop {
+  background: rgb(0 0 0 / 0.65);
+}
+
+/* Título del modal (referenciado por `aria-labelledby`). */
+#quotes-detail-title {
+  margin: 0;
+  font-size: 1.2rem;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+/* Foco inicial del diálogo: anillo visible con la navegación por
+   teclado (`:focus-visible`) y con el foco dentro (`:focus-within`),
+   que cubre el `focus()` programático del título (UI-Q10). */
+#quotes-detail-title:focus-visible,
+#quotes-detail:focus-within #quotes-detail-title {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+  border-radius: 4px;
+}
+
+/* Cuerpo del modal: área de scroll interno. */
+#quotes-detail .quotes-detail__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 16px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* Cita completa (sin truncar: el texto íntegro vive aquí). */
+.quotes-detail__text {
+  margin: 0;
+  font-size: 1rem;
+  line-height: 1.5;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.quotes-detail__author {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 0.95rem;
+  font-style: italic;
+  overflow-wrap: anywhere;
+}
+
+/* Origen (título + `sourceDetail` si existe). */
+.quotes-detail__source {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+
+.quotes-detail__date {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+/* Acciones del modal (editar, favorito, borrar): por encima de la
+   reflexión personal (UI-Q06, AC-UIQ6-2). */
+.quotes-detail__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0 0;
+}
+
+/* Objetivo táctil ≥ 44 px (UI-Q03, AC-UIQ3-1) en las acciones del
+   modal de detalle. */
+#quotes-detail .btn {
+  min-height: 44px;
+  min-width: 44px;
+}
+
+#quotes-detail .quotes-detail__action {
+  min-height: 44px;
+  min-width: 44px;
+}
+
+#quotes-detail .quote-card__action {
+  min-height: 44px;
+  min-width: 44px;
+}
+
+/* Botón de cierre del modal. */
+#quotes-detail .quotes-detail__close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 8px 12px;
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text);
+  background: transparent;
+  border: 1px solid var(--quotes-border-strong);
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+/* Reflexión personal: colapsada por defecto (D-Q03). */
+.quotes-detail__reflection {
+  margin-top: 12px;
+  padding: 10px 12px;
+  color: var(--muted);
+  background: var(--quotes-surface-raised);
+  border: 1px solid var(--quotes-border);
+  border-radius: 10px;
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+
+.quotes-detail__reflection > summary {
+  min-height: 44px;
+  padding: 4px 0;
+  color: var(--text);
+  font-weight: 600;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.quotes-detail__reflection > summary:hover {
+  color: var(--accent);
+}
+
+/* -------------------------------------------------------------
+   Diálogo de formulario (UI-Q07)
+   ------------------------------------------------------------- */
+
+#quotes-form {
+  width: min(640px, calc(100vw - 32px));
+  max-width: 100%;
+  max-height: 90vh;
+  max-height: 90dvh;
+  padding: 0;
+  color: var(--text);
+  background: var(--quotes-surface);
+  border: 1px solid var(--quotes-border-strong);
+  border-radius: var(--radius);
+  box-shadow: 0 20px 60px rgb(0 0 0 / 0.5);
+  overflow: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  overflow-wrap: break-word;
+}
+
+#quotes-form[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+#quotes-form::backdrop {
+  background: rgb(0 0 0 / 0.65);
+}
+
+#quotes-form-title {
+  margin: 0;
+  font-size: 1.2rem;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+#quotes-form-title:focus-visible,
+#quotes-form:focus-within #quotes-form-title {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+  border-radius: 4px;
+}
+
+/* Cuerpo del formulario: área de scroll interno. */
+#quotes-form .quotes-form__body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  padding: 16px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.quotes-form__label {
+  color: var(--muted);
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.quotes-form__hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
+}
+
+/* Campo del formulario (`.quotes-form__field`): agrupa la etiqueta
+   y su control (`.quotes-input`). Objetivo táctil ≥ 44 px
+   (UI-Q03, AC-UIQ3-1): el campo completo y su control. */
+.quotes-form__field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  min-height: 44px;
+}
+
+/* Respaldo por si el campo llegara a contener su propio control. */
+.quotes-form__field input,
+.quotes-form__field textarea,
+.quotes-form__field select {
+  font: inherit;
+  color: var(--text);
+  background: var(--quotes-surface-sunken);
+  border: 1px solid var(--quotes-border-strong);
+  border-radius: 10px;
+  padding: 10px 12px;
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+}
+
+/* Acciones del formulario (`.quotes-form__action`): objetivo táctil
+   ≥ 44 px (UI-Q03, AC-UIQ3-1). El aspecto lo pone `.btn`. */
+.quotes-form__action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  min-width: 44px;
+}
+
+.quotes-form__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+/* -------------------------------------------------------------
+   Diálogo de confirmación de borrado (UI-Q04)
+   ------------------------------------------------------------- */
+
+#quotes-confirm {
+  width: min(460px, calc(100vw - 32px));
+  max-width: 100%;
+  max-height: 90vh;
+  max-height: 90dvh;
+  padding: 0;
+  color: var(--text);
+  background: var(--quotes-surface);
+  border: 1px solid var(--quotes-border-strong);
+  border-radius: var(--radius);
+  box-shadow: 0 20px 60px rgb(0 0 0 / 0.5);
+  overflow: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: break-word;
+}
+
+#quotes-confirm[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+#quotes-confirm::backdrop {
+  background: rgb(0 0 0 / 0.65);
+}
+
+#quotes-confirm .quotes-confirm__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 16px;
+  overflow-y: auto;
+}
+
+#quotes-confirm-title {
+  margin: 0;
+  font-size: 1.15rem;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+/* Acciones de confirmación (`.quotes-confirm__action`, «Eliminar» y
+   «Cancelar»): objetivo táctil ≥ 44 px (UI-Q03, AC-UIQ3-1). El
+   aspecto lo ponen `.btn` y sus modificadores. */
+.quotes-confirm__action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  min-width: 44px;
+}
+
+.quotes-confirm__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+/* -------------------------------------------------------------
+   Responsive (UI-Q01, AC-UIQ1-1, AC-UIQ1-2)
+
+   360-430 px → 2 columnas · 431-1023 px → 3 columnas ·
+   ≥ 1024 px → 4 columnas.
+   ------------------------------------------------------------- */
+
+@media (max-width: 430px) {
+  /* Cuadrícula de 2 columnas con hueco compacto (AC-UIQ1-1). */
+  #quotes-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .quotes-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .quote-card {
+    gap: 8px;
+    padding: 10px;
+  }
+
+  .quote-card__text {
+    font-size: 0.9rem;
+  }
+
+  .quotes-filter {
+    padding: 8px 10px;
+    font-size: 0.8rem;
+  }
+
+  /* Diálogos adapted al viewport con márgenes mínimos. */
+  #quotes-detail,
+  #quotes-form,
+  #quotes-confirm {
+    width: calc(100vw - 16px);
+    max-width: calc(100vw - 16px);
+  }
+}
+
+@media (min-width: 431px) and (max-width: 1023px) {
+  /* Cuadrícula de 3 columnas (AC-UIQ1-2). */
+  #quotes-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .quotes-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 1024px) {
+  /* Cuadrícula de 4 columnas (AC-UIQ1-2). */
+  #quotes-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .quotes-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+/* Respeta la preferencia de movimiento reducido. */
+@media (prefers-reduced-motion: reduce) {
+  .quote-card {
+    transition: none;
+  }
+
+  .quote-card:hover {
+    transform: none;
+  }
+}

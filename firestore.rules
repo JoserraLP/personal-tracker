@@ -126,6 +126,32 @@ service cloud.firestore {
         && (!("source" in data) || data.source in ["tmdb", "manual"]);
     }
 
+    // Cita (section Quotes, DB-Q01, SEC-Q02/SEC-Q03): invariantes de tipo y
+    // limite por campo. Condicional ("if in data") porque updateDoc envia
+    // parches parciales; en create se exige ademas la presencia de los
+    // obligatorios y el hasOnly de los 9 campos en la propia regla.
+    // text: tras trim() 1..2000 y != ""; author <=200 con trim() != "" si
+    // esta presente; sourceTitle <=200; sourceDetail <=120; reflection
+    // <=2000; sourceType en el enum; favorite is bool.
+    function isValidQuoteDoc() {
+      let data = request.resource.data;
+      return (!("text" in data)
+          || (data.text is string && data.text.trim() != ""
+            && data.text.trim().size() <= 2000))
+        && (!("author" in data) || data.author == null
+          || (data.author is string && data.author.trim() != ""
+            && data.author.trim().size() <= 200))
+        && (!("sourceType" in data)
+          || data.sourceType in ["movie", "series", "book", "person", "music", "other"])
+        && (!("sourceTitle" in data) || data.sourceTitle == null
+          || (data.sourceTitle is string && data.sourceTitle.size() <= 200))
+        && (!("sourceDetail" in data) || data.sourceDetail == null
+          || (data.sourceDetail is string && data.sourceDetail.size() <= 120))
+        && (!("reflection" in data) || data.reflection == null
+          || (data.reflection is string && data.reflection.size() <= 2000))
+        && (!("favorite" in data) || data.favorite is bool);
+    }
+
     // Catálogo global unificado (spec 002/003): lectura solo para la
     // allowlist; escritura exclusiva de consola/Admin SDK (SEC-02,
     // AC-101).
@@ -335,6 +361,44 @@ service cloud.firestore {
       // Las notificaciones son privadas: nadie más puede leerlas.
       match /notifications/{notifId} {
         allow read, write: if isAllowedUser() && isOwner(userId);
+      }
+
+      // Citas (section Quotes, SEC-Q01..SEC-Q04, DB-Q01): bloque anidado
+      // bajo /users/{userId} — ruta fisica users/{uid}/quotes/{quoteId} —
+      // con el mismo gate del resto de bloques anidados (isAllowedUser() &&
+      // isOwner(userId) en read, create, update y delete). Se usa la forma
+      // partida de /movies (SEC-M02) en lugar de un `allow write` pelado
+      // porque las condiciones `allow` se evaluan con OR entre sentencias y
+      // un write sin validaciones anularia SEC-Q02/SEC-Q03.
+      // SEC-Q02 (create): hasOnly con exactamente los 9 campos de DB-Q01,
+      // obligatorios presentes, tipos/limites via isValidQuoteDoc() y
+      // createdAt/updatedAt == request.time.
+      // SEC-Q03 (update): updateDoc envia parches parciales, asi que los
+      // invariantes de isValidQuoteDoc() se exigen solo a los campos
+      // presentes (igual que isValidMovieDoc/isValidEntry); createdAt es
+      // inmutable (== resource.data.createdAt) y updatedAt se recalcula en
+      // cada escritura (== request.time). Ninguna regla previa se elimina,
+      // reordena ni relaja (SEC-Q04, AC-F2-Q1: puramente aditivo).
+      // Publicacion MANUAL (patron T-V14/T-W10): Firebase console ->
+      // Firestore Database -> Reglas; deploy --dry-run exento (sin proyecto
+      // activo), chequeo local de sintaxis y llaves.
+      match /quotes/{quoteId} {
+        allow read: if isAllowedUser() && isOwner(userId);
+        allow create: if isAllowedUser() && isOwner(userId)
+          && request.resource.data.keys().hasOnly(["text", "author", "sourceType", "sourceTitle", "sourceDetail", "reflection", "favorite", "createdAt", "updatedAt"])
+          && "text" in request.resource.data
+          && "sourceType" in request.resource.data
+          && "favorite" in request.resource.data
+          && "createdAt" in request.resource.data
+          && "updatedAt" in request.resource.data
+          && isValidQuoteDoc()
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedAt == request.time;
+        allow update: if isAllowedUser() && isOwner(userId)
+          && isValidQuoteDoc()
+          && request.resource.data.updatedAt == request.time
+          && request.resource.data.createdAt == resource.data.createdAt;
+        allow delete: if isAllowedUser() && isOwner(userId);
       }
     }
   }
