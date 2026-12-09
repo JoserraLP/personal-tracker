@@ -1502,5 +1502,16 @@ T-L03=#275, T-L04=#276, T-L06=#277, T-L07=#278, T-L08=#279, T-L05=#280,
 T-L09=#281, T-L10=#282, T-L11=#283, T-L12=#284, T-L13=#285, T-L14=#286,
 T-L15=#287, T-L16=#288, T-L17=#289. Etiqueta `ready` para las tareas sin
 dependencias (#273, #275, #276, #279, #281, #282) y `blocked` para las
-dependientes; se liberan cerrando su dependencia. T-L18 cierra el delta sin
-issue propia.
+dependientes; se liberan cerrando su dependencia. T-L18 cierra el delta sin issue propia.
+
+### Estado
+
+- T-L01..T-L18 `done`; delta completo y auditado (APPROVED, ronda 2).
+- **Post-despliegue (09/12/2026)**: 2 correcciones de runtime verificadas por
+  el usuario — (1) CSP con `https://apis.google.com` en `script-src`/
+  `connect-src` y `https://*.firebaseapp.com` en `frame-src` para el login de
+  Google (T-L04, #276); (2) `keys().hasOnly` en la cláusula `create` de
+  `allowedUsers` en `firestore.rules` (T-L08, #279; `rules.Map` no tiene
+  `hasOnly` y el compilador no detecta el método inválido). Waivers de
+  edición de `specs-delta.md`: patrón T-E21. Commits: `8064a2f`, `fdab1a8`,
+  `462b450` + limpieza de trazas de diagnóstico.

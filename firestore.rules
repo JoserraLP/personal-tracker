@@ -51,7 +51,7 @@ service cloud.firestore {
       allow get: if isAllowedUser() && (isAdmin() || request.auth.token.email == allowedEmail);
       allow list: if isAdmin();
       allow create: if isAdmin()
-        && request.resource.data.hasOnly(["email", "addedBy", "addedAt"])
+        && request.resource.data.keys().hasOnly(["email", "addedBy", "addedAt"])
         && request.resource.data.email is string
         && request.resource.data.email.matches('^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$')
         && request.resource.data.email == allowedEmail

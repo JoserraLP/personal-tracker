@@ -447,7 +447,7 @@ async function handleAdd() {
     if (emailInput) emailInput.value = "";
     showStatus("Usuario autorizado correctamente.");
     await refreshAdminUsers();
-  } catch (error) {
+  } catch {
     showError(
       toSpanishMessage(error, "No se pudo guardar el usuario. Inténtalo de nuevo.")
     );
@@ -483,7 +483,7 @@ async function handleRemove(email) {
     await removeAllowedUser(normalized, currentActorEmail);
     showStatus("Usuario eliminado correctamente.");
     await refreshAdminUsers();
-  } catch (error) {
+  } catch {
     showError(
       toSpanishMessage(error, "No se pudo eliminar el usuario. Inténtalo de nuevo.")
     );
