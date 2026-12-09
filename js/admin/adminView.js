@@ -372,8 +372,7 @@ export async function refreshAdminUsers() {
   try {
     const entries = await listAllowedUsers();
     renderAdminUsers(entries);
-  } catch (error) {
-    console.error("admin-users: list failed", error);
+  } catch {
     showError("No se pudo consultar la lista. Inténtalo de nuevo.");
   }
 }
@@ -448,8 +447,7 @@ async function handleAdd() {
     if (emailInput) emailInput.value = "";
     showStatus("Usuario autorizado correctamente.");
     await refreshAdminUsers();
-  } catch (error) {
-    console.error("admin-users: add failed", error);
+  } catch {
     showError(
       toSpanishMessage(error, "No se pudo guardar el usuario. Inténtalo de nuevo.")
     );
@@ -485,8 +483,7 @@ async function handleRemove(email) {
     await removeAllowedUser(normalized, currentActorEmail);
     showStatus("Usuario eliminado correctamente.");
     await refreshAdminUsers();
-  } catch (error) {
-    console.error("admin-users: remove failed", error);
+  } catch {
     showError(
       toSpanishMessage(error, "No se pudo eliminar el usuario. Inténtalo de nuevo.")
     );

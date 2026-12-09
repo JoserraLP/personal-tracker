@@ -229,22 +229,7 @@ export async function addAllowedUser(email, addedBy) {
 
   requireSession();
 
-  try {
-    const tokenResult = await auth.currentUser.getIdTokenResult();
-    console.log(
-      "admin-users: actor token",
-      JSON.stringify({
-        email: tokenResult.claims.email,
-        email_verified: tokenResult.claims.email_verified,
-        signInProvider: tokenResult.signInProvider,
-      })
-    );
-  } catch (diagnosticError) {
-    console.error("admin-users: token diagnostics failed", diagnosticError);
-  }
-
   const ref = allowedUserDocRef(normalized);
-  console.log("admin-users: precheck getDoc", normalized);
   const existing = await getDoc(ref);
   if (existing.exists()) {
     throw new AllowlistRepositoryError(
@@ -254,7 +239,6 @@ export async function addAllowedUser(email, addedBy) {
   }
 
   const normalizedAddedBy = normalizeEmail(addedBy);
-  console.log("admin-users: writing setDoc", normalized);
   await setDoc(ref, {
     email: normalized,
     addedBy: normalizedAddedBy,

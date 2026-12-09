@@ -136,3 +136,17 @@ asíncrono. Nada se construye antes de aprobar el spec (puerta humana).
   veredicto ronda 2: 0 hallazgos). Waiver T-E21: fix de redacción del texto
   esperado de AC-L01 en `specs-delta.md` aplazado por restricción de permisos
   (solo `tasks.md` editable). Delta `admin-allowlist-and-docs` completo.
+- **Correcciones post-despliegue (09/12/2026, verificación en runtime del
+  usuario)**: (1) CSP de SEC-L05 incompleta para el login de Google:
+  añadidos `https://apis.google.com` en `script-src` y `connect-src` y
+  `https://*.firebaseapp.com` en `frame-src` (T-L04; bloqueaba
+  `apis.google.com/js/api.js` y el iframe `…firebaseapp.com`; el auditor no
+  puede detectar bloqueos de recursos en runtime; waiver T-E21 para
+  SEC-L05); (2) cláusula `create` de `allowedUsers` con
+  `request.resource.data.hasOnly(...)` inválida —`rules.Map` no tiene ese
+  método; la forma válida es `data.keys().hasOnly(...)`— que denegaba todo
+  alta (T-L08; el compilador/dry-run no la detecta; descartada la hipótesis
+  del sentinel `serverTimestamp()`, que evalúa como `request.time`, y
+  revertida la variación tolerante). Diagnóstico con trazas temporales
+  (#278/#274) eliminado en la limpieza final. Verificado por el usuario: alta
+  operativa con las reglas publicadas.
