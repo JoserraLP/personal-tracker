@@ -24,6 +24,8 @@
   <link rel="stylesheet" href="./css/wishlist.css">
   <!-- Estilos de la sección de experiencias (T-E07 los define en `css/experiences.css`). -->
   <link rel="stylesheet" href="./css/experiences.css">
+  <!-- Estilos de la sección de frases (T-Q09 los define en `css/quotes.css`). -->
+  <link rel="stylesheet" href="./css/quotes.css">
   <!-- Estilos del panel de administración de la allowlist (T-L05 los define en `css/admin.css`). -->
   <link rel="stylesheet" href="./css/admin.css">
   <!-- Leaflet 1.9.4 from CDN with SRI: styles of the experiences map (REQ-E16). -->
@@ -101,6 +103,10 @@
              `#experiences-section` de forma excluyente con las 6 secciones
              previas y mantiene `aria-expanded` al día (T-E03). -->
         <button id="nav-experiences" class="app-nav__item" type="button" aria-expanded="false" aria-controls="experiences-section">Experiencias</button>
+        <!-- Octava sección (REQ-D2 MOD, REQ-D3 MOD, UI-Q09, D-Q07). El botón alterna
+             `#quotes-section` de forma excluyente con las 7 secciones previas
+             y mantiene `aria-expanded` al día (T-Q08). -->
+        <button id="nav-quotes" class="app-nav__item" type="button" aria-expanded="false" aria-controls="quotes-section">Frases</button>
       </nav>
 
       <div id="app-main" class="app-main">
@@ -3266,6 +3272,163 @@
               <button id="experiences-roulette-edit" class="btn btn--secondary" type="button" hidden>Ver / Editar</button>
               <button id="experiences-roulette-done" class="btn" type="button" hidden>Marcar como realizada</button>
               <button id="experiences-roulette-close" class="btn btn--secondary" type="button">Cerrar</button>
+            </div>
+          </dialog>
+        </section>
+
+        <!-- =============================================================
+             Sección de frases (UI-Q01..UI-Q10).
+             Esqueleto en HTML: los datos los inyecta
+             `js/quotes/quotesView.js` (T-Q10). Todos los ids estables de la
+             tabla de REQ-C2 son los que usa la vista y no deben renombrarse.
+             La sección arranca oculta: la alterna `#nav-quotes`
+             (REQ-D2 MOD, REQ-D3 MOD, D-Q07, T-Q08).
+             ============================================================= -->
+        <section id="quotes-section" class="quotes-section" hidden aria-labelledby="quotes-heading">
+          <header class="quotes-section__header">
+            <h2 id="quotes-heading">Frases</h2>
+            <div class="quotes-section__actions">
+              <!-- Alta de una cita (REQ-Q01): abre el formulario `#quotes-form`. -->
+              <button id="quotes-add" class="btn" type="button">Añadir frase</button>
+            </div>
+          </header>
+
+          <!-- UI-Q08: buscador por texto; coincide con `text`, `author` y
+               `sourceTitle` y es combinable con el filtro de origen. -->
+          <div class="quotes-search">
+            <label class="quotes-label" for="quotes-search">Buscar frases</label>
+            <input id="quotes-search" class="quotes-input" type="search" name="query" placeholder="Busca por texto, autor u origen" autocomplete="off">
+          </div>
+
+          <!-- UI-Q08 / AC-Q05-1: barra de filtros rápidos. Los 8 chips
+               (`.quotes-filter`, uno por opción: `Todos`, `Películas`,
+               `Series`, `Libros`, `Personas`, `Música`, `Otros` y
+               `Favoritas`) y sus contadores pre-filtro
+               (`.quotes-filter__count`) los actualiza `js/quotes/quotesView.js`
+               (T-Q10) al renderizar; no se duplican al redibujar. -->
+          <div id="quotes-filters" class="quotes-filter-bar" role="group" aria-label="Filtros de origen">
+            <button class="quotes-filter" type="button" data-quote-filter="all" aria-pressed="true">Todos <span class="quotes-filter__count">0</span></button>
+            <button class="quotes-filter" type="button" data-quote-filter="movie" aria-pressed="false">Películas <span class="quotes-filter__count">0</span></button>
+            <button class="quotes-filter" type="button" data-quote-filter="series" aria-pressed="false">Series <span class="quotes-filter__count">0</span></button>
+            <button class="quotes-filter" type="button" data-quote-filter="book" aria-pressed="false">Libros <span class="quotes-filter__count">0</span></button>
+            <button class="quotes-filter" type="button" data-quote-filter="person" aria-pressed="false">Personas <span class="quotes-filter__count">0</span></button>
+            <button class="quotes-filter" type="button" data-quote-filter="music" aria-pressed="false">Música <span class="quotes-filter__count">0</span></button>
+            <button class="quotes-filter" type="button" data-quote-filter="other" aria-pressed="false">Otros <span class="quotes-filter__count">0</span></button>
+            <button class="quotes-filter" type="button" data-quote-filter="favorites" aria-pressed="false">Favoritas <span class="quotes-filter__count">0</span></button>
+          </div>
+
+          <!-- UI-Q01 / UI-Q02: cuadrícula de tarjetas; las inyecta la vista. -->
+          <div id="quotes-grid" class="quotes-grid"></div>
+
+          <!-- REQ-Q09: los 3 estados vacíos diferenciados, ocultos por
+               defecto (los muestra la vista según el caso). -->
+          <p id="quotes-empty" class="quotes-empty" hidden>Aún no has guardado ninguna frase.</p>
+          <p id="quotes-filtered-empty" class="quotes-empty" hidden>No hay frases que coincidan con tu búsqueda.</p>
+          <p id="quotes-favorites-empty" class="quotes-empty" hidden>Aún no tienes frases favoritas.</p>
+
+          <!-- =============================================================
+               UI-Q04 / UI-Q06: detalle de una cita en un `<dialog>` nativo
+               (markup estático; la vista solo lo abre y lo cierra). Las
+               acciones (editar, favorito y borrar) van antes de la reflexión
+               personal, que va en `<details>` colapsada por defecto
+               (D-Q03, AC-UIQ6-1/2).
+               ============================================================= -->
+          <dialog id="quotes-detail" aria-modal="true" aria-labelledby="quotes-detail-title">
+            <div class="quotes-detail__header">
+              <h2 id="quotes-detail-title" class="quotes-detail__title" tabindex="-1">Frase</h2>
+              <button id="quotes-detail-close" class="btn btn--secondary" type="button" aria-label="Cerrar el detalle de la frase">Cerrar</button>
+            </div>
+
+            <div class="quotes-detail__body">
+              <blockquote id="quotes-detail-text" class="quotes-detail__text"></blockquote>
+              <p id="quotes-detail-author" class="quotes-detail__author"></p>
+              <p id="quotes-detail-source" class="quotes-detail__source"></p>
+              <p id="quotes-detail-date" class="quotes-detail__date"></p>
+
+              <!-- REQ-Q07 / REQ-Q08: editar, marcar como favorita y borrar. -->
+              <div class="quotes-detail__actions">
+                <button id="quotes-detail-edit" class="btn" type="button">Editar</button>
+                <button id="quotes-detail-favorite" class="btn btn--secondary" type="button" aria-pressed="false" aria-label="Marcar la frase como favorita">
+                  <span aria-hidden="true">★</span>
+                  <span id="quotes-detail-favorite-label">Marcar como favorita</span>
+                </button>
+                <button id="quotes-detail-delete" class="btn btn--danger" type="button">Eliminar</button>
+              </div>
+
+              <!-- Reflexión personal: colapsada por defecto (D-Q03). -->
+              <details class="quotes-detail__reflection">
+                <summary>Reflexión personal</summary>
+                <p id="quotes-detail-reflection" class="quotes-detail__reflection-text"></p>
+              </details>
+            </div>
+          </dialog>
+
+          <!-- =============================================================
+               UI-Q07: alta y edición de una cita en un `<dialog>` nativo
+               (markup estático). `text` y `sourceType` son obligatorios
+               (`required`); `author`, `sourceTitle`, `sourceDetail` y
+               `reflection` son opcionales. Los límites son atributos
+               `maxlength` nativos (AC-UIQ7-2).
+               ============================================================= -->
+          <dialog id="quotes-form" aria-modal="true" aria-labelledby="quotes-form-title">
+            <form id="quotes-form-form" class="quotes-form__body" novalidate>
+              <h2 id="quotes-form-title" class="quotes-form__title" tabindex="-1">Añadir frase</h2>
+
+              <div class="quotes-form__field">
+                <label class="quotes-label" for="quotes-form-text">Texto de la frase (obligatorio)</label>
+                <textarea id="quotes-form-text" class="quotes-input" name="text" rows="4" maxlength="2000" required></textarea>
+              </div>
+
+              <div class="quotes-form__field">
+                <label class="quotes-label" for="quotes-form-author">Autor (opcional)</label>
+                <input id="quotes-form-author" class="quotes-input" type="text" name="author" maxlength="200" autocomplete="off">
+              </div>
+
+              <div class="quotes-form__field">
+                <label class="quotes-label" for="quotes-form-source-type">Origen (obligatorio)</label>
+                <select id="quotes-form-source-type" class="quotes-input" name="sourceType" required>
+                  <option value="movie">Película</option>
+                  <option value="series">Serie</option>
+                  <option value="book">Libro</option>
+                  <option value="person">Persona</option>
+                  <option value="music">Música</option>
+                  <option value="other" selected>Otro</option>
+                </select>
+              </div>
+
+              <div class="quotes-form__field">
+                <label class="quotes-label" for="quotes-form-source-title">Título de la obra (opcional)</label>
+                <input id="quotes-form-source-title" class="quotes-input" type="text" name="sourceTitle" maxlength="200" autocomplete="off">
+              </div>
+
+              <div class="quotes-form__field">
+                <label class="quotes-label" for="quotes-form-source-detail">Detalle del origen (opcional)</label>
+                <input id="quotes-form-source-detail" class="quotes-input" type="text" name="sourceDetail" maxlength="120" autocomplete="off">
+              </div>
+
+              <div class="quotes-form__field">
+                <label class="quotes-label" for="quotes-form-reflection">Reflexión personal (opcional)</label>
+                <textarea id="quotes-form-reflection" class="quotes-input" name="reflection" rows="4" maxlength="2000"></textarea>
+              </div>
+
+              <div class="quotes-form__actions">
+                <button id="quotes-form-cancel" class="btn btn--secondary quotes-form__action" type="button">Cancelar</button>
+                <button id="quotes-form-submit" class="btn quotes-form__action" type="submit">Guardar frase</button>
+              </div>
+            </form>
+          </dialog>
+
+          <!-- =============================================================
+               REQ-Q03: confirmación de borrado en un `<dialog>` nativo
+               (markup estático). El mensaje es el de `MESSAGES.confirmDelete`
+               de la vista (patrón `js/wishlist/wishlistView.js`).
+               ============================================================= -->
+          <dialog id="quotes-confirm" aria-modal="true">
+            <h2 id="quotes-confirm-title" class="quotes-confirm__title" tabindex="-1">Eliminar frase</h2>
+            <p id="quotes-confirm-message" class="quotes-confirm__message">¿Eliminar esta frase? Esta acción no se puede deshacer.</p>
+            <div class="quotes-confirm__actions">
+              <button id="quotes-confirm-delete" class="btn btn--danger quotes-confirm__action" type="button">Eliminar</button>
+              <button id="quotes-confirm-cancel" class="btn btn--secondary quotes-confirm__action" type="button">Cancelar</button>
             </div>
           </dialog>
         </section>

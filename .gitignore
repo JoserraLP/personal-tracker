@@ -25,3 +25,8 @@ firestore-debug.log
 # Dependencias y clon de referencia local. No versionar.
 node_modules/
 temp-original-clone/
+
+# Cache local de Firebase CLI y artefactos de verificacion de sesion (T-Q14
+# del cambio quotes-section): nunca versionar.
+.firebase/
+.probe.txt
