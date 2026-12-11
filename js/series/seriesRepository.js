@@ -80,6 +80,8 @@ const MAX_NAME = 200;
 const MAX_EPISODE_NAME = 200;
 const MAX_OVERVIEW = 2000;
 const MAX_REVIEW = 2000;
+const MAX_COVER_URL_LENGTH = 1000;
+const HTTPS_PREFIX = "https://";
 const MAX_GENRE_IDS = 30;
 const MAX_GENRES = 30;
 const MAX_NETWORKS = 10;
@@ -333,6 +335,62 @@ function cleanText(value, maxLength) {
 function cleanTextOrNull(value, maxLength) {
   const text = cleanText(value, maxLength);
   return text === "" ? null : text;
+}
+
+/**
+ * Portada externa opcional (REQ-CX04, D-CX03).
+ *
+ * - Solo se admite `https://` (nunca `http:`, `javascript:` ni `data:`).
+ * - `null`, `undefined` o cadena vacía borran el campo.
+ * - Cualquier otro valor no válido se rechaza sin escribir y deja intacto
+ *   el `posterPath` de TMDB.
+ *
+ * @param {unknown} value
+ * @returns {string|null}
+ */
+function normalizePosterUrl(value) {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== "string") {
+    throw new SeriesRepositoryError(
+      "VALIDATION",
+      "La URL de portada no es válida. Debe ser un enlace https://."
+    );
+  }
+
+  const text = value.trim();
+  if (text === "") return null;
+
+  const schemeNormalized = text.replace(/^https:\/\//i, HTTPS_PREFIX);
+  if (
+    !schemeNormalized.startsWith(HTTPS_PREFIX) ||
+    schemeNormalized.length === HTTPS_PREFIX.length ||
+    schemeNormalized.length > MAX_COVER_URL_LENGTH
+  ) {
+    throw new SeriesRepositoryError(
+      "VALIDATION",
+      "La URL de portada no es válida. Debe ser un enlace https://."
+    );
+  }
+  return schemeNormalized;
+}
+
+/**
+ * Portada externa ya guardada (REQ-CX04, D-CX03).
+ *
+ * Camino de lectura: solo rehidrata la portada que la UI guardó con
+ * `normalizePosterUrl`. Cualquier valor que no sea una cadena `https://`
+ * dentro del límite se trata como ausente, sin romper la biblioteca.
+ *
+ * @param {unknown} value
+ * @returns {string|null}
+ */
+function readStoredPosterUrl(value) {
+  if (typeof value !== "string") return null;
+  const text = value.trim();
+  if (!text.startsWith(HTTPS_PREFIX) || text.length > MAX_COVER_URL_LENGTH) {
+    return null;
+  }
+  return text;
 }
 
 /**
@@ -888,6 +946,7 @@ function normalizeSeries(id, data) {
     originalName:
       typeof data.originalName === "string" ? data.originalName : "",
     posterPath: normalizeTmdbPath(data.posterPath),
+    posterUrl: readStoredPosterUrl(data.posterUrl),
     backdropPath: normalizeTmdbPath(data.backdropPath),
     firstAirDate,
     firstAirYear:
@@ -1639,10 +1698,11 @@ export async function setFavorite(seriesId, isFavorite) {
 
 /**
  * Guarda la parte personal que exige «Guardar» en la ficha
- * (D-S09): nota, reseña, etiquetas y spoilers de la serie.
+ * (D-S09): nota, reseña, etiquetas y spoilers de la serie, más la
+ * portada externa opcional `posterUrl` (REQ-CX04, D-CX03).
  *
  * @param {string} seriesId
- * @param {{ userRating?: number|string|null, userReview?: string|null, tags?: string[], hasSpoilers?: boolean }} fields
+ * @param {{ userRating?: number|string|null, userReview?: string|null, tags?: string[], hasSpoilers?: boolean, posterUrl?: string|null }} fields
  * @returns {Promise<string>}
  */
 export async function updatePersonal(seriesId, fields) {
@@ -1670,6 +1730,9 @@ export async function updatePersonal(seriesId, fields) {
       input.hasSpoilers,
       "El aviso de spoilers no es válido."
     );
+  }
+  if (hasOwn(input, "posterUrl")) {
+    patch.posterUrl = normalizePosterUrl(input.posterUrl);
   }
 
   if (Object.keys(patch).length === 0) {

@@ -91,10 +91,31 @@
 //     géneros del diccionario de TV) y sin ninguna llamada a TMDB
 //     (AC-S08).
 //
+// Alcance de esta tarea (T-CX-02):
+//   - REQ-CX01 / ALG-CX01: el bloque de episodios descarta las filas
+//     placeholder (`isPlaceholderEpisode` de `seriesState.js`) y
+//     agrupa las filas válidas por temporada (`filteredEpisodeRows`).
+//   - UI-CX01: el selector de temporadas solo lista temporadas con
+//     episodios válidos y el listado no renderiza filas placeholder.
+//   - La validez se refresca en segundo plano
+//     (`inspectSeasonsValidity`): las temporadas sin episodios
+//     válidos se ocultan y la temporada seleccionada se vuelve a
+//     sincronizar (`syncSelectedSeason`).
+//   - Las series manuales no hacen ninguna llamada a TMDB: sus
+//     temporadas se resuelven con los capítulos registrados (D-S14).
+//
 // Tareas siguientes (mismo fichero, en cadena): T-S11 (`js/app.js`,
 // fichero distinto). Por eso el módulo deja estos enganches:
 // `getSeriesViewState` para el estado vivo y `refreshSeriesStats`
 // para las estadísticas.
+//
+// Alcance de esta tarea (T-CX-13):
+//   - REQ-CX04 / UI-CX05 / D-CX03: portada externa por URL
+//     (`posterUrl`) en la ficha de series: validación con
+//     `validateCoverUrl` (`js/ui/urlCover.js`), vista previa y
+//     `onerror` con el placeholder sellado `.detail-cover--empty`
+//     (UI-CX04). La resolución de imagen prioriza el campo local y
+//     cae a `posterPath` de TMDB.
 //
 // Dependencias ya implementadas (se consumen, no se duplican):
 //   - `js/series/seriesState.js` (T-S03): etiquetas de estado,
@@ -122,9 +143,16 @@ import {
   createLibraryFilters,
   episodeKey,
   filterSeries,
+  filteredEpisodeRows as filterRowsBySeason,
+  getPendingFilter,
+  isPending,
+  isPlaceholderEpisode,
   parseUserRating,
   sortSeries,
+  subscribePendingFilter,
   tmdbStatusLabel,
+  togglePendingFilter,
+  validSeasonNumbers,
 } from "./seriesState.js";
 
 import {
@@ -167,6 +195,9 @@ import {
   stillUrl,
   trailerUrl,
 } from "./tmdbTvClient.js";
+
+import { showToast, dismissToast } from "../ui/toast.js";
+import { resolveCoverUrl, validateCoverUrl } from "../ui/urlCover.js";
 
 // -------------------------------------------------------------
 // Constantes de la vista
@@ -337,6 +368,13 @@ const EMPTY_RATING_RANGE = Object.freeze({
   inverted: false,
   valid: true,
 });
+
+/**
+ * Clase CSS del placeholder sellado de portada (UI-CX04). La estructura
+ * `.detail-cover` llega con T-CX-idx-04; mientras tanto, aplicarla es
+ * inocuo y deja el fallback preparado.
+ */
+const DETAIL_COVER_EMPTY_CLASS = "detail-cover--empty";
 
 /** Póster de reserva cuando la serie no tiene `posterPath` (AC-S05). */
 const POSTER_PLACEHOLDER =
@@ -679,6 +717,13 @@ let statsUnsubscribe = null;
 
 /** Suscriptor de las colecciones: opciones del filtro por colección. */
 let collectionsUnsubscribe = null;
+
+/**
+ * Baja de la suscripción al filtro «Pendientes» del módulo de estado
+ * (UI-CX06, D-CX02): la guarda el chip para poder cancelarla al
+ * desmontar.
+ */
+let pendingUnsubscribe = null;
 
 /** Temporizador de búsqueda en la biblioteca pendiente. */
 let librarySearchTimer = null;
@@ -1712,6 +1757,64 @@ function readLibraryFilters(range) {
   });
 }
 
+// -------------------------------------------------------------
+// Chip «Pendientes» (UI-CX06, REQ-CX05, D-CX02)
+// -------------------------------------------------------------
+
+/**
+ * Sincroniza `aria-pressed` del chip «Pendientes» con el estado del
+ * módulo (UI-CX06, D-CX02). El DOM solo refleja el estado: no lo
+ * guarda.
+ *
+ * @returns {void}
+ */
+function syncPendingChip() {
+  const chip = dom?.library?.pendingChip;
+  if (!chip) return;
+  chip.setAttribute("aria-pressed", getPendingFilter() ? "true" : "false");
+}
+
+/**
+ * Pulsación del chip «Pendientes»: alterna el estado del módulo. El
+ * repintado llega por la suscripción (D-CX02).
+ *
+ * @returns {void}
+ */
+function onPendingChipClick() {
+  togglePendingFilter();
+}
+
+/**
+ * Cambio del filtro «Pendientes»: se sincroniza `aria-pressed` y se
+ * re-pinta el listado de la biblioteca (UI-CX06, D-CX02).
+ *
+ * @param {boolean} _active Nuevo valor del filtro (el estado se lee
+ *   del módulo, que es la única fuente de verdad).
+ * @returns {void}
+ */
+function onPendingFilterChange(_active) {
+  syncPendingChip();
+  renderLibrary();
+}
+
+/**
+ * Cablea el chip «Pendientes» de «Mi biblioteca»: una pulsación
+ * alterna el filtro de `seriesState.js` (UI-CX06, REQ-CX05) y cada
+ * cambio de ese estado re-pinta la biblioteca (D-CX02).
+ *
+ * La suscripción se cancela en `unmountSeries`.
+ *
+ * @returns {void}
+ */
+function setupPendingFilter() {
+  const chip = dom?.library?.pendingChip;
+  if (!chip) return;
+
+  chip.addEventListener("click", onPendingChipClick);
+  pendingUnsubscribe = subscribePendingFilter(onPendingFilterChange);
+  syncPendingChip();
+}
+
 /**
  * Pinta la biblioteca: filtra en cliente (ALG-S02), ordena en cliente
  * (D-S03) y actualiza el recuento y el estado vacío.
@@ -1725,7 +1828,13 @@ function readLibraryFilters(range) {
 function renderLibrary() {
   const grid = dom?.library?.grid;
   const filtered = filterSeries(state.libraryFiltered, state.libraryFilters);
-  const sorted = sortSeries(filtered, state.libraryFilters.sort);
+  // El filtro «Pendientes» se compone con AND sobre el resto de
+  // filtros de la biblioteca: se aplica después de `filterSeries`
+  // (REQ-CX05, D-CX02).
+  const pendingFiltered = getPendingFilter()
+    ? filtered.filter((item) => isPending("series", item))
+    : filtered;
+  const sorted = sortSeries(pendingFiltered, state.libraryFilters.sort);
 
   renderCards(grid, sorted, "library");
   libraryVisibleCount = sorted.length;
@@ -1745,6 +1854,9 @@ function renderLibrary() {
 
   renderLibraryError();
   flushPendingLibraryFocus();
+
+  // El chip refleja el estado del módulo en cada pintada (UI-CX06).
+  syncPendingChip();
 }
 
 /**
@@ -2057,6 +2169,8 @@ function subscribeLibrarySources() {
  * @property {string} userReview Texto escrito en la reseña.
  * @property {string} tags Texto escrito en el campo de etiquetas.
  * @property {boolean} hasSpoilers Estado de la casilla de spoilers.
+ * @property {string} posterUrl URL de portada externa escrita en el
+ *   campo (UI-CX05, D-CX03).
  */
 
 /**
@@ -2082,7 +2196,13 @@ function createDetailState() {
     tmdbId: null,
     inLibrary: false,
     series: null,
-    saved: { userRating: "", userReview: "", tags: "", hasSpoilers: false },
+    saved: {
+      userRating: "",
+      userReview: "",
+      tags: "",
+      hasSpoilers: false,
+      posterUrl: "",
+    },
     spoilerRevealed: false,
     busy: false,
     trigger: null,
@@ -2095,12 +2215,9 @@ let detailState = createDetailState();
 /** Nodo de error creado dentro del diálogo (`role="alert"`). */
 let detailErrorNode = null;
 
-/** Nodo de aviso creado dentro del diálogo (`role="status"`). */
-let detailStatusNode = null;
-
 /**
  * Nodo de aviso informativo de la vista de catálogo: badge sutil con
- * el texto compacto y botón «Añadir a biblioteca» (UI-U03a, UI-U03b).
+ * el texto compacto (UI-U03a, UI-U03b).
  */
 let detailHintNode = null;
 
@@ -2290,20 +2407,14 @@ function tmdbDetailToSeries(detail) {
 
 /**
  * Crea (una sola vez) los nodos de aviso del diálogo: error
- * (`role="alert"`), aviso (`role="status"`) e indicación de la vista
- * de catálogo.
+ * (`role="alert"`) e indicación de la vista de catálogo con su botón
+ * «Añadir a biblioteca» (`#series-detail-add`), que se cuelga de la
+ * cabecera de la ficha.
  */
 function ensureDetailNodes() {
-  const body = dom?.detail?.dialog?.querySelector(".series-detail__body");
+  const dialog = dom?.detail?.dialog;
+  const body = dialog?.querySelector(".series-detail__body");
   if (!body) return;
-
-  if (!detailStatusNode || !detailStatusNode.isConnected) {
-    detailStatusNode = document.createElement("p");
-    detailStatusNode.className = "series-message";
-    detailStatusNode.setAttribute("role", "status");
-    detailStatusNode.hidden = true;
-    body.insertAdjacentElement("afterbegin", detailStatusNode);
-  }
 
   if (!detailErrorNode || !detailErrorNode.isConnected) {
     detailErrorNode = document.createElement("p");
@@ -2313,33 +2424,56 @@ function ensureDetailNodes() {
     body.insertAdjacentElement("afterbegin", detailErrorNode);
   }
 
-  if (!detailHintNode || !detailHintNode.isConnected) {
-    // Aviso compacto de la vista de catálogo (UI-U03a, UI-U03b):
-    // badge con el texto exacto + botón «Añadir a biblioteca».
-    // `role="status"` se conserva para que el aviso se anuncie.
-    detailHintNode = document.createElement("p");
-    detailHintNode.className = "series-detail__hint";
-    detailHintNode.setAttribute("role", "status");
-    detailHintNode.hidden = true;
-
-    const badge = document.createElement("span");
-    badge.className = "series-detail__hint-badge";
-    badge.textContent = DETAIL_CATALOG_HINT;
-    detailHintNode.append(badge);
-
-    const addButton = document.createElement("button");
-    addButton.id = "series-detail-add";
-    addButton.className = "btn btn--secondary";
-    addButton.type = "button";
-    addButton.textContent = DETAIL_ADD_BUTTON_LABEL;
-    addButton.hidden = true;
-    addButton.addEventListener("click", handleDetailAddSeries);
-    detailHintNode.append(addButton);
-
-    body.insertAdjacentElement("afterbegin", detailHintNode);
+  if (
+    detailHintNode &&
+    detailHintNode.isConnected &&
+    detailAddButton &&
+    detailAddButton.isConnected
+  ) {
+    return;
   }
 
-  detailAddButton = detailHintNode.querySelector("#series-detail-add");
+  // Un aviso de un montaje anterior se elimina primero, para que el
+  // diálogo nunca muestre dos avisos ni dos botones.
+  const staleHint = body.querySelector(".series-detail__hint");
+  if (staleHint) staleHint.remove();
+  // El botón vive en la cabecera: se retira el que pueda quedar.
+  const staleButton = dialog.querySelector("#series-detail-add");
+  if (staleButton) staleButton.remove();
+
+  // Aviso compacto de la vista de catálogo (UI-U03a, UI-U03b):
+  // badge con el texto exacto + botón «Añadir a biblioteca».
+  // `role="status"` se conserva para que el aviso se anuncie.
+  detailHintNode = document.createElement("p");
+  detailHintNode.className = "series-detail__hint";
+  detailHintNode.setAttribute("role", "status");
+  detailHintNode.hidden = true;
+
+  const badge = document.createElement("span");
+  badge.className = "series-detail__hint-badge";
+  badge.textContent = DETAIL_CATALOG_HINT;
+  detailHintNode.append(badge);
+
+  const addButton = document.createElement("button");
+  addButton.id = "series-detail-add";
+  addButton.className = "btn btn--secondary";
+  addButton.type = "button";
+  addButton.textContent = DETAIL_ADD_BUTTON_LABEL;
+  addButton.hidden = true;
+  addButton.addEventListener("click", handleDetailAddSeries);
+
+  // El botón se cuelga de la cabecera de la ficha, junto al título;
+  // sin cabecera se queda dentro del aviso compacto.
+  const header = dialog.querySelector(".series-detail__header");
+  if (header) {
+    header.insertBefore(addButton, header.firstChild);
+  } else {
+    detailHintNode.append(addButton);
+  }
+
+  body.insertAdjacentElement("afterbegin", detailHintNode);
+
+  detailAddButton = addButton;
 }
 
 /**
@@ -2363,29 +2497,37 @@ function updateDetailHint(inLibrary) {
 }
 
 /**
- * Muestra un error dentro de la ficha (mensaje en español).
+ * Muestra un error de la ficha: el nodo `role="alert"` del diálogo (que
+ * mantiene el anuncio asertivo) y el toast flotante compartido
+ * (UI-CX03).
  *
  * @param {string} message
  */
 function showDetailError(message) {
   ensureDetailNodes();
-  setMessage(detailErrorNode, message);
+  const text = typeof message === "string" ? message : "";
+  setMessage(detailErrorNode, text);
+  if (text === "") return;
+  showToast({ message: text, kind: "error" });
 }
 
 /**
- * Muestra un aviso dentro de la ficha.
+ * Muestra un aviso de la ficha en el toast flotante compartido
+ * (UI-CX03): `success` para las confirmaciones de guardado e `info`
+ * para los avisos neutros.
  *
  * @param {string} message
+ * @param {"success"|"info"} [kind="success"]
  */
-function showDetailStatus(message) {
-  ensureDetailNodes();
-  setMessage(detailStatusNode, message);
+function showDetailStatus(message, kind = "success") {
+  const text = typeof message === "string" ? message : "";
+  if (text === "") return;
+  showToast({ message: text, kind: kind === "info" ? "info" : "success" });
 }
 
 /** Limpia los avisos de la ficha. */
 function clearDetailMessages() {
   setMessage(detailErrorNode, "");
-  setMessage(detailStatusNode, "");
   // El aviso compacto no se vacía (badge + botón): solo se oculta.
   // `updateDetailControls` vuelve a decidir su visibilidad según
   // `detailState.inLibrary` (UI-U03a, UI-U03b).
@@ -2400,6 +2542,253 @@ function clearDetailMessages() {
 function detailTitle() {
   const name = dom?.detail?.title?.textContent?.trim() ?? "";
   return name === "" ? "la serie" : name;
+}
+
+// -------------------------------------------------------------
+// Portada externa por URL (REQ-CX04, UI-CX05, D-CX03)
+// -------------------------------------------------------------
+
+/**
+ * Normaliza el valor del campo de portada externa (ALG-CX03-R1..R4).
+ *
+ * - Una cadena vacía significa «sin portada local»: se devuelve
+ *   `null` para poder borrar el campo, sin considerarlo un error.
+ * - Un valor no válido se rechaza con su motivo descriptivo y nunca
+ *   se persiste ni se previsualiza (ALG-CX03-R4).
+ *
+ * @param {unknown} value
+ * @returns {{ ok: true, url: string|null } | { ok: false, reason: string }}
+ */
+export function normalizeCoverUrlInput(value) {
+  const text = typeof value === "string" ? value.trim() : "";
+  if (text === "") return { ok: true, url: null };
+
+  const result = validateCoverUrl(text);
+  if (!result.ok) return { ok: false, reason: result.reason };
+
+  // Se guarda la URL normalizada (`href`), no la cadena original.
+  return { ok: true, url: result.url.href };
+}
+
+/**
+ * Contenedor de portada de la ficha: el elemento con clase
+ * `.detail-cover` (UI-CX04, T-CX-idx-04) o el que envuelve a la
+ * imagen cuando aún no existe.
+ *
+ * @param {Element|null} image
+ * @returns {HTMLElement|null}
+ */
+function coverContainerFor(image) {
+  if (image instanceof HTMLElement) {
+    const closest = image.closest(".detail-cover");
+    if (closest instanceof HTMLElement) return closest;
+  }
+
+  const container = dom?.detail?.cover;
+  if (container instanceof HTMLElement) return container;
+
+  const poster = dom?.detail?.poster;
+  if (poster instanceof HTMLElement) {
+    const closest = poster.closest(".detail-cover");
+    if (closest instanceof HTMLElement) return closest;
+  }
+
+  return null;
+}
+
+/**
+ * Marca un contenedor de portada como vacío (placeholder sellado
+ * `.detail-cover--empty`, UI-CX04).
+ *
+ * @param {HTMLElement|null} container
+ */
+function markCoverEmpty(container) {
+  if (!(container instanceof HTMLElement)) return;
+  container.classList.add(DETAIL_COVER_EMPTY_CLASS);
+}
+
+/**
+ * Conecta una imagen de portada con su fuente y con su respaldo: si la
+ * imagen no se puede cargar se muestra el póster de reserva y se marca
+ * el contenedor con `.detail-cover--empty` (UI-CX04).
+ *
+ * @param {HTMLImageElement|null} image
+ * @param {string|null} src
+ * @param {string} alt
+ */
+function setCoverImage(image, src, alt) {
+  if (!(image instanceof HTMLImageElement)) return;
+
+  const container = coverContainerFor(image);
+
+  // Se limpia el manejador anterior para no encadenar respaldos.
+  image.onerror = null;
+
+  if (!src) {
+    image.src = POSTER_PLACEHOLDER;
+    image.alt = alt;
+    image.hidden = false;
+    markCoverEmpty(container);
+    return;
+  }
+
+  image.onerror = () => {
+    image.onerror = null;
+    image.src = POSTER_PLACEHOLDER;
+    image.alt = "Sin póster";
+    markCoverEmpty(container);
+  };
+
+  image.src = src;
+  image.alt = alt;
+  image.hidden = false;
+  container?.classList.remove(DETAIL_COVER_EMPTY_CLASS);
+}
+
+/**
+ * Resuelve y pinta la portada de la ficha: prioriza el campo local
+ * `posterUrl` y cae al póster de TMDB (D-CX03).
+ *
+ * @param {Record<string, unknown>} data Modelo de la serie.
+ * @param {string} title Título visible de la serie.
+ */
+function renderDetailPoster(data, title) {
+  const d = dom?.detail;
+  if (!d) return;
+
+  const source = data ?? {};
+  const posterSrc = resolveCoverUrl(
+    typeof source.posterUrl === "string" ? source.posterUrl : null,
+    typeof source.posterPath === "string" ? source.posterPath : null,
+    { size: POSTER_SIZE }
+  );
+
+  setCoverImage(
+    d.poster,
+    posterSrc,
+    posterSrc ? `Póster de ${title}` : "Sin póster"
+  );
+}
+
+/**
+ * Previsualiza la portada externa escrita en el campo (UI-CX05).
+ *
+ * Solo se previsualiza una URL validada (ALG-CX03-R4): un valor no
+ * válido genera un aviso de error y no se muestra ninguna imagen.
+ *
+ * @param {unknown} value
+ * @returns {boolean} `true` si se ha previsualizado una portada.
+ */
+function applySeriesCoverPreview(value) {
+  const d = dom?.detail;
+  if (!d) return false;
+
+  const result = normalizeCoverUrlInput(value);
+  if (!result.ok) {
+    showDetailError(result.reason);
+    return false;
+  }
+
+  const preview = d.coverPreview;
+  if (!result.url) {
+    // Sin portada local: se limpia la vista previa.
+    if (preview instanceof HTMLImageElement) {
+      preview.onerror = null;
+      preview.removeAttribute("src");
+      preview.hidden = true;
+    }
+    return false;
+  }
+
+  setCoverImage(preview, result.url, "Vista previa de la portada");
+  return true;
+}
+
+/**
+ * Marca el campo de portada externa como inválido o válido (aria).
+ *
+ * @param {boolean} invalid
+ */
+function setCoverUrlInvalid(invalid) {
+  const input = dom?.detail?.coverUrl;
+  if (!(input instanceof HTMLInputElement)) return;
+  input.setAttribute("aria-invalid", invalid ? "true" : "false");
+}
+
+/**
+ * Lee el campo de portada externa de la ficha. El elemento todavía
+ * puede no existir (llega con T-CX-idx-02), así que se devuelve una
+ * cadena vacía cuando no está.
+ *
+ * @returns {string}
+ */
+function readCoverUrlInput() {
+  const input = dom?.detail?.coverUrl;
+  if (!(input instanceof HTMLInputElement)) return "";
+  return typeof input.value === "string" ? input.value.trim() : "";
+}
+
+/**
+ * `true` si la ficha tiene el campo de portada externa (UI-CX05). El
+ * elemento llega con T-CX-idx-02: mientras no exista, la portada
+ * guardada no se toca.
+ *
+ * @returns {boolean}
+ */
+function hasCoverUrlInput() {
+  return dom?.detail?.coverUrl instanceof HTMLInputElement;
+}
+
+/**
+ * «input» del campo de portada: vista previa en vivo. Un valor
+ * inválido no se previsualiza (ALG-CX03-R4); el aviso se muestra al
+ * confirmar el campo, no en cada pulsación.
+ *
+ * @param {Event} event
+ */
+function onDetailCoverUrlInput(event) {
+  const input = event?.target;
+  if (!(input instanceof HTMLInputElement)) return;
+
+  const result = normalizeCoverUrlInput(input.value);
+  setCoverUrlInvalid(!result.ok);
+  if (!result.ok) return;
+
+  applySeriesCoverPreview(input.value);
+}
+
+/**
+ * «change» del campo de portada: se confirma el valor y se avisa con
+ * un error si no es válido (ALG-CX03-R4).
+ *
+ * @param {Event} event
+ */
+function onDetailCoverUrlChange(event) {
+  const input = event?.target;
+  if (!(input instanceof HTMLInputElement)) return;
+
+  const result = normalizeCoverUrlInput(input.value);
+  setCoverUrlInvalid(!result.ok);
+  if (!result.ok) {
+    showDetailError(result.reason);
+    return;
+  }
+
+  applySeriesCoverPreview(input.value);
+}
+
+/**
+ * Valor comparable de la portada externa: la URL normalizada cuando es
+ * válida y el texto original cuando no lo es. Evita que el aviso de
+ * cambios pendientes salte por diferencias de normalización.
+ *
+ * @param {unknown} value
+ * @returns {string}
+ */
+function coverUrlComparable(value) {
+  const result = normalizeCoverUrlInput(value);
+  if (!result.ok) return typeof value === "string" ? value.trim() : "";
+  return result.url ?? "";
 }
 
 /**
@@ -2424,16 +2813,10 @@ function renderDetailMeta(series) {
   setText(d.originalTitle, originalName === title ? "" : originalName);
   setVisible(d.originalTitle, originalName !== "" && originalName !== title);
 
-  // Póster (w500) y fondo (w1280); sin ruta, imagen de reserva.
-  if (d.poster instanceof HTMLImageElement) {
-    const url = posterUrl(
-      typeof data.posterPath === "string" ? data.posterPath : null,
-      POSTER_SIZE
-    );
-    d.poster.src = url ?? POSTER_PLACEHOLDER;
-    d.poster.alt = url ? `Póster de ${title}` : "Sin póster";
-    d.poster.hidden = false;
-  }
+  // Póster (w500) y fondo (w1280); sin ruta, imagen de reserva. La
+  // portada local (`posterUrl`) tiene prioridad sobre el póster de
+  // TMDB (D-CX03).
+  renderDetailPoster(data, title);
 
   if (d.backdrop instanceof HTMLImageElement) {
     const url = backdropUrl(
@@ -2806,12 +3189,23 @@ function renderDetailPersonal(series) {
     : [];
   if (d.tags instanceof HTMLInputElement) d.tags.value = tags.join(", ");
 
+  // Portada externa por URL (UI-CX05, D-CX03): el campo se rellena
+  // con la URL guardada y se previsualiza. Mientras el campo no
+  // exista (T-CX-idx-02) no se sigue su valor.
+  const posterUrl = typeof data.posterUrl === "string" ? data.posterUrl : "";
+  if (d.coverUrl instanceof HTMLInputElement) {
+    d.coverUrl.value = posterUrl;
+    d.coverUrl.setAttribute("aria-invalid", "false");
+    if (posterUrl !== "") applySeriesCoverPreview(posterUrl);
+  }
+
   // Últimos valores guardados: base del aviso «Cambios sin guardar».
   detailState.saved = {
     userRating: userRating === null ? "" : String(userRating),
     userReview,
     tags: tags.join(", "),
     hasSpoilers,
+    posterUrl: d.coverUrl instanceof HTMLInputElement ? posterUrl : "",
   };
 
   detailState.spoilerRevealed = false;
@@ -2838,12 +3232,13 @@ function readDetailPersonalForm() {
     tags: d.tags instanceof HTMLInputElement ? d.tags.value : "",
     hasSpoilers:
       d.spoilers instanceof HTMLInputElement ? d.spoilers.checked : false,
+    posterUrl: readCoverUrlInput(),
   };
 }
 
 /**
- * `true` si hay cambios pendientes de nota, reseña, etiquetas o
- * spoilers (D-S09, AC-S31).
+ * `true` si hay cambios pendientes de nota, reseña, etiquetas,
+ * spoilers o portada externa (D-S09, AC-S31).
  *
  * @returns {boolean}
  */
@@ -2855,7 +3250,8 @@ function isDetailDirty() {
     current.userRating !== saved.userRating ||
     current.userReview !== saved.userReview ||
     current.tags !== saved.tags ||
-    current.hasSpoilers !== saved.hasSpoilers
+    current.hasSpoilers !== saved.hasSpoilers ||
+    coverUrlComparable(current.posterUrl) !== coverUrlComparable(saved.posterUrl)
   );
 }
 
@@ -3083,7 +3479,8 @@ async function loadLibraryDetail(docId, force) {
       // Recarga de la misma ficha: las temporadas disponibles se
       // recalculan por si el documento trae otros capítulos (D-S14).
       episodeState.seasons = collectSeasonNumbers(detailState.series);
-      renderSeasonOptions();
+      renderSeasonOptions(visibleSeasonNumbers());
+      void inspectSeasonsValidity();
     }
 
     return true;
@@ -3186,6 +3583,9 @@ function onSeriesDetailClosed() {
   // Los valores sin guardar se descartan: la próxima apertura vuelve
   // a mostrar los valores guardados (AC-S31).
   renderDetailPersonal(null);
+
+  // El toast flotante se cierra con la ficha (UI-CX03).
+  dismissToast();
 
   if (trigger && trigger.isConnected && typeof trigger.focus === "function") {
     trigger.focus();
@@ -3459,12 +3859,25 @@ async function handleDetailSave() {
   const tags = parseDetailTags(d.tags instanceof HTMLInputElement ? d.tags.value : "");
   const hasSpoilers = d.spoilers instanceof HTMLInputElement ? d.spoilers.checked : false;
 
+  // Portada externa (UI-CX05, D-CX03): un valor no válido impide
+  // guardar y no se persiste ni se previsualiza (ALG-CX03-R4).
+  const coverInput = readCoverUrlInput();
+  const cover = normalizeCoverUrlInput(coverInput);
+  if (!cover.ok) {
+    setCoverUrlInvalid(true);
+    showToast({ message: cover.reason, kind: "error" });
+    return;
+  }
+  setCoverUrlInvalid(false);
+
   const current = readDetailPersonalForm();
   const changed =
     current.userRating !== detailState.saved.userRating ||
     current.userReview !== detailState.saved.userReview ||
     current.tags !== detailState.saved.tags ||
-    current.hasSpoilers !== detailState.saved.hasSpoilers;
+    current.hasSpoilers !== detailState.saved.hasSpoilers ||
+    coverUrlComparable(current.posterUrl) !==
+      coverUrlComparable(detailState.saved.posterUrl);
 
   if (!changed) {
     updateDetailDirtyWarning();
@@ -3479,6 +3892,9 @@ async function handleDetailSave() {
       userReview: review === "" ? null : review,
       tags,
       hasSpoilers,
+      // La portada solo se envía si el campo existe: mientras no
+      // llegue (T-CX-idx-02) no se toca la guardada.
+      ...(hasCoverUrlInput() ? { posterUrl: cover.url } : {}),
     });
 
     detailState.saved = { ...current };
@@ -3489,11 +3905,15 @@ async function handleDetailSave() {
         userReview: review === "" ? null : review,
         tags,
         hasSpoilers,
+        ...(hasCoverUrlInput() ? { posterUrl: cover.url } : {}),
       };
     }
 
     renderDetailUserRatingDisplay(userRating);
     renderDetailSpoilerState();
+    if (hasCoverUrlInput()) {
+      renderDetailPoster(detailState.series ?? {}, detailTitle());
+    }
     updateDetailDirtyWarning();
     showDetailStatus(DETAIL_SAVED_MESSAGE);
     setMessage(dom?.messages?.error, "");
@@ -3608,6 +4028,9 @@ const EPISODES_MANUAL_MESSAGE =
 const STILL_PLACEHOLDER =
   "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
 
+/** Título visible de un capítulo sin nombre (capítulos propios, D-S14). */
+const EPISODE_UNTITLED_LABEL = "Capítulo sin título";
+
 /**
  * @typedef {Object} EpisodeRowModel
  * @property {string} key Clave del episodio (`S01E02`, ALG-S03).
@@ -3616,6 +4039,10 @@ const STILL_PLACEHOLDER =
  * @property {string} label Etiqueta visible («T1E2»).
  * @property {string} name Título del capítulo.
  * @property {string} overview Sinopsis breve.
+ * @property {string|null} airDate Fecha de emisión ISO «yyyy-mm-dd» o
+ *   `null` (la necesitan las reglas de descarte ALG-CX01-R3).
+ * @property {boolean} fromTmdb `true` si la fila procede de los
+ *   metadatos de TMDB (los capítulos propios del usuario no lo son).
  * @property {string|null} stillPath Ruta del still en TMDB.
  * @property {number|null} tmdbRating Nota del capítulo en TMDB.
  * @property {boolean} watched Episodio visto.
@@ -3638,6 +4065,12 @@ const STILL_PLACEHOLDER =
  * @property {Map<string, Record<string, unknown>>} docs Documentos
  *   personales de episodio, indexados por clave.
  * @property {EpisodeRowModel[]} rows Filas de la temporada actual.
+ * @property {Map<number, EpisodeRowModel[]>} seasonRows Filas válidas de
+ *   cada temporada inspeccionada (ALG-CX01).
+ * @property {Set<number>} inspectedSeasons Temporadas cuyo contenido se
+ *   conoce: solo estas pueden ocultarse del selector (ALG-CX01-R4).
+ * @property {Set<number>} pendingSeasons Temporadas en proceso de
+ *   inspección en segundo plano.
  * @property {boolean} busy `true` mientras hay una escritura.
  * @property {string} error Mensaje de error de carga.
  * @property {Set<string>} revealed Claves de capítulos con el
@@ -3659,6 +4092,9 @@ function createEpisodeState() {
     seasonDetail: null,
     docs: new Map(),
     rows: [],
+    seasonRows: new Map(),
+    inspectedSeasons: new Set(),
+    pendingSeasons: new Set(),
     busy: false,
     error: "",
     revealed: new Set(),
@@ -3751,16 +4187,61 @@ function seasonLabel(series, seasonNumber) {
 }
 
 /**
- * Pinta las opciones del selector de temporada (UI-S07).
+ * Temporadas con al menos un episodio válido (ALG-CX01-R4).
+ *
+ * El pipeline puro de `seriesState.js` decide qué filas son válidas; aquí
+ * solo se reunen las filas ya filtradas de todas las temporadas
+ * inspeccionadas y se pide el listado de temporadas con contenido.
+ *
+ * @returns {number[]} Números de temporada con episodios válidos.
  */
-function renderSeasonOptions() {
+function validSeasonNumberList() {
+  const rows = [];
+
+  for (const models of episodeState.seasonRows.values()) {
+    for (const model of models) rows.push(toEpisodeRow(model));
+  }
+
+  return validSeasonNumbers(rows);
+}
+
+/**
+ * Temporadas que se ofrecen en el selector: las disponibles menos las que
+ * se sabe que se han quedado sin episodios válidos (ALG-CX01-R4).
+ *
+ * Una temporada que todavía no se ha inspeccionado se mantiene: solo se
+ * ocultan las que constan vacías, de modo que las series con todas sus
+ * temporadas válidas no cambian (ALG-CX01).
+ *
+ * @returns {number[]}
+ */
+function visibleSeasonNumbers() {
+  const available =
+    episodeState.seasons.length > 0 ? episodeState.seasons : [episodeState.season];
+
+  const valid = new Set(validSeasonNumberList());
+
+  return available.filter((season) => {
+    if (!episodeState.inspectedSeasons.has(season)) return true;
+    return valid.has(season);
+  });
+}
+
+/**
+ * Pinta las opciones del selector de temporada (UI-S07, UI-CX01).
+ *
+ * Solo se listan las temporadas con episodios válidos (ALG-CX01-R4): las
+ * que se han quedado sin contenido desaparecen del selector.
+ *
+ * @param {number[]} validSeasons Temporadas que se pueden elegir.
+ */
+function renderSeasonOptions(validSeasons) {
   const select = dom?.detail?.season;
   if (!(select instanceof HTMLSelectElement)) return;
 
   clearNode(select);
 
-  const seasons =
-    episodeState.seasons.length > 0 ? episodeState.seasons : [episodeState.season];
+  const seasons = Array.isArray(validSeasons) ? validSeasons : [];
 
   for (const number of seasons) {
     const option = document.createElement("option");
@@ -3769,7 +4250,173 @@ function renderSeasonOptions() {
     select.append(option);
   }
 
-  select.value = String(episodeState.season);
+  // La temporada actual sigue seleccionada; si ya no está en la lista se
+  // elige la primera disponible para que el selector nunca quede vacío.
+  const current = String(episodeState.season);
+  select.value = current;
+  if (select.value !== current) {
+    const fallback = seasons[0];
+    if (fallback !== undefined) select.value = String(fallback);
+  }
+}
+
+/**
+ * `true` si la temporada tiene al menos un episodio válido
+ * (ALG-CX01-R4).
+ *
+ * La fuente de verdad es el pipeline puro de `seriesState.js`: las filas
+ * guardadas en `episodeState.seasonRows` ya están filtradas.
+ *
+ * @param {number} seasonNumber Número de temporada.
+ * @returns {boolean}
+ */
+function seasonHasValidEpisodes(seasonNumber) {
+  return validSeasonNumberList().includes(seasonNumber);
+}
+
+/**
+ * Inspecciona la validez de una temporada (REQ-CX01, ALG-CX01,
+ * UI-CX01).
+ *
+ * La temporada se carga (de TMDB o, en las series manuales, solo con los
+ * capítulos propios) y sus filas se filtran con el pipeline puro de
+ * `seriesState.js`. Las filas válidas quedan en `episodeState.seasonRows`
+ * y la temporada se marca como inspeccionada: solo entonces puede
+ * ocultarse del selector (ALG-CX01-R4).
+ *
+ * Si la temporada no se puede cargar no se marca como inspeccionada: no
+ * se oculta contenido que no se ha podido comprobar.
+ *
+ * @param {number} seasonNumber Número de temporada.
+ * @returns {Promise<boolean>} `true` si la temporada tiene episodios
+ *   válidos.
+ */
+async function inspectSeasonValidity(seasonNumber) {
+  const season = normalizeSeasonNumber(seasonNumber);
+
+  // La inspección de esa temporada ya está en curso: no se duplica el
+  // trabajo ni la petición.
+  if (episodeState.pendingSeasons.has(season)) {
+    return seasonHasValidEpisodes(season);
+  }
+
+  episodeState.pendingSeasons.add(season);
+
+  try {
+    const tmdbId = episodeState.tmdbId;
+
+    /** @type {Record<string, unknown>|null} */
+    let detail = null;
+    let inspectable = true;
+
+    if (tmdbId !== null) {
+      if (season === episodeState.season && episodeState.seasonDetail !== null) {
+        // La temporada visible ya está cargada: se reutiliza su detalle.
+        detail = episodeState.seasonDetail;
+      } else if (isTmdbConfigured()) {
+        try {
+          detail = await getSeasonDetail(tmdbId, season);
+        } catch {
+          // Sin datos no se puede afirmar que la temporada esté vacía:
+          // sigue visible en el selector.
+          inspectable = false;
+        }
+      } else {
+        inspectable = false;
+      }
+    }
+
+    if (!inspectable) return seasonHasValidEpisodes(season);
+
+    const { models } = collectEpisodeRows(season, detail);
+    const rows = validRowsBySeason(models).get(season) ?? [];
+
+    // Serie manual: una temporada sin capítulos registrados no se marca
+    // como inspeccionada, así el selector la mantiene y el usuario puede
+    // navegar por ella (D-S14).
+    const manual = tmdbId === null;
+    if (!manual || rows.length > 0) {
+      episodeState.seasonRows.set(season, rows);
+      episodeState.inspectedSeasons.add(season);
+    }
+
+    return rows.length > 0;
+  } finally {
+    episodeState.pendingSeasons.delete(season);
+  }
+}
+
+/**
+ * Refresca el estado de validez de todas las temporadas conocidas de la
+ * serie (REQ-CX01, ALG-CX01, UI-CX01).
+ *
+ * Cada temporada se inspecciona en segundo plano: se cargan sus datos de
+ * TMDB (con la caché de sesión del cliente) y se calculan sus filas
+ * válidas. La temporada visible se inspecciona la última para reutilizar
+ * sus datos ya cargados. Al terminar, las temporadas sin episodios
+ * válidos desaparecen del selector y la selección se re-sincroniza.
+ *
+ * @returns {Promise<void>}
+ */
+async function inspectSeasonsValidity() {
+  const known =
+    episodeState.seasons.length > 0 ? episodeState.seasons : [episodeState.season];
+
+  // La temporada visible se inspecciona la última: sus datos ya están
+  // cargados y no se duplica la petición.
+  const seasons = [
+    ...known.filter((season) => season !== episodeState.season),
+    ...known.filter((season) => season === episodeState.season),
+  ];
+
+  for (const season of seasons) {
+    await inspectSeasonValidity(season);
+  }
+
+  await syncSelectedSeason();
+}
+
+/**
+ * Vuelve a sincronizar la temporada seleccionada tras un cambio de
+ * validez (ALG-CX01-R4, UI-CX01).
+ *
+ * Si la temporada seleccionada se ha quedado sin episodios válidos, la
+ * selección pasa a la primera temporada con episodios válidos; si no hay
+ * ninguna, la selección se vacía y el bloque queda en su estado vacío
+ * (nunca en blanco). El selector y las filas se repintan.
+ *
+ * @returns {Promise<void>}
+ */
+async function syncSelectedSeason() {
+  const current = episodeState.season;
+
+  // La temporada actual solo se abandona cuando se sabe que se ha
+  // quedado vacía (temporada inspeccionada sin episodios válidos).
+  const empty =
+    episodeState.inspectedSeasons.has(current) &&
+    !seasonHasValidEpisodes(current);
+
+  if (!empty) {
+    renderSeasonOptions(visibleSeasonNumbers());
+    return;
+  }
+
+  const valid = validSeasonNumberList();
+  const next =
+    episodeState.seasons.find((season) => valid.includes(season)) ?? null;
+
+  if (next === null) {
+    // No queda ninguna temporada con episodios válidos: la selección se
+    // vacía y el bloque de episodios muestra su estado vacío.
+    episodeState.rows = [];
+    renderSeasonOptions(visibleSeasonNumbers());
+    renderEpisodeRows();
+    return;
+  }
+
+  episodeState.season = next;
+  await loadEpisodeSeason(next);
+  renderSeasonOptions(visibleSeasonNumbers());
 }
 
 /**
@@ -3805,21 +4452,62 @@ function showEpisodesError(message) {
 }
 
 /**
+ * Convierte una fila de la vista en la fila de episodio del modelo
+ * (REQ-CX01): `name` → `title`, `overview` → `synopsis` y
+ * `seasonNumber` → `season`.
+ *
+ * Los capítulos propios del usuario (sin metadatos de TMDB) que no tienen
+ * título se traducen con la etiqueta visible «Capítulo sin título»: son
+ * datos propios y no placeholders de TMDB (D-S14). En cambio, un título
+ * vacío de TMDB se mantiene vacío para que lo descarte `ALG-CX01-R1`.
+ *
+ * @param {EpisodeRowModel} model
+ * @returns {{ id: string, season: number, episodeNumber: number, title: string, airDate: string|null, synopsis: string }}
+ */
+function toEpisodeRow(model) {
+  const rawName = typeof model?.name === "string" ? model.name : "";
+  const title =
+    rawName.trim() !== ""
+      ? rawName
+      : model?.fromTmdb === true
+        ? rawName
+        : EPISODE_UNTITLED_LABEL;
+
+  return {
+    id: model?.key ?? "",
+    season: Number(model?.seasonNumber ?? 0),
+    episodeNumber: Number(model?.episodeNumber ?? 0),
+    title,
+    airDate: typeof model?.airDate === "string" ? model.airDate : null,
+    synopsis: typeof model?.overview === "string" ? model.overview : "",
+  };
+}
+
+/**
  * Fusiona los metadatos de TMDB con los documentos personales de la
  * temporada (ALG-S07). Lo personal manda: el documento del episodio es
  * la fuente de verdad de visto, favorito, nota y comentario.
+ *
+ * @param {number} season Número de temporada.
+ * @param {Record<string, unknown>|null} detail Detalle de la temporada de
+ *   TMDB (`null` en series manuales o sin datos).
+ * @returns {{ models: EpisodeRowModel[], tmdbEpisodes: Set<number> }}
+ *   `models`: filas de la temporada; `tmdbEpisodes`: números de episodio
+ *   con metadatos de TMDB.
  */
-function buildEpisodeRows() {
-  const season = episodeState.season;
-  const detail = episodeState.seasonDetail;
+function collectEpisodeRows(season, detail) {
   const tmdbEpisodes = Array.isArray(detail?.episodes) ? detail.episodes : [];
 
   /** @type {Map<number, EpisodeRowModel>} */
   const byNumber = new Map();
+  /** @type {Set<number>} */
+  const fromTmdb = new Set();
 
   for (const item of tmdbEpisodes) {
     const number = Number(item?.episodeNumber);
     if (!Number.isInteger(number) || number < 1) continue;
+
+    fromTmdb.add(number);
 
     byNumber.set(number, {
       key: episodeKey(season, number),
@@ -3828,6 +4516,8 @@ function buildEpisodeRows() {
       label: `T${season}E${number}`,
       name: typeof item?.name === "string" ? item.name : "",
       overview: typeof item?.overview === "string" ? item.overview : "",
+      airDate: typeof item?.airDate === "string" ? item.airDate : null,
+      fromTmdb: true,
       stillPath: typeof item?.stillPath === "string" ? item.stillPath : null,
       tmdbRating:
         typeof item?.voteAverage === "number" && Number.isFinite(item.voteAverage)
@@ -3857,6 +4547,8 @@ function buildEpisodeRows() {
         label: `T${season}E${number}`,
         name: "",
         overview: "",
+        airDate: null,
+        fromTmdb: false,
         stillPath: null,
         tmdbRating: null,
         watched: false,
@@ -3882,28 +4574,124 @@ function buildEpisodeRows() {
     });
   }
 
-  episodeState.rows = [...byNumber.values()].sort(
+  const models = [...byNumber.values()].sort(
     (a, b) => a.episodeNumber - b.episodeNumber
   );
+
+  return { models, tmdbEpisodes: fromTmdb };
+}
+
+/**
+ * Descarta los episodios placeholder y agrupa las filas válidas por
+ * temporada (REQ-CX01, ALG-CX01).
+ *
+ * El descarte es puro y vive en `seriesState.js`: `isPlaceholderEpisode`
+ * marca la fila y `filteredEpisodeRows` agrupa lo que sobrevive. Una
+ * temporada con 0 episodios válidos no aparece en el mapa (ALG-CX01-R4).
+ *
+ * @param {EpisodeRowModel[]} models
+ * @returns {Map<number, EpisodeRowModel[]>} Filas válidas por temporada.
+ */
+function validRowsBySeason(models) {
+  const list = Array.isArray(models) ? models : [];
+
+  /** @type {Map<string, EpisodeRowModel>} */
+  const byId = new Map();
+  for (const model of list) byId.set(model.key, model);
+
+  // ALG-CX01-R1..R3: se descartan los títulos vacíos, «TBA» y los
+  // genéricos («Episodio 12») sin fecha ni sinopsis.
+  const candidates = list.filter((model) => !isPlaceholderEpisode(toEpisodeRow(model)));
+
+  /** @type {Map<number, EpisodeRowModel[]>} */
+  const grouped = new Map();
+
+  for (const [season, rows] of filterRowsBySeason(candidates.map(toEpisodeRow))) {
+    const bucket = [];
+    for (const row of rows) {
+      const model = byId.get(row.id);
+      if (model) bucket.push(model);
+    }
+    if (bucket.length > 0) grouped.set(season, bucket);
+  }
+
+  return grouped;
+}
+
+/**
+ * Filas válidas de una temporada según el pipeline puro de
+ * `seriesState.js` (ALG-CX01). Una temporada sin episodios válidos no
+ * devuelve ninguna fila.
+ *
+ * @param {number} season
+ * @returns {EpisodeRowModel[]}
+ */
+function validRowsForSeason(season) {
+  const models = episodeState.seasonRows.get(season) ?? [];
+  if (models.length === 0) return [];
+
+  /** @type {Map<string, EpisodeRowModel>} */
+  const byId = new Map();
+  for (const model of models) byId.set(model.key, model);
+
+  const grouped = filterRowsBySeason(models.map(toEpisodeRow));
+  const rows = grouped.get(season) ?? [];
+
+  const result = [];
+  for (const row of rows) {
+    const model = byId.get(row.id);
+    if (model) result.push(model);
+  }
+  return result;
+}
+
+/**
+ * Construye las filas de la temporada actual aplicando el pipeline de
+ * filtrado de `seriesState.js` (REQ-CX01, ALG-CX01).
+ *
+ * Las filas placeholder se descartan y la temporada queda registrada con
+ * su número de episodios válidos: si se queda con 0, el selector la
+ * oculta (ALG-CX01-R4, UI-CX01).
+ */
+function buildEpisodeRows() {
+  const season = episodeState.season;
+  const { models } = collectEpisodeRows(season, episodeState.seasonDetail);
+
+  const valid = validRowsBySeason(models);
+  const rows = valid.get(season) ?? [];
+
+  episodeState.seasonRows.set(season, rows);
+  episodeState.rows = validRowsForSeason(season);
+
+  // Una temporada se considera inspeccionada cuando se han cargado sus
+  // metadatos de TMDB o cuando tiene capítulos propios. Solo las
+  // temporadas inspeccionadas pueden ocultarse del selector.
+  const inspected =
+    episodeState.seasonDetail !== null || episodeState.rows.length > 0;
+  if (inspected) episodeState.inspectedSeasons.add(season);
 }
 
 /**
  * Filas que superan el filtro activo (UI-S07, AC-S21).
  *
+ * Las filas vienen del pipeline de `seriesState.js` (ALG-CX01): una
+ * temporada con 0 episodios válidos no emite ninguna fila (UI-CX01).
+ *
  * @returns {EpisodeRowModel[]}
  */
 function filteredEpisodeRows() {
   const filter = episodeState.filter;
+  const rows = validRowsForSeason(episodeState.season);
 
   if (filter === "favorites") {
-    return episodeState.rows.filter((row) => row.isFavorite);
+    return rows.filter((row) => row.isFavorite);
   }
 
   if (filter === "reviewed") {
-    return episodeState.rows.filter((row) => row.userReview.trim() !== "");
+    return rows.filter((row) => row.userReview.trim() !== "");
   }
 
-  return episodeState.rows;
+  return rows;
 }
 
 /**
@@ -4003,7 +4791,7 @@ function createEpisodeRow(model) {
 
   // Número y título (AC-S17).
   setText(label, model.label);
-  setText(name, model.name === "" ? "Capítulo sin título" : model.name);
+  setText(name, model.name === "" ? EPISODE_UNTITLED_LABEL : model.name);
 
   // Sinopsis breve.
   setText(overview, model.overview);
@@ -4262,7 +5050,8 @@ function subscribeSeriesEpisodes(docId) {
           seasons.some((number, index) => number !== episodeState.seasons[index]);
         if (changed) {
           episodeState.seasons = seasons;
-          renderSeasonOptions();
+          renderSeasonOptions(visibleSeasonNumbers());
+          void inspectSeasonsValidity();
         }
 
         buildEpisodeRows();
@@ -4312,13 +5101,13 @@ function initEpisodeBlock() {
   }
 
   episodeState.seasons = collectSeasonNumbers(detailState.series);
-  renderSeasonOptions();
+  renderSeasonOptions(visibleSeasonNumbers());
   updateEpisodeControls();
 
   // Serie manual: solo los capítulos registrados (D-S14).
   if (episodeState.tmdbId === null) {
     episodeState.seasons = collectSeasonNumbers(detailState.series);
-    renderSeasonOptions();
+    renderSeasonOptions(visibleSeasonNumbers());
     buildEpisodeRows();
     renderEpisodeRows();
     if (detailState.inLibrary) showDetailStatus(EPISODES_MANUAL_MESSAGE);
@@ -4326,6 +5115,7 @@ function initEpisodeBlock() {
   }
 
   void loadEpisodeSeason(episodeState.season);
+  void inspectSeasonsValidity();
 }
 
 /**
@@ -6252,6 +7042,14 @@ function collectDom() {
       error: byId("series-library-error"),
       grid: byId("series-library-grid"),
       empty: byId("series-library-empty"),
+      // Chip «Pendientes» (UI-CX06, D-CX01): se localiza por su
+      // atributo `data-pending-filter` dentro del panel de la
+      // biblioteca de series, para no confundirse con los chips de las
+      // demás secciones.
+      pendingChip:
+        byId("series-panel-library")?.querySelector(
+          '[data-pending-filter="series"]'
+        ) ?? null,
     },
     detail: {
       dialog: byId("series-detail"),
@@ -6286,6 +7084,12 @@ function collectDom() {
       spoilerWarning: byId("series-detail-spoiler-warning"),
       spoilerReveal: byId("series-detail-spoiler-reveal"),
       tags: byId("series-detail-tags"),
+      // Portada externa por URL (REQ-CX04, UI-CX05): el input llega en
+      // T-CX-idx-02, así que la referencia puede ser `null` y todo el
+      // cableado debe tolerarlo.
+      coverUrl: byId("series-detail-cover-url"),
+      coverPreview: byId("series-detail-cover-preview"),
+      cover: byId("series-detail-cover"),
       collections: byId("series-detail-collections"),
       dirtyWarning: byId("series-detail-dirty-warning"),
       save: byId("series-detail-save"),
@@ -6454,6 +7258,11 @@ export function mountSeries(options = {}) {
   dom.detail?.tags?.addEventListener("input", onDetailPersonalInput);
   dom.detail?.spoilers?.addEventListener("change", onDetailPersonalInput);
 
+  // Portada externa por URL (UI-CX05): vista previa en vivo y aviso
+  // de error al confirmar el valor. El campo llega con T-CX-idx-02.
+  dom.detail?.coverUrl?.addEventListener("input", onDetailCoverUrlInput);
+  dom.detail?.coverUrl?.addEventListener("change", onDetailCoverUrlChange);
+
   // --- Bloque de episodios (UI-S07, UI-S08, UI-S09) ----------------
   dom.detail?.season?.addEventListener("change", onEpisodeSeasonChange);
   dom.detail?.episodesFilter?.addEventListener("change", onEpisodeFilterChange);
@@ -6503,6 +7312,11 @@ export function mountSeries(options = {}) {
   dom.library.ratingMax?.addEventListener("change", applyLibraryFilters);
   dom.library.sort?.addEventListener("change", applyLibraryFilters);
   dom.library.clear?.addEventListener("click", clearLibraryFilters);
+
+  // Chip «Pendientes» (UI-CX06, D-CX02): alterna el filtro del módulo
+  // de estado y la suscripción re-pinta la biblioteca. La baja se
+  // guarda para poder cancelarla al desmontar.
+  setupPendingFilter();
 
   // --- Avisos de la sección (UI-S11) ------------------------------
   ensureNoticeNode();
@@ -6577,6 +7391,13 @@ export function unmountSeries() {
   dom?.library?.sort?.removeEventListener("change", applyLibraryFilters);
   dom?.library?.clear?.removeEventListener("click", clearLibraryFilters);
 
+  // Chip «Pendientes» (UI-CX06, D-CX02): se retira la escucha y se
+  // cancela la suscripción. El estado del módulo no se reinicia: es
+  // la única fuente de verdad y sobrevive al montaje.
+  dom?.library?.pendingChip?.removeEventListener("click", onPendingChipClick);
+  pendingUnsubscribe?.();
+  pendingUnsubscribe = null;
+
   // --- Ficha de serie (UI-S06) --------------------------------------
   dom?.detail?.dialog?.removeEventListener("close", onSeriesDetailClosed);
   dom?.detail?.close?.removeEventListener("click", closeSeriesDetail);
@@ -6600,6 +7421,8 @@ export function unmountSeries() {
   dom?.detail?.review?.removeEventListener("input", onDetailPersonalInput);
   dom?.detail?.tags?.removeEventListener("input", onDetailPersonalInput);
   dom?.detail?.spoilers?.removeEventListener("change", onDetailPersonalInput);
+  dom?.detail?.coverUrl?.removeEventListener("input", onDetailCoverUrlInput);
+  dom?.detail?.coverUrl?.removeEventListener("change", onDetailCoverUrlChange);
 
   // --- Bloque de episodios (UI-S07, UI-S09) -------------------------
   dom?.detail?.season?.removeEventListener("change", onEpisodeSeasonChange);
@@ -6641,10 +7464,9 @@ export function unmountSeries() {
   if (dom?.detail?.dialog?.open) dom.detail.dialog.close();
   detailErrorNode?.remove();
   detailErrorNode = null;
-  detailStatusNode?.remove();
-  detailStatusNode = null;
   detailHintNode?.remove();
   detailHintNode = null;
+  detailAddButton?.remove();
   detailAddButton = null;
   detailAddPending = false;
   manualStatusNode?.remove();

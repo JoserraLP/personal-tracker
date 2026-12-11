@@ -55,9 +55,17 @@ import {
   computeWishlistStats,
   deriveWishlistPrintSnapshot,
   filterWishlistItems,
+  isPending,
   normalizeWishlistItem,
+  pendingFilter,
   sortWishlistItems,
+  subscribePendingFilter,
+  togglePendingFilter,
 } from "./wishlistState.js";
+
+import { validateCoverUrl } from "../ui/urlCover.js";
+
+import { showToast } from "../ui/toast.js";
 
 import {
   WISHLIST_LIBRARY_LABELS,
@@ -543,6 +551,13 @@ function cacheElements() {
   els.filterPriority = byId("wishlist-filter-priority");
   els.sort = byId("wishlist-sort");
 
+  // Chip «Pendientes» de la sección (D-CX02, UI-CX06): se localiza
+  // por su atributo `data-pending-filter`, igual que en el resto de
+  // secciones.
+  els.pendingChip = els.root
+    ? els.root.querySelector('[data-pending-filter="wishlist"]')
+    : null;
+
   // Summary and list (UI-W06, UI-W02).
   els.summary = byId("wishlist-summary");
   els.list = byId("wishlist-list");
@@ -564,6 +579,8 @@ function cacheElements() {
   els.itemCategory = byId("wishlist-item-category");
   els.itemPriority = byId("wishlist-item-priority");
   els.itemDescription = byId("wishlist-item-description");
+  els.itemCoverUrl = byId("wishlist-item-cover-url");
+  els.itemCoverPreview = byId("wishlist-item-cover-preview");
   els.itemError = byId("wishlist-item-error");
   els.itemCancel = byId("wishlist-item-cancel");
   els.itemSubmit = byId("wishlist-item-submit");
@@ -817,10 +834,64 @@ function visibleItems() {
     // own list (UI-W04).
     query: searchMode === SEARCH_MODE_CATALOG ? "" : filters.query,
   };
-  return sortWishlistItems(
-    filterWishlistItems(items, effective),
-    sortKey
-  );
+
+  let visible = filterWishlistItems(items, effective);
+
+  // D-CX02: the chip «Pendientes» adds a combinable filter over the
+  // pending states of the section (`isPending`).
+  if (pendingFilter) {
+    visible = visible.filter((item) => isPending("wishlist", item));
+  }
+
+  return sortWishlistItems(visible, sortKey);
+}
+
+/**
+ * Class of the sealed placeholder of a broken cover (UI-CX04).
+ */
+const DETAIL_COVER_EMPTY_CLASS = "detail-cover--empty";
+
+/**
+ * Synchronizes the live preview of the external cover of the item
+ * dialog (UI-CX05, D-CX03).
+ *
+ * - An empty field hides the preview.
+ * - A valid `https:` URL is previewed at once with its normalized
+ *   form (`url.href`).
+ * - An invalid URL is reported with the shared toast and it is never
+ *   previewed (ALG-CX03-R4).
+ *
+ * @returns {void}
+ */
+function syncItemCoverPreview() {
+  const input = els.itemCoverUrl;
+  if (!input) return;
+
+  const preview = els.itemCoverPreview;
+  const value = typeof input.value === "string" ? input.value.trim() : "";
+
+  if (value === "") {
+    if (preview) {
+      preview.hidden = true;
+      preview.removeAttribute("src");
+    }
+    return;
+  }
+
+  const validation = validateCoverUrl(value);
+  if (!validation.ok) {
+    showToast({ message: validation.reason, kind: "error" });
+    if (preview) {
+      preview.hidden = true;
+      preview.removeAttribute("src");
+    }
+    return;
+  }
+
+  if (preview) {
+    preview.src = validation.url.href;
+    preview.hidden = false;
+  }
 }
 
 /**
@@ -1446,6 +1517,20 @@ async function handleItemSubmit(event) {
   }
   setMessage(els.itemError, "");
 
+  // External cover by URL (REQ-CX04, UI-CX05): a non-empty value is
+  // validated strictly and an invalid URL is never persisted
+  // (ALG-CX03-R4). An empty field keeps the previous behaviour (the
+  // cover of the draft is preserved).
+  const coverCandidate = (els.itemCoverUrl?.value || "").trim();
+  if (coverCandidate !== "") {
+    const validation = validateCoverUrl(coverCandidate);
+    if (!validation.ok) {
+      showToast({ message: validation.reason, kind: "error" });
+      return;
+    }
+    payload.coverUrl = validation.url.href;
+  }
+
   const editing = editingItemId;
   const draft = pendingDraft;
 
@@ -1462,7 +1547,7 @@ async function handleItemSubmit(event) {
 
     await addWishlistItem({
       ...payload,
-      coverUrl: draft?.coverUrl ?? null,
+      coverUrl: payload.coverUrl ?? draft?.coverUrl ?? null,
       catalogUrl: draft?.catalogUrl ?? null,
       sourceLibrary: draft?.sourceLibrary ?? null,
       sourceId: draft?.sourceId ?? null,
@@ -2210,6 +2295,27 @@ function setupFilters() {
       render();
     });
   }
+
+  // Chip «Pendientes» (D-CX02, UI-CX06): it toggles the shared
+  // `pendingFilter` state and the list is re-rendered on every change.
+  if (els.pendingChip) {
+    const syncChip = () => {
+      if (!els.pendingChip) return;
+      els.pendingChip.setAttribute("aria-pressed", String(pendingFilter));
+    };
+
+    on(els.pendingChip, "click", () => {
+      togglePendingFilter();
+    });
+
+    const unsubscribe = subscribePendingFilter(() => {
+      syncChip();
+      render();
+    });
+
+    cleanups.push(unsubscribe);
+    syncChip();
+  }
 }
 
 /**
@@ -2232,6 +2338,23 @@ function setupItemDialog() {
     on(els.itemDialog, "close", () => {
       editingItemId = null;
       pendingDraft = null;
+    });
+  }
+
+  // Live preview of the external cover (UI-CX05, D-CX03).
+  if (els.itemCoverUrl) {
+    on(els.itemCoverUrl, "input", () => {
+      syncItemCoverPreview();
+    });
+    on(els.itemCoverUrl, "change", () => {
+      syncItemCoverPreview();
+    });
+  }
+
+  if (els.itemCoverPreview) {
+    on(els.itemCoverPreview, "error", () => {
+      const container = els.itemCoverPreview?.parentElement;
+      if (container) container.classList.add(DETAIL_COVER_EMPTY_CLASS);
     });
   }
 }

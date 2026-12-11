@@ -152,6 +152,35 @@ service cloud.firestore {
         && (!("favorite" in data) || data.favorite is bool);
     }
 
+    // SEC-CX01 (T-CX-31, AC-CX04/AC-CX05): portada por URL (REQ-CX04, D-CX03).
+    // Validacion CONDICIONAL: posterUrl/coverUrl solo se comprueban si el campo
+    // existe y es string; campos ausentes, null y parches parciales de updateDoc
+    // nunca se bloquean (compatibilidad con escrituras existentes). posterPath
+    // (TMDB) queda intocado. Ningun helper ni match previo se elimina, relaja
+    // ni reordena: cambio puramente aditivo.
+    function isValidHttpsCoverUrl(value) {
+      return value is string
+        && value.size() <= 1000
+        && value.matches('^https://.*');
+    }
+
+    // series / games / books / vinyls: posterUrl y coverUrl (si existen y son
+    // string) deben ser https:// con <= 1000 caracteres.
+    function hasValidCoverUrls() {
+      let data = request.resource.data;
+      return (!("posterUrl" in data) || !(data.posterUrl is string)
+          || isValidHttpsCoverUrl(data.posterUrl))
+        && (!("coverUrl" in data) || !(data.coverUrl is string)
+          || isValidHttpsCoverUrl(data.coverUrl));
+    }
+
+    // wishlist_items (SEC-CX01): solo coverUrl con la misma condicion.
+    function hasValidWishlistCover() {
+      let data = request.resource.data;
+      return (!("coverUrl" in data) || !(data.coverUrl is string)
+        || isValidHttpsCoverUrl(data.coverUrl));
+    }
+
     // Catálogo global unificado (spec 002/003): lectura solo para la
     // allowlist; escritura exclusiva de consola/Admin SDK (SEC-02,
     // AC-101).
@@ -188,13 +217,19 @@ service cloud.firestore {
         allow create, update: if isAllowedUser() && isOwner(userId) && isValidMovieCollection();
       }
 
-      // Series (issue #101, SEC-S01): wildcard recursivo — una sola regla
-      // owner-only cubre users/{uid}/series/{seriesId} y su subcolección
-      // episodes/{episodeKey}. Sin isValid*(): los campos opcionales, los
+      // Series (issue #101, SEC-S01; MODIFIED T-CX-31/SEC-CX01): wildcard
+      // recursivo — una sola regla owner-only cubre users/{uid}/series/{seriesId}
+      // y su subcolección episodes/{episodeKey}. Los campos opcionales, los
       // null y los documentos parciales nunca se bloquean (AC-S28); la
-      // validación de formato la hace el cliente (ALG-S03/ALG-S04).
+      // validación de formato la hace el cliente (ALG-S03/ALG-S04). Única
+      // salvedad: posterUrl/coverUrl validados condicionalmente (SEC-CX01,
+      // AC-CX04/AC-CX05); posterPath (TMDB) intacto. Se parte read/write en
+      // tres sentencias porque `allow` se OR-entre-sentencias: un write sin
+      // validación anularía la condición (patrón SEC-Q02/SEC-Q03).
       match /series/{document=**} {
-        allow read, write: if isAllowedUser() && isOwner(userId);
+        allow read: if isAllowedUser() && isOwner(userId);
+        allow create, update: if isAllowedUser() && isOwner(userId) && hasValidCoverUrls();
+        allow delete: if isAllowedUser() && isOwner(userId);
       }
 
       // Colecciones de series (issue #101, SEC-S02, DB-S03): ruta física
@@ -203,15 +238,19 @@ service cloud.firestore {
         allow read, write: if isAllowedUser() && isOwner(userId);
       }
 
-      // Books (issue #159, SEC-B01): el match /books/{itemId} previo se
-      // sustituye por wildcard recursivo — una sola regla owner-only cubre
-      // users/{uid}/books/{bookId} y su subcolección notes/{noteId}. Sin
-      // isValid*(): los campos opcionales, los null (pageNumber, userRating,
-      // format) y los documentos parciales nunca se bloquean (AC-B31,
-      // AC-B22); la validación de formato la hace el cliente (ALG-B04).
-      // Patrón idéntico a series (SEC-S01) y games (SEC-G01).
+      // Books (issue #159, SEC-B01; MODIFIED T-CX-31/SEC-CX01): el match
+      // /books/{itemId} previo se sustituye por wildcard recursivo — una sola
+      // regla owner-only cubre users/{uid}/books/{bookId} y su subcolección
+      // notes/{noteId}. Los campos opcionales, los null (pageNumber,
+      // userRating, format) y los documentos parciales nunca se bloquean
+      // (AC-B31, AC-B22); la validación de formato la hace el cliente
+      // (ALG-B04). Única salvedad: posterUrl/coverUrl validados
+      // condicionalmente (SEC-CX01). Patrón idéntico a series (SEC-S01) y
+      // games (SEC-G01).
       match /books/{document=**} {
-        allow read, write: if isAllowedUser() && isOwner(userId);
+        allow read: if isAllowedUser() && isOwner(userId);
+        allow create, update: if isAllowedUser() && isOwner(userId) && hasValidCoverUrls();
+        allow delete: if isAllowedUser() && isOwner(userId);
       }
 
       // Colecciones de libros / estanterías (issue #159, SEC-B02): ruta
@@ -221,14 +260,18 @@ service cloud.firestore {
         allow read, write: if isAllowedUser() && isOwner(userId);
       }
 
-      // Games (issue #128, SEC-G01): el match /games/{itemId} previo se
-      // sustituye por wildcard recursivo — una sola regla owner-only cubre
-      // users/{uid}/games/{gameId} y su subcolección dlcs/{dlcId}. Sin
-      // isValid*(): los campos opcionales, los null y los documentos
+      // Games (issue #128, SEC-G01; MODIFIED T-CX-31/SEC-CX01): el match
+      // /games/{itemId} previo se sustituye por wildcard recursivo — una sola
+      // regla owner-only cubre users/{uid}/games/{gameId} y su subcolección
+      // dlcs/{dlcId}. Los campos opcionales, los null y los documentos
       // parciales nunca se bloquean (AC-G30); la validación de formato la
-      // hace el cliente (ALG-G09). Patrón idéntico a series (SEC-S01).
+      // hace el cliente (ALG-G09). Única salvedad: posterUrl/coverUrl
+      // validados condicionalmente (SEC-CX01). Patrón idéntico a series
+      // (SEC-S01).
       match /games/{document=**} {
-        allow read, write: if isAllowedUser() && isOwner(userId);
+        allow read: if isAllowedUser() && isOwner(userId);
+        allow create, update: if isAllowedUser() && isOwner(userId) && hasValidCoverUrls();
+        allow delete: if isAllowedUser() && isOwner(userId);
       }
 
       // Colecciones de juegos (issue #128, SEC-G02, DB-G04): ruta física
@@ -237,14 +280,18 @@ service cloud.firestore {
         allow read, write: if isAllowedUser() && isOwner(userId);
       }
 
-      // Vinyls (issue #181, SEC-V01): recursive wildcard — a single owner-only
-      // rule covers users/{uid}/vinyls/{vinylId} and its subcollection
-      // notes/{noteId}. No isValid*(): optional fields, nulls (acquiredAt,
-      // purchasePrice, trackRef, rpm) and partial documents are never blocked
-      // (AC-V22, AC-V31); format validation is the client's job (ALG-V04).
-      // Same clean pattern as series (SEC-S01), games (SEC-G01), books (SEC-B01).
+      // Vinyls (issue #181, SEC-V01; MODIFIED T-CX-31/SEC-CX01): recursive
+      // wildcard — a single owner-only rule covers users/{uid}/vinyls/{vinylId}
+      // and its subcollection notes/{noteId}. Optional fields, nulls
+      // (acquiredAt, purchasePrice, trackRef, rpm) and partial documents are
+      // never blocked (AC-V22, AC-V31); format validation is the client's job
+      // (ALG-V04). Sole exception: posterUrl/coverUrl are conditionally
+      // validated (SEC-CX01). Same clean pattern as series (SEC-S01), games
+      // (SEC-G01), books (SEC-B01).
       match /vinyls/{document=**} {
-        allow read, write: if isAllowedUser() && isOwner(userId);
+        allow read: if isAllowedUser() && isOwner(userId);
+        allow create, update: if isAllowedUser() && isOwner(userId) && hasValidCoverUrls();
+        allow delete: if isAllowedUser() && isOwner(userId);
       }
 
       // Vinyl shelves (issue #181, SEC-V02): physical path
@@ -315,15 +362,19 @@ service cloud.firestore {
         allow read, write: if isAllowedUser() && isOwner(userId);
       }
 
-      // Wishlist overhaul (issue #204, SEC-W01): the legacy /wishlist match
-      // above stays untouched byte for byte; the new items live in
-      // wishlist_items. A single clean owner-only rule (no isValid*()):
-      // optional fields, nulls (price, url, imageUrl) and partial docs are
-      // never blocked (AC-W13); format validation is the client's job.
-      // No recursive wildcard needed — this collection has no subcollections.
-      // Same pattern as vinyls (SEC-V01).
+      // Wishlist overhaul (issue #204, SEC-W01; MODIFIED T-CX-31/SEC-CX01):
+      // the legacy /wishlist match above stays untouched byte for byte; the
+      // new items live in wishlist_items. Owner-only rule: optional fields,
+      // nulls (price, url, imageUrl) and partial docs are never blocked
+      // (AC-W13); format validation is the client's job. Sole exception:
+      // coverUrl is conditionally validated (validated ONLY if present and a
+      // string; absent fields never blocked). No recursive wildcard needed —
+      // this collection has no subcollections. Same pattern as vinyls
+      // (SEC-V01).
       match /wishlist_items/{itemId} {
-        allow read, write: if isAllowedUser() && isOwner(userId);
+        allow read: if isAllowedUser() && isOwner(userId);
+        allow create, update: if isAllowedUser() && isOwner(userId) && hasValidWishlistCover();
+        allow delete: if isAllowedUser() && isOwner(userId);
       }
 
       // Wishlist categories (issue #204, SEC-W02): physical path

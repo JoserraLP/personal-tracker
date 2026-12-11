@@ -9,6 +9,15 @@
  * Conventions: ESM module, English code and comments, Spanish UI strings,
  * UTF-8 without BOM. Every listener registered here is removed again by
  * `unmountGames`.
+ *
+ * Scope of this task (T-CX-08, REQ-CX02):
+ *   - UI-CX02: the «Añadir a biblioteca» button of the detail dialog
+ *     (`#game-detail-add`) is created as the first child of
+ *     `.game-detail__header`, next to the title. The compact notice
+ *     («No está en tu biblioteca») keeps its place in the body.
+ *   - UI-CX03: the messages of the detail dialog and the result of the
+ *     catalog add are shown in the shared floating toast
+ *     (`js/ui/toast.js`) instead of the inline notice of the dialog.
  */
 
 import {
@@ -45,6 +54,12 @@ import {
   PLATFORM_OPTIONS,
   GENRE_LABELS_ES,
   DEFAULT_LIBRARY_FILTERS,
+  // Chip «Pendientes» (UI-CX06, REQ-CX05, D-CX02): el estado vive en
+  // `gamesState.js`, que es la única fuente de verdad.
+  togglePendingFilter,
+  subscribePendingFilter,
+  getPendingFilter,
+  isPending,
 } from './gamesState.js';
 import {
   subscribeGames,
@@ -80,6 +95,10 @@ import {
   deleteCollection,
   STORE_VALUES,
 } from './gamesRepository.js';
+// Toast flotante compartido con el resto de la aplicación (UI-CX03).
+import { showToast, dismissToast } from '../ui/toast.js';
+// Helpers compartidos de portada externa (REQ-CX04, ALG-CX03, D-CX03).
+import { resolveCoverUrl, validateCoverUrl } from '../ui/urlCover.js';
 
 /* ------------------------------------------------------------------ */
 /* Constants                                                          */
@@ -168,6 +187,12 @@ const DETAIL_DELETE_ERROR_MESSAGE =
 const DETAIL_DELETE_CONFIRM_MESSAGE = '¿Eliminar este juego de tu biblioteca?';
 /** Confirmación de guardado. */
 const DETAIL_SAVED_MESSAGE = 'Cambios guardados.';
+/**
+ * Clase del placeholder sellado de portada: se aplica al elemento de
+ * portada cuando no hay imagen o cuando la imagen no se puede cargar
+ * (UI-CX04).
+ */
+const DETAIL_COVER_EMPTY_CLASS = 'detail-cover--empty';
 /** Aviso de que no hay nada que guardar. */
 const DETAIL_NOTHING_TO_SAVE_MESSAGE = 'No hay cambios que guardar.';
 /** Aviso de cambio de estado. */
@@ -323,6 +348,7 @@ let debouncedLibrarySearch = null;
  * @property {string} userReview Last saved review.
  * @property {string} tags Last saved tags, comma separated.
  * @property {boolean} hasSpoilers Last saved spoiler flag.
+ * @property {string} posterUrl Last saved external cover URL, normalized.
  */
 
 /**
@@ -351,7 +377,13 @@ function createDetailState() {
     busy: false,
     spoilerRevealed: false,
     trigger: null,
-    saved: { userRating: '', userReview: '', tags: '', hasSpoilers: false },
+    saved: {
+      userRating: '',
+      userReview: '',
+      tags: '',
+      hasSpoilers: false,
+      posterUrl: '',
+    },
     raw: null,
   };
 }
@@ -822,6 +854,11 @@ function cacheElements() {
   els.libraryGrid = byId('games-library-grid');
   els.libraryEmpty = byId('games-library-empty');
 
+  // Chip «Pendientes» de «Mi Biblioteca» (UI-CX06, REQ-CX05, D-CX02).
+  // `index.html` no le da un id estable: se localiza por su atributo
+  // `data-pending-filter` y es el único chip de la sección de juegos.
+  els.libraryPending = document.querySelector('[data-pending-filter="games"]');
+
   els.steamId = byId('games-steam-id');
   els.steamIdError = byId('games-steam-id-error');
   els.librarySync = byId('games-library-sync');
@@ -845,6 +882,8 @@ function cacheElements() {
   els.detail = byId('game-detail');
   els.detailTitle = byId('game-detail-title');
   els.detailCover = byId('game-detail-cover');
+  els.detailCoverUrl = byId('game-detail-cover-url');
+  els.detailCoverPreview = byId('game-detail-cover-preview');
   els.detailBackground = byId('game-detail-background');
   els.detailRelease = byId('game-detail-release');
   els.detailPlatforms = byId('game-detail-platforms');
@@ -886,7 +925,6 @@ function cacheElements() {
   els.detailClose = byId('game-detail-close');
   els.detailDirtyWarning = byId('game-detail-dirty-warning');
   els.detailError = byId('game-detail-error');
-  els.detailNotice = byId('game-detail-notice');
 
   // Bloque de DLCs (UI-G07).
   els.detailDlcs = byId('game-detail-dlcs');
@@ -1215,11 +1253,12 @@ async function handleAddToLibrary(button) {
   setText(button, 'Añadiendo…');
   try {
     await addCatalogGameToLibrary(summary, rawgId);
-    // The success goes to the `role="status"` node, the errors to the
-    // `role="alert"` one.
-    showStatusNotice(ADD_SUCCESS_MESSAGE);
+    // El alta se confirma con el toast flotante compartido (UI-CX03):
+    // el aviso inline de la sección deja de usarse para los guardados.
+    setMessage(els.catalogError, '');
+    showToast({ message: ADD_SUCCESS_MESSAGE, kind: 'success' });
   } catch (error) {
-    showAlertNotice(ADD_ERROR_MESSAGE);
+    showToast({ message: ADD_ERROR_MESSAGE, kind: 'error' });
     button.disabled = false;
     setText(button, 'Añadir');
   }
@@ -1569,6 +1608,12 @@ function renderLibrary() {
     filtered = [];
     setMessage(els.libraryError, SECTION_ERROR_MESSAGE);
   }
+  // Chip «Pendientes» (UI-CX06, REQ-CX05, D-CX02): el filtro se compone
+  // con los filtros combinables mediante `isPending` (AND).
+  if (getPendingFilter()) {
+    filtered = filtered.filter((game) => isPending('games', game));
+  }
+
   const sortKey =
     String(libraryFilters.sort || controlValue(els.librarySort) || DEFAULT_SORT_KEY);
   let sorted = filtered;
@@ -1590,6 +1635,45 @@ function renderLibrary() {
     setVisible(grid, count > 0);
   }
   setVisible(els.libraryEmpty, count === 0);
+}
+
+/* ------------------------------------------------------------------ */
+/* Pending filter chip (UI-CX06, REQ-CX05, D-CX02, T-CX-27)            */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Reflects the state of the «Pendientes» filter of `gamesState.js` in
+ * the chip: `aria-pressed` shows whether the filter is active (UI-CX06).
+ */
+function syncPendingChip() {
+  const chip = els.libraryPending;
+  if (!chip) return;
+  chip.setAttribute('aria-pressed', getPendingFilter() ? 'true' : 'false');
+}
+
+/**
+ * Wires the «Pendientes» chip of «Mi Biblioteca»: one tap toggles the
+ * filter of `gamesState.js` (UI-CX06, REQ-CX05) and every change of
+ * that state re-renders the library (D-CX02).
+ *
+ * The listener and the subscription are disposed by `unmountGames`
+ * through `cleanups`.
+ */
+function setupPendingFilter() {
+  const chip = els.libraryPending;
+  if (!chip) return;
+
+  on(chip, 'click', () => {
+    togglePendingFilter();
+  });
+
+  const unsubscribe = subscribePendingFilter(() => {
+    syncPendingChip();
+    renderLibrary();
+  });
+  if (typeof unsubscribe === 'function') cleanups.push(unsubscribe);
+
+  syncPendingChip();
 }
 
 /* ------------------------------------------------------------------ */
@@ -2384,6 +2468,180 @@ function applyDetailLink(link, url) {
 }
 
 /**
+ * Elementos que llevan el marcador de portada vacía: la vista previa y,
+ * cuando existe, su contenedor `.detail-cover` (UI-CX04).
+ *
+ * @returns {HTMLElement[]}
+ */
+function gameCoverPreviewContainers() {
+  const preview = els.detailCoverPreview;
+  if (!preview) return [];
+  const containers = [preview];
+  const parent = preview.closest ? preview.closest('.detail-cover') : null;
+  if (parent instanceof HTMLElement && parent !== preview) containers.push(parent);
+  return containers;
+}
+
+/**
+ * Marca (o no) la vista previa como vacía: el placeholder sellado
+ * `.detail-cover--empty` (UI-CX04).
+ *
+ * @param {boolean} empty
+ */
+function setGameCoverPreviewEmpty(empty) {
+  for (const container of gameCoverPreviewContainers()) {
+    if (empty) container.classList.add(DETAIL_COVER_EMPTY_CLASS);
+    else container.classList.remove(DETAIL_COVER_EMPTY_CLASS);
+  }
+}
+
+/**
+ * Previsualiza la portada externa escrita en el campo (UI-CX05).
+ *
+ * El `src` solo se escribe cuando la URL es válida (ALG-CX03-R1..R3): un
+ * valor no válido nunca se previsualiza ni llega a la red (ALG-CX03-R4).
+ * Sin imagen válida se marca el placeholder `.detail-cover--empty`
+ * (UI-CX04).
+ *
+ * @param {string} value Valor del campo de portada.
+ */
+function renderGameCoverPreview(value) {
+  const preview = els.detailCoverPreview;
+  if (!preview) return;
+
+  const validation = validateCoverUrl(value);
+  if (!validation.ok) {
+    preview.removeAttribute('src');
+    preview.setAttribute('alt', '');
+    setGameCoverPreviewEmpty(true);
+    return;
+  }
+
+  setGameCoverPreviewEmpty(false);
+  preview.setAttribute('src', validation.url.href);
+  preview.setAttribute('alt', 'Vista previa de la portada');
+}
+
+/**
+ * Lee el campo de la portada externa de la ficha (REQ-CX04).
+ *
+ * El campo puede no existir todavía: en ese caso la portada guardada no
+ * se toca. Un campo vacío significa «sin portada local»: no hay cambio.
+ * Una URL no válida se rechaza con su motivo y nunca se persiste
+ * (ALG-CX03-R4).
+ *
+ * @returns {{ ok: true, url: string }|{ ok: false, reason: string }|null}
+ *   `null` cuando el campo no existe o está vacío.
+ */
+function readGameCoverUrl() {
+  const input = els.detailCoverUrl;
+  if (!input) return null;
+
+  const value = controlValue(input).trim();
+  if (value === '') return null;
+
+  const validation = validateCoverUrl(value);
+  if (!validation.ok) return { ok: false, reason: validation.reason };
+  return { ok: true, url: validation.url.href };
+}
+
+/**
+ * Pinta la portada de la ficha (UI-CX04, D-CX03).
+ *
+ * Si la imagen no se puede cargar se marca el placeholder sellado
+ * `.detail-cover--empty` (UI-CX04).
+ *
+ * @param {HTMLElement|null} image Elemento de portada de la ficha.
+ * @param {string|null} src URL absoluta de la portada.
+ * @param {string} alt Texto alternativo de la imagen.
+ */
+function setGameCoverImage(image, src, alt) {
+  const cover = image || els.detailCover;
+  if (!cover) return;
+
+  const url = typeof src === 'string' ? src : '';
+  cover.onerror = null;
+
+  if (url === '') {
+    cover.removeAttribute('src');
+    cover.setAttribute('alt', '');
+    cover.classList.add(DETAIL_COVER_EMPTY_CLASS);
+    cover.hidden = true;
+    return;
+  }
+
+  cover.classList.remove(DETAIL_COVER_EMPTY_CLASS);
+  cover.setAttribute('src', url);
+  cover.setAttribute('alt', alt);
+  cover.hidden = false;
+  cover.onerror = () => {
+    cover.onerror = null;
+    cover.removeAttribute('src');
+    cover.setAttribute('alt', '');
+    cover.classList.add(DETAIL_COVER_EMPTY_CLASS);
+    cover.hidden = true;
+  };
+}
+
+/**
+ * Limpia la vista previa de la portada externa: sin imagen y sin el
+ * marcador de placeholder (UI-CX04).
+ */
+function clearGameCoverPreview() {
+  const preview = els.detailCoverPreview;
+  if (preview) {
+    preview.removeAttribute('src');
+    preview.setAttribute('alt', '');
+  }
+  setGameCoverPreviewEmpty(false);
+}
+
+/**
+ * «input»/«change» del campo de portada externa (UI-CX05).
+ *
+ * Solo se previsualiza una URL válida (ALG-CX03-R1..R3): un valor no
+ * válido nunca llega a la red y se avisa en el toast compartido
+ * (ALG-CX03-R4, UI-CX03). Un campo vacío no previsualiza nada.
+ */
+function handleGameCoverInput() {
+  const value = controlValue(els.detailCoverUrl).trim();
+
+  if (value === '') {
+    if (els.detailCoverUrl) els.detailCoverUrl.setAttribute('aria-invalid', 'false');
+    clearGameCoverPreview();
+    updateDirtyWarning();
+    return;
+  }
+
+  const validation = validateCoverUrl(value);
+  if (!validation.ok) {
+    if (els.detailCoverUrl) els.detailCoverUrl.setAttribute('aria-invalid', 'true');
+    // La vista previa se queda vacía: la URL no válida no se muestra.
+    renderGameCoverPreview(value);
+    showToast({ message: validation.reason, kind: 'error' });
+    updateDirtyWarning();
+    return;
+  }
+
+  if (els.detailCoverUrl) els.detailCoverUrl.setAttribute('aria-invalid', 'false');
+  renderGameCoverPreview(value);
+  updateDirtyWarning();
+}
+
+/**
+ * «error» de la vista previa: la imagen no se pudo cargar, así que se
+ * muestra el placeholder sellado `.detail-cover--empty` (UI-CX04).
+ */
+function handleGameCoverPreviewError() {
+  const preview = els.detailCoverPreview;
+  if (preview) {
+    preview.removeAttribute('src');
+    preview.setAttribute('alt', '');
+  }
+  setGameCoverPreviewEmpty(true);
+}
+
+/**
  * Renders the catalog block of the dialog: metadatos de RAWG, nota de
  * Metacritic, nota de RAWG y enlaces (AC-G04).
  *
@@ -2396,21 +2654,22 @@ function renderDetailMeta(game) {
   setText(els.detailTitle, title);
 
   // Portada y fondo.
-  const cover = typeof data.coverUrl === 'string' ? data.coverUrl : '';
-  if (els.detailCover) {
-    if (cover !== '') {
-      els.detailCover.setAttribute('src', cover);
-      els.detailCover.setAttribute('alt', `Portada de ${title}`);
-      els.detailCover.hidden = false;
-    } else {
-      els.detailCover.removeAttribute('src');
-      els.detailCover.hidden = true;
-    }
-  }
-  const background =
-    typeof data.backgroundUrl === 'string' && data.backgroundUrl !== ''
-      ? data.backgroundUrl
-      : cover;
+  // El campo local `posterUrl` (validado) tiene prioridad sobre la imagen
+  // de RAWG, que actúa como respaldo (D-CX03, REQ-CX04).
+  const localPoster = typeof data.posterUrl === 'string' ? data.posterUrl : '';
+  const rawgCover = typeof data.coverUrl === 'string' ? data.coverUrl : '';
+  const rawgBackground = typeof data.backgroundUrl === 'string' ? data.backgroundUrl : '';
+  const posterPath = typeof data.posterPath === 'string' ? data.posterPath : '';
+  // El campo local validado tiene prioridad sobre el respaldo de RAWG
+  // (D-CX03). Solo se delega a `resolveCoverUrl` una URL absoluta: las
+  // imágenes de RAWG ya son completas y una ruta relativa de TMDB no
+  // corresponde a esta sección.
+  const fallback = rawgCover.includes('://')
+    ? rawgCover
+    : (posterPath.includes('://') ? posterPath : '');
+  const cover = resolveCoverUrl(localPoster, fallback) ?? '';
+  setGameCoverImage(els.detailCover, cover, `Portada de ${title}`);
+  const background = rawgBackground !== '' ? rawgBackground : rawgCover;
   if (els.detailBackground) {
     if (background !== '') {
       els.detailBackground.setAttribute('src', background);
@@ -2626,6 +2885,17 @@ function renderDetailPersonal(game) {
   const tagsText = tags.join(', ');
   if (els.detailTags) els.detailTags.value = tagsText;
 
+  // Portada externa (REQ-CX04): el campo se rellena con la URL guardada y
+  // se previsualiza. Un valor escrito por la persona usuaria nunca se
+  // descarta al repintar la ficha.
+  const storedPosterUrl = typeof data.posterUrl === 'string' ? data.posterUrl : '';
+  if (els.detailCoverUrl) {
+    if (controlValue(els.detailCoverUrl).trim() === '' && storedPosterUrl !== '') {
+      els.detailCoverUrl.value = storedPosterUrl;
+    }
+    renderGameCoverPreview(controlValue(els.detailCoverUrl));
+  }
+
   // Últimos valores guardados: punto de partida del aviso «Cambios sin
   // guardar» (AC-G33).
   detail.saved = {
@@ -2633,6 +2903,7 @@ function renderDetailPersonal(game) {
     userReview: review,
     tags: tagsText,
     hasSpoilers,
+    posterUrl: storedPosterUrl,
   };
   detail.spoilerRevealed = false;
 
@@ -2657,6 +2928,21 @@ function renderSpoilerState() {
 }
 
 /**
+ * Comparable value of the external cover URL: the normalized URL when it
+ * is valid and the raw text otherwise. Avoids a false "unsaved changes"
+ * warning caused only by the normalization of the URL.
+ *
+ * @param {unknown} value
+ * @returns {string}
+ */
+function gameCoverComparable(value) {
+  const text = typeof value === 'string' ? value.trim() : '';
+  if (text === '') return '';
+  const validation = validateCoverUrl(text);
+  return validation.ok ? validation.url.href : text;
+}
+
+/**
  * Reads the personal block of the form.
  * @returns {DetailPersonal}
  */
@@ -2666,6 +2952,7 @@ function readDetailPersonal() {
     userReview: els.detailReview ? els.detailReview.value : '',
     tags: els.detailTags ? controlValue(els.detailTags).trim() : '',
     hasSpoilers: els.detailSpoilers ? els.detailSpoilers.checked : false,
+    posterUrl: els.detailCoverUrl ? controlValue(els.detailCoverUrl).trim() : '',
   };
 }
 
@@ -2682,7 +2969,13 @@ function isDetailDirty() {
   if (parseTagsInput(current.tags).join('|') !== parseTagsInput(saved.tags).join('|')) {
     return true;
   }
-  return ratingValue(current.userRating) !== ratingValue(saved.userRating);
+  if (ratingValue(current.userRating) !== ratingValue(saved.userRating)) return true;
+  // Portada externa (REQ-CX04): un campo vacío significa «sin cambio», así
+  // que no ensucia el aviso de cambios pendientes.
+  if (current.posterUrl !== '') {
+    return gameCoverComparable(current.posterUrl) !== gameCoverComparable(saved.posterUrl);
+  }
+  return false;
 }
 
 /**
@@ -2705,38 +2998,47 @@ function restoreDetailPersonal(pending) {
   if (els.detailReview) els.detailReview.value = pending.userReview;
   if (els.detailTags) els.detailTags.value = pending.tags;
   if (els.detailSpoilers) els.detailSpoilers.checked = pending.hasSpoilers;
+  if (els.detailCoverUrl) els.detailCoverUrl.value = pending.posterUrl ?? '';
+  renderGameCoverPreview(controlValue(els.detailCoverUrl));
   renderSpoilerState();
   updateDirtyWarning();
 }
 
 /**
- * Shows an error inside the dialog.
+ * Shows a status message in the shared floating toast (UI-CX03).
+ *
+ * The dialog does not use an inline notice any more: the message is
+ * announced by the live region of `js/ui/toast.js`, which never moves
+ * the layout of the view.
+ *
+ * @param {string} message
+ * @param {'success'|'info'} [kind='success'] Visual variant of the toast.
+ */
+function showDetailStatus(message, kind = 'success') {
+  showToast({ message, kind });
+}
+
+/**
+ * Shows an error: the shared floating toast (UI-CX03) and the
+ * `role="alert"` node of the dialog, which keeps the assertive
+ * announcement for assistive technologies.
+ *
  * @param {string} message
  */
 function showDetailError(message) {
   setMessage(els.detailError, message);
-  setMessage(els.detailNotice, '');
-}
-
-/**
- * Shows a status message inside the dialog.
- * @param {string} message
- */
-function showDetailStatus(message) {
-  setMessage(els.detailNotice, message);
-  setMessage(els.detailError, '');
+  showToast({ message, kind: 'error' });
 }
 
 /**
  * Clears the messages of the dialog.
  *
- * Only the notice (`role="status"`) and the error (`role="alert"`) nodes
- * are emptied: the compact notice of the library (`.game-detail__hint`)
- * keeps its badge and its button (UI-U03a, UI-U03b).
+ * Only the error (`role="alert"`) node is emptied: the compact notice
+ * of the library (`.game-detail__hint`) keeps its badge (UI-U03a,
+ * UI-U03b) and the status is shown by the floating toast (UI-CX03).
  */
 function clearDetailMessages() {
   setMessage(els.detailError, '');
-  setMessage(els.detailNotice, '');
 }
 
 /**
@@ -2858,8 +3160,7 @@ function renderDetailSkeleton() {
   setText(els.detailTitle, DETAIL_LOADING_TITLE);
 
   if (els.detailCover) {
-    els.detailCover.removeAttribute('src');
-    els.detailCover.hidden = true;
+    setGameCoverImage(els.detailCover, '', '');
   }
   if (els.detailBackground) {
     els.detailBackground.removeAttribute('src');
@@ -2895,7 +3196,13 @@ function renderDetailSkeleton() {
   clearNode(els.detailCollections);
   setVisible(els.detailSpoilerWarning, false);
 
-  detail.saved = { userRating: '', userReview: '', tags: '', hasSpoilers: false };
+  detail.saved = {
+    userRating: '',
+    userReview: '',
+    tags: '',
+    hasSpoilers: false,
+    posterUrl: '',
+  };
   detail.spoilerRevealed = false;
   updateDirtyWarning();
   updateDetailControls();
@@ -3360,6 +3667,14 @@ async function handleDetailSave() {
     els.detailUserRating.setAttribute('aria-invalid', 'false');
   }
 
+  // Portada externa (REQ-CX04, ALG-CX03-R4): una URL no válida no se
+  // persiste nunca; el aviso se muestra en el toast compartido.
+  const coverUrl = readGameCoverUrl();
+  if (coverUrl && coverUrl.ok === false) {
+    showToast({ message: coverUrl.reason, kind: 'error' });
+    return;
+  }
+
   if (!isDetailDirty()) {
     updateDirtyWarning();
     showDetailStatus(DETAIL_NOTHING_TO_SAVE_MESSAGE);
@@ -3372,11 +3687,15 @@ async function handleDetailSave() {
 
   setDetailBusy(true);
   try {
+    // La portada externa solo viaja cuando el campo tiene un valor
+    // válido: un campo vacío significa «sin cambio» (REQ-CX04).
+    const posterUrl = coverUrl && coverUrl.ok ? coverUrl.url : undefined;
     await updatePersonal(docId, {
       userRating,
       userReview: review === '' ? null : review,
       tags,
       hasSpoilers,
+      ...(posterUrl ? { posterUrl } : {}),
     });
 
     detail.saved = {
@@ -3384,6 +3703,7 @@ async function handleDetailSave() {
       userReview: review,
       tags: tags.join(', '),
       hasSpoilers,
+      posterUrl: posterUrl ?? detail.saved.posterUrl,
     };
     if (detail.game) {
       detail.game = {
@@ -3392,6 +3712,7 @@ async function handleDetailSave() {
         userReview: review === '' ? null : review,
         tags,
         hasSpoilers,
+        ...(posterUrl ? { posterUrl } : {}),
       };
     }
     updateDirtyWarning();
@@ -3481,6 +3802,8 @@ function onDetailDialogClose() {
   updateDetailHint(true);
   // El aviso de la sincronización con Steam se limpia al cerrar la ficha.
   clearSteamSyncStatus();
+  // El toast flotante se cierra con la ficha (UI-CX03).
+  dismissToast();
   if (trigger && trigger.isConnected && typeof trigger.focus === 'function') {
     trigger.focus();
   }
@@ -3503,6 +3826,9 @@ function refreshOpenDetail() {
 /**
  * Creates the message nodes of the dialog (`index.html` does not ship
  * them).
+ *
+ * Only the error node (`role="alert"`) is created: the status messages
+ * are shown by the shared floating toast (UI-CX03).
  */
 function ensureDetailMessageNodes() {
   const dialog = els.detail;
@@ -3519,23 +3845,18 @@ function ensureDetailMessageNodes() {
     body.insertBefore(node, body.firstChild);
     els.detailError = node;
   }
-
-  if (!els.detailNotice) {
-    const node = document.createElement('p');
-    node.id = 'game-detail-notice';
-    node.className = 'games-message games-message--status';
-    node.setAttribute('role', 'status');
-    node.hidden = true;
-    body.insertBefore(node, body.firstChild);
-    els.detailNotice = node;
-  }
 }
 
 /**
  * Creates the compact notice of the library of the dialog (UI-U03a,
  * UI-U03b, D-U07): a container `game-detail__hint` with `role="status"`
- * that holds the badge «No está en tu biblioteca» and the button
- * «Añadir a biblioteca» (`#game-detail-add`).
+ * that holds the badge «No está en tu biblioteca».
+ *
+ * The «Añadir a biblioteca» button (`#game-detail-add`) is created here
+ * too, but it is mounted in the header of the dialog
+ * (`.game-detail__header`), as its first child next to the title
+ * (UI-CX02). Without a header the button falls back to the compact
+ * notice of the body.
  *
  * `index.html` does not ship the notice: the view creates it once per
  * mount and removes it again on unmount.
@@ -3548,12 +3869,22 @@ function ensureDetailHintNode() {
   const body = dialog.querySelector('.game-detail__body');
   if (!body) return null;
 
-  if (detailHintNode && detailHintNode.isConnected) return detailHintNode;
+  if (
+    detailHintNode &&
+    detailHintNode.isConnected &&
+    detailAddButton &&
+    detailAddButton.isConnected
+  ) {
+    return detailHintNode;
+  }
 
   // A notice left by a previous mount is removed first, so the dialog
   // never shows two of them.
   const stale = body.querySelector('.game-detail__hint');
   if (stale) stale.remove();
+  // The button lives in the header: a leftover one is removed too.
+  const staleButton = dialog.querySelector('#game-detail-add');
+  if (staleButton) staleButton.remove();
 
   const node = document.createElement('p');
   node.className = 'game-detail__hint';
@@ -3571,7 +3902,18 @@ function ensureDetailHintNode() {
   button.id = 'game-detail-add';
   button.type = 'button';
   button.textContent = DETAIL_ADD_BUTTON_LABEL;
-  node.appendChild(button);
+  // El botón se muestra cuando el juego todavía no está en la
+  // biblioteca (`updateDetailHint`).
+  button.hidden = true;
+
+  // UI-CX02: el botón se cuelga de la cabecera de la ficha, junto al
+  // título; el aviso compacto se queda en el cuerpo del diálogo.
+  const header = dialog.querySelector('.game-detail__header');
+  if (header) {
+    header.prepend(button);
+  } else {
+    node.appendChild(button);
+  }
 
   body.insertBefore(node, body.firstChild);
 
@@ -3674,6 +4016,16 @@ function setupGameDetail() {
 
   if (els.detailClose) {
     on(els.detailClose, 'click', () => closeGameDetail());
+  }
+  // Portada externa (REQ-CX04, UI-CX05): la vista previa sigue al campo y
+  // solo se previsualiza una URL válida (ALG-CX03-R4). Los listeners se
+  // cablean una sola vez y se retiran en `unmountGames`.
+  if (els.detailCoverUrl) {
+    on(els.detailCoverUrl, 'input', handleGameCoverInput);
+    on(els.detailCoverUrl, 'change', handleGameCoverInput);
+  }
+  if (els.detailCoverPreview) {
+    on(els.detailCoverPreview, 'error', handleGameCoverPreviewError);
   }
   if (els.detailStatus) {
     on(els.detailStatus, 'change', () => {
@@ -4725,6 +5077,16 @@ export function mountGames() {
   cacheElements();
   if (!els.root) return;
 
+  // Un montaje repetido no debe duplicar los listeners: los de la montaje
+  // anterior se retiran primero.
+  while (cleanups.length > 0) {
+    const cleanup = cleanups.pop();
+    try {
+      cleanup();
+    } catch (error) {
+      // A failing cleanup never blocks the rest.
+    }
+  }
   cleanups = [];
   tracked = new Map();
   games = [];
@@ -4740,6 +5102,7 @@ export function mountGames() {
 
   setupTabs();
   setupLibraryControls();
+  setupPendingFilter();
   setupCatalog();
   setupSteam();
   setupCollections();
@@ -4787,6 +5150,9 @@ export function unmountGames() {
   // Aviso compacto de la biblioteca: la vista lo crea y lo retira (D-U07).
   detailHintNode?.remove();
   detailHintNode = null;
+  // El botón de alta vive en la cabecera de la ficha (UI-CX02): se retira
+  // también al desmontar la vista.
+  detailAddButton?.remove();
   detailAddButton = null;
   detailAddPending = false;
 }

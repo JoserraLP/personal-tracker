@@ -41,6 +41,12 @@ import {
   parseUserRating,
 } from "../../js/vinyls/vinylsState.js";
 
+// T-CX-16 (issue #322) — la vista valida la URL de la carátula con
+// `validateCoverUrl`/`resolveCoverUrl` (js/ui/urlCover.js). El sandbox
+// extrae funciones con `new Function` y una lista fija de externos: si
+// no se inyectan, las funciones extraídas lanzan ReferenceError.
+import { resolveCoverUrl, validateCoverUrl } from "../../js/ui/urlCover.js";
+
 // Literales del bloque de notas: `vinylsView.js` no los exporta, pero
 // el DOM falso del sandbox necesita los mismos valores (T-V10).
 const NOTES_FILTER_ALL = "all";
@@ -102,6 +108,12 @@ const FN_NAMES = [
   "ensureDetailMessageNodes",
   "showDetailError",
   "showDetailNotice",
+  // T-CX-10 (issue #316) — botón «Añadir a biblioteca» de la ficha
+  // (UI-CX02) y sus avisos migrados al toast compartido (UI-CX03).
+  "catalogReleaseOf",
+  "ensureDetailAddButton",
+  "updateDetailAddButton",
+  "handleDetailAdd",
   "renderDetailSkeleton",
   "renderDetailErrorState",
   "renderDetailMetadata",
@@ -258,6 +270,8 @@ const CONST_NAMES = [
   "DETAIL_LOAD_ERROR_MESSAGE",
   "DETAIL_REFRESH_ERROR_MESSAGE",
   "DETAIL_NOT_IN_COLLECTION_MESSAGE",
+  // T-CX-10 — etiqueta del botón «Añadir a biblioteca».
+  "DETAIL_ADD_LABEL",
   "DETAIL_NO_COLLECTIONS_MESSAGE",
   "DETAIL_PRICE_ERROR_MESSAGE",
   "DETAIL_RATING_ERROR_MESSAGE",
@@ -695,6 +709,8 @@ function buildSandbox(options = {}) {
     toggleNotePin: [],
     deleteNote: [],
     toggleTrackFavorite: [],
+    // T-CX-10: los avisos migrados de `showDetailNotice` al toast.
+    showToast: [],
   };
 
   const detailResult =
@@ -774,6 +790,12 @@ function buildSandbox(options = {}) {
     "let detail = createDetailState();",
     "let detailTrigger = null;",
     "let detailLoadToken = 0;",
+    // T-CX-10 — estado del botón «Añadir a biblioteca» (mismos
+    // nombres que en la vista).
+    "let detailAddItem = null;",
+    "let detailAddMounted = false;",
+    "let detailAddCreated = false;",
+    "let catalogItems = new Map();",
     // Estado del bloque de notas (mismos nombres que en la vista).
     "let notesState = createNotesState();",
     "let notesToken = 0;",
@@ -843,6 +865,9 @@ function buildSandbox(options = {}) {
     "attachCoverDataUrl",
     "parseReleaseYear",
     "parseRpm",
+    "showToast",
+    "validateCoverUrl",
+    "resolveCoverUrl",
     body
   );
 
@@ -878,7 +903,12 @@ function buildSandbox(options = {}) {
     options.attachCoverDataUrl ||
       (async () => null),
     parseReleaseYear,
-    parseRpm
+    parseRpm,
+    // T-CX-10: doble grabador del toast compartido (UI-CX03).
+    (o) => calls.showToast.push(o),
+    // T-CX-16: helpers reales de URL de carátula (js/ui/urlCover.js).
+    validateCoverUrl,
+    resolveCoverUrl
   );
 
   return {
@@ -1193,7 +1223,10 @@ test("AC-V15 · estado/favorito/condición/estantería se escriben solos; el res
   assert.equal(sb.calls.updatePersonal[0][1].purchasePrice, 12.34);
   assert.equal(sb.getDetail().dirty, false);
   assert.equal(sb.els.detailDirtyWarning.hidden, true);
-  assert.equal(sb.els.detailNotice.textContent, "Cambios guardados.");
+  // T-CX-10: el aviso de guardado viaja por el toast compartido.
+  assert.deepEqual(sb.calls.showToast, [
+    { message: "Cambios guardados.", kind: "success" },
+  ]);
 });
 
 /* ------------------------------------------------------------------ */
@@ -1313,7 +1346,10 @@ test("AC-V32 · abrir hace 1 llamada sin force y «Actualizar datos» fuerza 1 r
   await sb.fns.handleDetailRefresh();
   assert.equal(sb.calls.ensureDetailCached.length, 2, "1 recarga al pulsar");
   assert.deepEqual(sb.calls.ensureDetailCached[1], ["v1", { force: true }]);
-  assert.equal(sb.els.detailNotice.textContent, "Datos actualizados.");
+  // T-CX-10: «Actualizar datos» avisa por el toast compartido.
+  assert.deepEqual(sb.calls.showToast, [
+    { message: "Datos actualizados.", kind: "success" },
+  ]);
   assert.equal(sb.els.detailError.hidden, true);
   assert.equal(sb.getDetail().vinyl.title, "Wish You Were Here");
 });
@@ -1421,7 +1457,10 @@ test("AC-V35 · «Cerrar» avisa, los datos no se pierden hasta confirmar y «Gu
   await sb.fns.handleDetailSave();
   assert.equal(sb.getDetail().dirty, false);
   assert.equal(sb.els.detailDirtyWarning.hidden, true);
-  assert.equal(sb.els.detailNotice.textContent, "Cambios guardados.");
+  // T-CX-10: el guardado avisa por el toast compartido.
+  assert.deepEqual(sb.calls.showToast, [
+    { message: "Cambios guardados.", kind: "success" },
+  ]);
   assert.equal(sb.calls.updatePersonal[0][1].userReview, "Reseña nueva");
 
   // Confirmar el cierre sí cierra y descarta el estado.
@@ -1431,10 +1470,11 @@ test("AC-V35 · «Cerrar» avisa, los datos no se pierden hasta confirmar y «Gu
   sb.fns.requestCloseDetail();
   assert.equal(sb.dialog.open, false);
   assert.equal(sb.getDetail().docId, "");
-  assert.equal(
-    sb.els.detailNotice.textContent,
-    "Se han descartado los cambios sin guardar."
-  );
+  // T-CX-10: guardar y descartar se registran en el toast compartido.
+  assert.deepEqual(sb.calls.showToast, [
+    { message: "Cambios guardados.", kind: "success" },
+    { message: "Se han descartado los cambios sin guardar.", kind: "info" },
+  ]);
 });
 
 /* ------------------------------------------------------------------ */

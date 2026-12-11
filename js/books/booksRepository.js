@@ -70,6 +70,8 @@ import {
   setStatus as planStatusChange,
 } from "./booksState.js";
 
+import { validateCoverUrl } from "../ui/urlCover.js";
+
 // -------------------------------------------------------------
 // Model constants (DB-B01..DB-B03, ALG-B06, ALG-B08)
 // -------------------------------------------------------------
@@ -1564,12 +1566,17 @@ export async function incrementReread(bookOrId) {
  * Save-style block: rating, review, tags and spoiler flag (ALG-B12,
  * AC-B35). Status/favorite/owned/format/page/rereads are immediate.
  *
+ * The external cover URL (`coverUrl`) is also accepted here: it is
+ * validated with the shared `validateCoverUrl` (REQ-CX04, ALG-CX03),
+ * so only an `https:` URL of 1000 characters or less is persisted.
+ *
  * @param {string|Record<string, unknown>} bookOrId
  * @param {{
  *   userRating?: number|string|null,
  *   userReview?: string|null,
  *   tags?: string[]|string,
- *   hasSpoilers?: boolean
+ *   hasSpoilers?: boolean,
+ *   coverUrl?: string|null
  * }} fields
  * @returns {Promise<string>}
  */
@@ -1602,6 +1609,18 @@ export async function updatePersonal(bookOrId, fields) {
       input.hasSpoilers,
       "El aviso de spoilers no es válido."
     );
+  }
+  // External cover URL (REQ-CX04, ALG-CX03): only a valid `https:`
+  // URL is persisted. `null`/`undefined` leave the stored cover
+  // untouched; anything else is rejected.
+  if (hasOwn(input, "coverUrl")) {
+    if (input.coverUrl !== null && input.coverUrl !== undefined) {
+      const validation = validateCoverUrl(input.coverUrl);
+      if (!validation.ok) {
+        throw new BooksRepositoryError("VALIDATION", validation.reason);
+      }
+      patch.coverUrl = validation.url.href;
+    }
   }
 
   if (Object.keys(patch).length === 0) {

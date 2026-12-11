@@ -20,6 +20,9 @@
 //   - `computeDecadeId` deriva el slug de década de `releaseYear`.
 //   - UI-V12: mapas de etiquetas y opciones de estado, formato,
 //     condición Goldmine, categorías de nota, décadas y orden.
+//   - REQ-CX05, ALG-CX02, D-CX02, D-CX04: filtro directo
+//     «Pendientes» (`pendingFilter`, `togglePendingFilter`) y
+//     predicado puro `isPending` consciente de sección.
 //
 // Ninguna función de este módulo escribe en Firestore: las
 // estadísticas, los filtros y el orden leen documentos ya
@@ -1270,6 +1273,146 @@ export function findDuplicateVinyl(snapshot, candidate) {
       storedArtistNormalized(item) === artistKey
   );
   return match === undefined ? null : match;
+}
+
+// -------------------------------------------------------------
+// REQ-CX05 — Filtro directo «Pendientes» (ALG-CX02, D-CX02, D-CX04)
+//
+// El chip «Pendientes» (UI-CX06) se apoya en dos piezas:
+//   1. El estado `pendingFilter` + `togglePendingFilter()`, que viven
+//      aquí y en ningún otro sitio: es la única fuente de verdad
+//      (D-CX02). El DOM no duplica el estado; la vista se suscribe y
+//      re-renderiza.
+//   2. El predicado puro `isPending(section, item)`, que decide si un
+//      ítem está pendiente en la sección dada (ALG-CX02).
+//
+// En `vinyls` los pendientes son los estados `wishlist` y `ordered`
+// (D-CX04): no se introduce un estado nuevo `pending` en vinilos.
+//
+// No hay DOM, red ni Firestore aquí: solo estado en memoria y
+// funciones puras.
+// -------------------------------------------------------------
+
+/**
+ * Identificador de la sección a la que pertenece este módulo
+ * (ALG-CX02). Es el valor del atributo `data-pending-filter` del
+ * chip «Pendientes» (D-CX01).
+ */
+export const SECTION = "vinyls";
+
+/**
+ * Estados que cuentan como «pendiente» en cada sección (ALG-CX02).
+ *
+ * `vinyls` agrupa `wishlist` y `ordered` (D-CX04); `wishlist` usa su
+ * propio estado `pending`. La tabla se replica en cada módulo de
+ * sección porque no existe un módulo de estado compartido: así
+ * cualquier vista puede consultar el predicado sin acoplarse a otras
+ * secciones.
+ */
+const PENDING_STATUSES = Object.freeze({
+  movies: Object.freeze(["watchlist"]),
+  series: Object.freeze(["watchlist"]),
+  games: Object.freeze(["backlog"]),
+  books: Object.freeze(["to_read"]),
+  vinyls: Object.freeze(["wishlist", "ordered"]),
+  wishlist: Object.freeze(["pending"]),
+});
+
+/**
+ * Estado interno de un ítem en la sección dada (ALG-CX02).
+ *
+ * En `vinyls` el campo canónico es `ownershipStatus` (DB-V01) y se
+ * acepta `status` como alias; en el resto de secciones el campo es
+ * `status`. Devuelve `null` si el ítem no lleva un estado legible.
+ *
+ * @param {string} section
+ * @param {unknown} item
+ * @returns {string|null}
+ */
+function readItemStatus(section, item) {
+  if (!isPlainObject(item)) return null;
+
+  const raw =
+    section === "vinyls"
+      ? item.ownershipStatus !== undefined
+        ? item.ownershipStatus
+        : item.status
+      : item.status;
+
+  if (typeof raw !== "string") return null;
+  return raw.trim().toLowerCase();
+}
+
+/**
+ * Predicado unificado de pendiente (ALG-CX02, D-CX04).
+ *
+ * `true` si el ítem está pendiente en la sección dada:
+ *
+ * - `movies` / `series`: estado `watchlist`.
+ * - `games`: estado `backlog`.
+ * - `books`: estado `to_read`.
+ * - `vinyls`: estados `wishlist` u `ordered` (D-CX04).
+ * - `wishlist`: estado `pending`.
+ *
+ * Una sección desconocida devuelve `false`. La función es pura: no
+ * muta el ítem ni depende del DOM ni de la red.
+ *
+ * @param {string} section
+ * @param {Record<string, unknown>} item
+ * @returns {boolean}
+ */
+export function isPending(section, item) {
+  const key = typeof section === "string" ? section.trim().toLowerCase() : "";
+  const statuses = PENDING_STATUSES[key];
+  if (statuses === undefined) return false;
+
+  const status = readItemStatus(key, item);
+  return status !== null && statuses.includes(status);
+}
+
+/**
+ * Estado del chip «Pendientes» de la sección (D-CX02): única fuente
+ * de verdad. Empieza apagado.
+ */
+export let pendingFilter = false;
+
+/** Suscriptores al cambio de `pendingFilter` (D-CX02). */
+const pendingFilterListeners = new Set();
+
+/**
+ * Alterna el filtro de pendientes (D-CX02, UI-CX06) y avisa a los
+ * suscriptores para que la vista re-renderice el listado.
+ *
+ * @returns {boolean} El nuevo valor de `pendingFilter`.
+ */
+export function togglePendingFilter() {
+  pendingFilter = !pendingFilter;
+
+  for (const listener of [...pendingFilterListeners]) {
+    try {
+      listener(pendingFilter);
+    } catch {
+      // Un suscriptor con errores no debe impedir al resto.
+    }
+  }
+
+  return pendingFilter;
+}
+
+/**
+ * Suscribe un callback al cambio del filtro de pendientes (D-CX02).
+ *
+ * @param {(active: boolean) => void} listener
+ * @returns {() => void} Función para cancelar la suscripción.
+ */
+export function subscribePendingFilter(listener) {
+  if (typeof listener !== "function") return () => {};
+
+  pendingFilterListeners.add(listener);
+
+  return () => {
+    pendingFilterListeners.delete(listener);
+  };
 }
 
 // -------------------------------------------------------------

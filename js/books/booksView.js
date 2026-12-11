@@ -28,6 +28,10 @@
 //     `books-manual-error`, optional ISBN lookup against Open
 //     Library (with a clean manual fallback and `books-isbn-error`)
 //     and the default status/format (`to_read`/`null`).
+//   - T-CX-28 (REQ-CX05, UI-CX06, D-CX02): chip «Pendientes» of
+//     «Mi Biblioteca»: one-tap toggle wired to `booksState.js`
+//     (`togglePendingFilter` / `subscribePendingFilter`), composed
+//     with the combinable filters through `isPending`.
 //
 // Conventions: ESM module, English identifiers and comments, Spanish
 // (es-ES) user-facing strings, UTF-8 without BOM. Every listener
@@ -44,6 +48,7 @@ import {
 
 import {
   BOOK_GENRE_LABELS_ES,
+  CATALOG_SECTION,
   CATALOG_SUBJECTS,
   CURRENT_PAGE_ERROR_MESSAGE,
   DEFAULT_SORT_KEY,
@@ -56,10 +61,14 @@ import {
   computeProgressPercent,
   filterBooks,
   findDuplicateBook,
+  getPendingFilter,
+  isPending,
   parsePageNumber,
   parseUserRating,
   setStatus as planStatusChange,
   sortBooks,
+  subscribePendingFilter,
+  togglePendingFilter,
 } from "./booksState.js";
 
 import {
@@ -89,6 +98,9 @@ import {
   updateCollection,
   updatePersonal,
 } from "./booksRepository.js";
+
+import { showToast } from "../ui/toast.js";
+import { resolveCoverUrl, validateCoverUrl } from "../ui/urlCover.js";
 
 /* ------------------------------------------------------------------ */
 /* Constants                                                          */
@@ -422,6 +434,13 @@ const MANUAL_PUBLISH_YEAR_LIMITS = Object.freeze({ min: 1000, max: 9999 });
 
 /** Value shown when a datum is unknown (AC-B41). */
 const EMPTY_VALUE = "—";
+
+/**
+ * Clase CSS del placeholder sellado de portada (UI-CX04). La estructura
+ * `.detail-cover` llega con T-CX-idx-04; mientras tanto, aplicarla es
+ * inocuo y deja el fallback preparado.
+ */
+const DETAIL_COVER_EMPTY_CLASS = "detail-cover--empty";
 
 /** Title shown when the catalog does not return a title. */
 const UNKNOWN_TITLE = "Sin título";
@@ -968,6 +987,13 @@ function cacheElements() {
   els.libraryCount = byId("books-library-count");
   els.libraryError = byId("books-library-error");
 
+  // Chip «Pendientes» de «Mi Biblioteca» (REQ-CX05, UI-CX06, D-CX01).
+  // It is located by its attribute: `index.html` does not give it a
+  // stable id, and it is the only chip of the books section.
+  els.pendingFilter = els.root
+    ? els.root.querySelector('[data-pending-filter="books"]')
+    : null;
+
   // Shelves of «Mis Estanterías» (UI-B09).
   els.collectionsForm = byId("books-collections-form");
   els.collectionsName = byId("books-collection-name");
@@ -999,6 +1025,11 @@ function cacheElements() {
   // Detail dialog (UI-B06).
   els.detail = byId("book-detail");
   els.detailCover = byId("book-detail-cover");
+  // Portada externa por URL (REQ-CX04, UI-CX05): el input y la vista
+  // previa llegan con T-CX-idx-02, así que las referencias pueden ser
+  // `null` y todo el cableado debe tolerarlo.
+  els.detailCoverUrl = byId("book-detail-cover-url");
+  els.detailCoverPreview = byId("book-detail-cover-preview");
   els.detailTitle = byId("book-detail-title");
   els.detailSubtitle = byId("book-detail-subtitle");
   els.detailAuthors = byId("book-detail-authors");
@@ -1053,10 +1084,10 @@ function cacheElements() {
   els.detailNoteSubmit = byId("book-detail-note-submit");
   els.detailNoteError = byId("book-detail-note-error");
 
-  // The message nodes of the dialog are created by the view: `index.html`
-  // does not ship them and the stable ids are never invented here.
+  // The error node of the dialog is created by the view: `index.html`
+  // does not ship it and the stable ids are never invented here. The
+  // notices of the detail live in the floating toast (UI-CX03).
   els.detailError = null;
-  els.detailNotice = null;
 
   // The compact notice of the library is created by the view too
   // (UI-U03a, UI-U03b): `index.html` only ships the id of its button,
@@ -1794,9 +1825,11 @@ function refreshCatalogAddButtons() {
 /* ------------------------------------------------------------------ */
 
 /**
- * Creates (once) the `role="alert"` and the `role="status"` nodes of
- * the dialog. They have no id: the stable ids of `index.html` are never
- * invented here.
+ * Creates (once) the `role="alert"` node of the dialog. It has no id:
+ * the stable ids of `index.html` are never invented here.
+ *
+ * The notices of the dialog do not live in the DOM: they are shown in
+ * the floating toast (UI-CX03, REQ-CX02).
  */
 function ensureDetailMessageNodes() {
   const dialog = els.detail;
@@ -1814,24 +1847,17 @@ function ensureDetailMessageNodes() {
     cleanups.push(() => node.remove());
   }
 
-  if (!els.detailNotice) {
-    const node = document.createElement("p");
-    node.className = "books-message books-message--status";
-    node.setAttribute("role", "status");
-    node.hidden = true;
-    body.insertBefore(node, body.firstChild);
-    els.detailNotice = node;
-    cleanups.push(() => node.remove());
-  }
-
   return true;
 }
 
 /**
  * Creates (once) the compact notice of the library of the dialog
  * (UI-U03a, UI-U03b, D-U07): a container `book-detail__hint` with
- * `role="status"` that holds the badge «No está en tu biblioteca» and
- * the button «Añadir a biblioteca» (`#book-detail-add`).
+ * `role="status"` that holds the badge «No está en tu biblioteca».
+ *
+ * The button «Añadir a biblioteca» (`#book-detail-add`) does not live
+ * here anymore: it was moved to the header of the dialog
+ * (`ensureDetailHeaderAddButton`, UI-CX02).
  *
  * `index.html` does not ship the notice: the view creates it once per
  * mount and removes it again on unmount.
@@ -1861,35 +1887,69 @@ function ensureDetailHintNode() {
   badge.textContent = DETAIL_NOT_IN_LIBRARY_MESSAGE;
   hint.appendChild(badge);
 
-  const button = document.createElement("button");
-  button.id = "book-detail-add";
-  button.type = "button";
-  button.className = "btn btn--secondary";
-  button.textContent = DETAIL_ADD_LABEL;
-  hint.appendChild(button);
-
   body.insertBefore(hint, body.firstChild);
 
   els.detailHint = hint;
-  els.detailAdd = button;
   cleanups.push(() => hint.remove());
   return hint;
 }
 
 /**
- * Shows or hides the compact notice of the library (UI-U03a, UI-U03b).
- * The button is only offered when the book is not in the library yet.
+ * Creates (once) the button «Añadir a biblioteca» of the dialog: it
+ * lives as the first child of `.book-detail__header`, next to the
+ * title (UI-CX02, REQ-CX02).
+ *
+ * The button keeps the id `#book-detail-add` and the class of the
+ * previous version, so the handler (`handleDetailAdd`) and the tests
+ * are not affected: there is only one click listener and no duplicated
+ * logic.
+ *
+ * @returns {HTMLButtonElement|null} The button of the header.
+ */
+function ensureDetailHeaderAddButton() {
+  if (els.detailAdd) return els.detailAdd;
+
+  const dialog = els.detail;
+  if (!dialog) return null;
+  const header = dialog.querySelector(".book-detail__header");
+  if (!header) return null;
+
+  // A button left by a previous mount is removed first, so the header
+  // never shows two of them.
+  const stale = header.querySelector("#book-detail-add");
+  if (stale) stale.remove();
+
+  const button = document.createElement("button");
+  button.id = "book-detail-add";
+  button.type = "button";
+  button.className = "btn btn--secondary";
+  button.textContent = DETAIL_ADD_LABEL;
+  button.hidden = true;
+
+  // First child of the header: the button accompanies the title
+  // (UI-CX02).
+  header.insertBefore(button, header.firstChild);
+
+  els.detailAdd = button;
+  cleanups.push(() => button.remove());
+  return button;
+}
+
+/**
+ * Shows or hides the compact notice of the library (UI-U03a, UI-U03b)
+ * and the button «Añadir a biblioteca» of the header (UI-CX02).
+ * Both are only offered when the book is not in the library yet.
  * @param {boolean} visible
  */
 function setDetailHintVisible(visible) {
   const hint = els.detailHint;
-  if (!hint) return;
   const button = els.detailAdd;
   if (button) {
     setVisible(button, visible);
     button.disabled = false;
     setText(button, DETAIL_ADD_LABEL);
   }
+  if (!hint) return;
   setVisible(hint, visible);
 }
 
@@ -1921,7 +1981,7 @@ async function handleDetailAdd() {
     detail.docId = docId;
     detail.inLibrary = docId !== "";
     setDetailHintVisible(false);
-    showDetailNotice(ADD_SUCCESS_MESSAGE);
+    showDetailStatus(ADD_SUCCESS_MESSAGE, "success");
     setVisible(els.detailNotes, detail.inLibrary);
     updateDetailControls();
 
@@ -1952,29 +2012,34 @@ async function handleDetailAdd() {
 }
 
 /**
- * Shows an error inside the dialog (es-ES).
+ * Shows an error inside the dialog (es-ES) and in the floating toast
+ * (UI-CX03, REQ-CX02): the feedback never moves the layout of the
+ * page and the error is announced politely.
  * @param {string} message
  */
 function showDetailError(message) {
   setMessage(els.detailError, message);
+  const text = typeof message === "string" ? message : "";
+  if (text === "") return;
+  showToast({ message: text, kind: "error" });
 }
 
 /**
- * Shows a notice inside the dialog (es-ES).
+ * Shows a notice of the dialog in the floating toast (UI-CX03,
+ * REQ-CX02): `success` for the confirmations of a write and `info`
+ * for the neutral notices.
  * @param {string} message
+ * @param {"success"|"info"} [kind="success"]
  */
-function showDetailNotice(message) {
-  setMessage(els.detailNotice, message);
+function showDetailStatus(message, kind = "success") {
+  const text = typeof message === "string" ? message : "";
+  if (text === "") return;
+  showToast({ message: text, kind });
 }
 
 /** Clears the error of the dialog. */
 function clearDetailError() {
   setMessage(els.detailError, "");
-}
-
-/** Clears the notice of the dialog. */
-function clearDetailNotice() {
-  setMessage(els.detailNotice, "");
 }
 
 /**
@@ -2003,9 +2068,10 @@ function genreLabel(value) {
 }
 
 /**
- * Cover of the dialog (API-B07, AC-B05): the URL of the document or,
- * as a fallback, the one built by `openLibraryCoverUrl`. A broken cover
- * falls back to the placeholder of the stylesheet (D-B06).
+ * Cover of the dialog (API-B07, AC-B05): the local `coverUrl` (the
+ * external `https:` URL of REQ-CX04) has priority over the cover built
+ * by `openLibraryCoverUrl` (D-CX03). A broken cover falls back to the
+ * placeholder of the stylesheet (D-B06, UI-CX04).
  * @param {Record<string, unknown>} book
  */
 function renderDetailCover(book) {
@@ -2013,7 +2079,9 @@ function renderDetailCover(book) {
   if (!cover) return;
   const source = isPlainObject(book) ? book : {};
 
-  let url = typeof source.coverUrl === "string" ? source.coverUrl.trim() : "";
+  // The local field wins (D-CX03): `resolveCoverUrl` validates it and
+  // returns `null` when it is not a valid `https:` URL.
+  let url = resolveCoverUrl(source.coverUrl, null) ?? "";
   if (url === "") {
     const isbn = typeof source.isbn13 === "string" ? source.isbn13 : "";
     const fallback = openLibraryCoverUrl(null, isbn);
@@ -2024,15 +2092,91 @@ function renderDetailCover(book) {
     cover.removeAttribute("src");
     cover.setAttribute("alt", "");
     cover.setAttribute("data-missing", "true");
+    cover.classList.add(DETAIL_COVER_EMPTY_CLASS);
     setVisible(cover, false);
     return;
   }
 
   const title = typeof source.title === "string" ? source.title.trim() : "";
+  cover.classList.remove(DETAIL_COVER_EMPTY_CLASS);
   cover.setAttribute("src", url);
   cover.setAttribute("alt", title === "" ? "Portada" : `Portada de ${title}`);
   cover.removeAttribute("data-missing");
   setVisible(cover, true);
+}
+
+/**
+ * Live preview of the external cover URL (UI-CX05, REQ-CX04).
+ *
+ * The `src` is only written when the value is a valid `https:` URL
+ * (ALG-CX03-R1..R3): an invalid value is never previewed and never
+ * reaches the network (ALG-CX03-R4). A load error falls back to the
+ * sealed placeholder `.detail-cover--empty` (UI-CX04).
+ *
+ * @param {string} value Value of the cover URL input.
+ */
+function renderDetailCoverPreview(value) {
+  const preview = els.detailCoverPreview;
+  if (!preview) return;
+
+  const validation = validateCoverUrl(value);
+  if (!validation.ok) {
+    preview.removeAttribute("src");
+    preview.setAttribute("alt", "");
+    preview.classList.add(DETAIL_COVER_EMPTY_CLASS);
+    return;
+  }
+
+  preview.classList.remove(DETAIL_COVER_EMPTY_CLASS);
+  preview.setAttribute("src", validation.url.href);
+  preview.setAttribute("alt", "Vista previa de la portada");
+}
+
+/**
+ * Reads the external cover URL of the dialog (REQ-CX04, UI-CX05).
+ *
+ * The input arrives with T-CX-idx-02, so it can be missing: without it
+ * the book keeps its stored cover.
+ *
+ * An empty field means "no external cover URL": the cover is simply not
+ * part of the patch. A non-empty field is validated strictly: an invalid
+ * URL is never persisted (ALG-CX03-R4).
+ *
+ * @returns {{ ok: true, url: string }|{ ok: false, reason: string }|null}
+ *   `null` when the input does not exist or holds no value.
+ */
+function readDetailCoverUrl() {
+  const input = els.detailCoverUrl;
+  if (!input) return null;
+
+  const value = controlValue(input).trim();
+  if (value === "") return null;
+
+  const validation = validateCoverUrl(value);
+  if (!validation.ok) return { ok: false, reason: validation.reason };
+  return { ok: true, url: validation.url.href };
+}
+
+/**
+ * Fills the cover URL input of the dialog with the stored cover and
+ * paints its preview (REQ-CX04, UI-CX05).
+ *
+ * The input is only filled when it is empty: a value typed by the user
+ * is never discarded by a repaint of the dialog.
+ *
+ * @param {Record<string, unknown>} book
+ */
+function syncDetailCoverInput(book) {
+  const input = els.detailCoverUrl;
+  if (!input) return;
+
+  const source = isPlainObject(book) ? book : {};
+  const stored = typeof source.coverUrl === "string" ? source.coverUrl.trim() : "";
+
+  if (controlValue(input).trim() === "" && stored !== "") {
+    input.value = stored;
+  }
+  renderDetailCoverPreview(controlValue(input));
 }
 
 /**
@@ -2140,6 +2284,7 @@ function renderDetailMetadata(book) {
   }
 
   renderDetailCover(source);
+  syncDetailCoverInput(source);
 }
 
 /**
@@ -2432,7 +2577,7 @@ async function runDetailWrite(action, successMessage) {
   try {
     await action();
     clearDetailError();
-    if (successMessage) showDetailNotice(successMessage);
+    if (successMessage) showDetailStatus(successMessage, "success");
     return true;
   } catch (error) {
     showDetailError(detailErrorMessage(error, DETAIL_WRITE_ERROR_MESSAGE));
@@ -2632,6 +2777,15 @@ async function handleDetailSave() {
   const docId = detail.docId;
   if (docId === "") return;
 
+  // External cover URL (REQ-CX04, UI-CX05, ALG-CX03): the value is
+  // validated before anything is written. An invalid URL is never
+  // persisted (ALG-CX03-R4) and the reason is shown in the toast.
+  const cover = readDetailCoverUrl();
+  if (cover !== null && !cover.ok) {
+    showToast({ message: cover.reason, kind: "error" });
+    return;
+  }
+
   let rating = null;
   try {
     rating = parseUserRating(controlValue(els.detailUserRating));
@@ -2644,25 +2798,30 @@ async function handleDetailSave() {
   const tags = els.detailTags ? String(els.detailTags.value ?? "") : "";
   const spoilers = els.detailSpoilers ? els.detailSpoilers.checked === true : false;
 
+  /** @type {Record<string, unknown>} */
+  const patch = {
+    userRating: rating,
+    userReview: review,
+    tags,
+    hasSpoilers: spoilers,
+  };
+
+  // The cover URL only travels when the input exists (it arrives with
+  // T-CX-idx-02) and holds a valid value.
+  if (cover !== null) {
+    patch.coverUrl = cover.url;
+  }
+
   const ok = await runDetailWrite(async () => {
-    await updatePersonal(docId, {
-      userRating: rating,
-      userReview: review,
-      tags,
-      hasSpoilers: spoilers,
-    });
+    await updatePersonal(docId, patch);
   }, DETAIL_SAVE_SUCCESS_MESSAGE);
 
   if (!ok) return;
 
   clearDetailDirty();
   detail.spoilerRevealed = false;
-  patchDetailBook({
-    userRating: rating,
-    userReview: review,
-    tags,
-    hasSpoilers: spoilers,
-  });
+  patchDetailBook(patch);
+  if (cover !== null) renderDetailCover(detail.book ?? {});
   renderDetailSpoilerState();
 }
 
@@ -2683,7 +2842,7 @@ async function handleDetailRefresh() {
     (typeof source.googleBooksId === "string" && source.googleBooksId.trim() !== "");
   if (source.source === "manual" || !hasExternalSource) {
     clearDetailError();
-    showDetailNotice(DETAIL_MANUAL_REFRESH_MESSAGE);
+    showDetailStatus(DETAIL_MANUAL_REFRESH_MESSAGE, "info");
     return;
   }
 
@@ -2699,7 +2858,7 @@ async function handleDetailRefresh() {
     renderDetailMetadata(result.book);
     renderDetailTracking(result.book);
     clearDetailError();
-    showDetailNotice(DETAIL_REFRESH_SUCCESS_MESSAGE);
+    showDetailStatus(DETAIL_REFRESH_SUCCESS_MESSAGE, "success");
   } catch (error) {
     showDetailError(detailErrorMessage(error, DETAIL_REFRESH_ERROR_MESSAGE));
   } finally {
@@ -2733,7 +2892,7 @@ async function handleDetailDelete() {
   // The notes of the book are deleted with it (NFR-B06): the cache of
   // the session must not keep them (AC-B39).
   notesCache.delete(docId);
-  showStatusNotice(DETAIL_DELETE_SUCCESS_MESSAGE);
+  showDetailStatus(DETAIL_DELETE_SUCCESS_MESSAGE, "success");
   closeBookDetail();
 }
 
@@ -2846,8 +3005,8 @@ async function openBookDetail(item, mode, trigger) {
 
   ensureDetailMessageNodes();
   ensureDetailHintNode();
+  ensureDetailHeaderAddButton();
   clearDetailError();
-  clearDetailNotice();
   clearDetailDirty();
 
   // The notes block starts empty and is loaded lazily (ALG-B08, AC-B39).
@@ -2945,7 +3104,6 @@ function onDetailClosed() {
   const wasDirty = detail.dirty;
   detail = createDetailState();
   clearDetailError();
-  clearDetailNotice();
   clearDetailDirty();
   // The compact notice only belongs to a book that is not in the
   // library yet (UI-U03a).
@@ -2953,7 +3111,7 @@ function onDetailClosed() {
   // The notes of the closed book are released; the cache of the session
   // survives so reopening the same book issues no query (AC-B39).
   resetNotesBlock();
-  if (wasDirty) showStatusNotice(DETAIL_DISCARD_MESSAGE);
+  if (wasDirty) showDetailStatus(DETAIL_DISCARD_MESSAGE, "info");
   if (trigger && trigger.isConnected && typeof trigger.focus === "function") {
     trigger.focus();
   }
@@ -2966,10 +3124,10 @@ function onDetailClosed() {
 function setupDetailDialog() {
   ensureDetailMessageNodes();
   ensureDetailHintNode();
+  ensureDetailHeaderAddButton();
 
-  // The compact notice of the library is created by the view: its
-  // button adds the book with the default status of the module
-  // (UI-U03b, AC-U07).
+  // The button of the header adds the book with the default status of
+  // the module (UI-CX02, UI-U03b, AC-U07).
   if (els.detailAdd) {
     on(els.detailAdd, "click", () => {
       void handleDetailAdd();
@@ -3054,7 +3212,23 @@ function setupDetailDialog() {
       cover.removeAttribute("src");
       cover.setAttribute("data-missing", "true");
       cover.setAttribute("alt", "");
+      cover.classList.add(DETAIL_COVER_EMPTY_CLASS);
       setVisible(cover, false);
+    });
+  }
+  // The external cover URL (REQ-CX04, UI-CX05): the preview follows
+  // the input and never shows an invalid URL (ALG-CX03-R4).
+  if (els.detailCoverUrl) {
+    on(els.detailCoverUrl, "input", () => {
+      renderDetailCoverPreview(controlValue(els.detailCoverUrl));
+    });
+  }
+  if (els.detailCoverPreview) {
+    on(els.detailCoverPreview, "error", () => {
+      const preview = els.detailCoverPreview;
+      if (!preview) return;
+      preview.removeAttribute("src");
+      preview.classList.add(DETAIL_COVER_EMPTY_CLASS);
     });
   }
 
@@ -4304,6 +4478,9 @@ function setupLibraryControls() {
     on(els.libraryClear, "click", () => {
       resetLibraryControls();
       libraryFilters = { ...DEFAULT_LIBRARY_FILTERS };
+      // «Limpiar filtros» desactiva también el chip «Pendientes»
+      // (UI-CX06, AC-B26): solo se alterna cuando está activo.
+      if (getPendingFilter()) togglePendingFilter();
       renderLibrary();
     });
   }
@@ -4340,6 +4517,12 @@ function renderLibrary() {
     setMessage(els.libraryError, repositoryMessage(error, LIBRARY_ERROR_MESSAGE));
   }
 
+  // Chip «Pendientes» (UI-CX06, REQ-CX05, D-CX02): el filtro se compone
+  // con los filtros combinables mediante `isPending` (AND).
+  if (getPendingFilter()) {
+    filtered = filtered.filter((book) => isPending(CATALOG_SECTION, book));
+  }
+
   const sortKey = libraryFilters.sort || String(DEFAULT_SORT_KEY);
   let sorted = filtered;
   try {
@@ -4366,6 +4549,44 @@ function renderLibrary() {
     library.length === 0 ? EMPTY_LIBRARY_MESSAGE : NO_MATCHES_MESSAGE
   );
   setVisible(els.libraryEmpty, count === 0);
+}
+
+/* ------------------------------------------------------------------ */
+/* Pending filter chip (UI-CX06, REQ-CX05, D-CX02, T-CX-28)            */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Reflects the state of the «Pendientes» filter of `booksState.js` in
+ * the chip: `aria-pressed` shows whether the filter is active (UI-CX06).
+ */
+function syncPendingChip() {
+  const chip = els.pendingFilter;
+  if (!chip) return;
+  chip.setAttribute("aria-pressed", getPendingFilter() ? "true" : "false");
+}
+
+/**
+ * Wires the «Pendientes» chip of «Mi Biblioteca»: one tap toggles the
+ * filter of `booksState.js` (UI-CX06, REQ-CX05) and every change of
+ * that state re-renders the library (D-CX02).
+ *
+ * The subscription is disposed by `unmountBooks`.
+ */
+function setupPendingFilter() {
+  const chip = els.pendingFilter;
+  if (!chip) return;
+
+  on(chip, "click", () => {
+    togglePendingFilter();
+  });
+
+  const unsubscribe = subscribePendingFilter(() => {
+    syncPendingChip();
+    renderLibrary();
+  });
+  if (typeof unsubscribe === "function") cleanups.push(unsubscribe);
+
+  syncPendingChip();
 }
 
 /* ------------------------------------------------------------------ */
@@ -5508,6 +5729,7 @@ export function mountBooks() {
   setupTabs();
   setupCatalog();
   setupLibraryControls();
+  setupPendingFilter();
   setupCollections();
   setupManualForm();
   setupDetailDialog();
