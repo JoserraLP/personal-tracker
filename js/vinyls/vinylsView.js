@@ -69,20 +69,29 @@ import {
   DECADE_OPTIONS,
   NOTE_CATEGORY_LABELS,
   OWNERSHIP_LABELS,
+  SECTION,
   SORT_OPTIONS,
   VINYL_FORMAT_LABELS,
   addTracksFromText,
   computeVinylsStats,
   filterVinyls,
   findDuplicateVinyl,
+  isPending,
   parsePrice,
   parseReleaseYear,
   parseRpm,
   parseUserRating,
+  pendingFilter,
   sortVinyls,
+  subscribePendingFilter,
+  togglePendingFilter,
 } from "./vinylsState.js";
 
 import * as vinylsRepository from "./vinylsRepository.js";
+
+import { showToast } from "../ui/toast.js";
+
+import { validateCoverUrl, resolveCoverUrl } from "../ui/urlCover.js";
 
 /* ------------------------------------------------------------------ */
 /* Types                                                               */
@@ -251,6 +260,13 @@ const DISCOGS_WARNING_MESSAGE =
 
 /** Label of the add button of a catalog card (UI-V04). */
 const ADD_LABEL = "Añadir";
+
+/**
+ * Label of the «Añadir a biblioteca» button of the header of the
+ * detail (UI-CX02, REQ-CX02). The text is literal: it is the same
+ * label of the other sections.
+ */
+const DETAIL_ADD_LABEL = "Añadir a biblioteca";
 
 /** Label of the add button while the write is in flight. */
 const ADDING_LABEL = "Añadiendo…";
@@ -765,6 +781,21 @@ function createDetailState() {
 /** @type {ReturnType<typeof createDetailState>} */
 let detail = createDetailState();
 
+/**
+ * Release of the catalog that the detail shows and that is not in the
+ * collection yet: it is the item that the «Añadir a biblioteca»
+ * button of the header writes (UI-CX02). It is `null` when the detail
+ * shows a vinyl of the collection.
+ * @type {VinylCatalogItem|null}
+ */
+let detailAddItem = null;
+
+/** @type {boolean} */
+let detailAddMounted = false;
+
+/** `true` when the view created the button of the header (UI-CX02). */
+let detailAddCreated = false;
+
 /** Guard token of the detail loads (never reset). */
 let detailLoadToken = 0;
 
@@ -1162,6 +1193,13 @@ function cacheElements() {
   els.collectionEmpty = byId("vinyls-collection-empty");
   els.collectionError = byId("vinyls-collection-error");
 
+  // Chip «Pendientes» de «Mi Colección» (UI-CX06, REQ-CX05, D-CX01):
+  // it is located by its attribute, since `index.html` gives it no
+  // stable id, and it is the only chip of the vinyls section.
+  els.pendingFilterChip = els.root
+    ? els.root.querySelector('[data-pending-filter="vinyls"]')
+    : null;
+
   // Shelves (UI-V10, T-V12).
   els.collectionsForm = byId("vinyls-collections-form");
   els.collectionsName = byId("vinyls-collection-name");
@@ -1241,6 +1279,10 @@ function cacheElements() {
   // of `index.html` are never invented here).
   els.detailError = null;
   els.detailNotice = null;
+
+  // The «Añadir a biblioteca» button of the header (UI-CX02) is
+  // created by the view too: it lives in the header of the dialog.
+  els.detailAdd = null;
 
   // Editor (UI-V11): the manual add of T-V07 writes the basic
   // metadata; the tracklist and the cover file belong to T-V12.
@@ -1775,33 +1817,60 @@ function refreshCatalogAddButtons() {
  * AC-V09 (`ownershipStatus:"owned"`, `acquiredAt` today, `currency:
  * "EUR"`, …). The defaults belong to the repository (ALG-V12); the
  * view only triggers the write and reflects the result (AC-V38).
+ *
+ * The same handler serves the «Añadir» button of the catalog cards
+ * and the «Añadir a biblioteca» button of the detail (UI-CX02): the
+ * release is always resolved from the registry of the buttons.
+ *
  * @param {HTMLElement} button
+ * @param {Object} [options]
+ * @param {string} [options.idleLabel] Label of the button when it is
+ *   operative again.
+ * @param {string} [options.busyLabel] Label of the button while the
+ *   write is in flight.
+ * @param {(message: string) => void} [options.onError] Where the
+ *   error is written (the dialog uses its own inline error).
+ * @param {(docId: string) => void} [options.onSuccess] Called with the
+ *   id of the new document after a successful write.
+ * @returns {Promise<string>} Id of the document of the collection
+ *   ("" when the write failed).
  */
-async function handleAddToCollection(button) {
+async function handleAddToCollection(button, options = {}) {
   const item = catalogItems.get(button);
-  if (!item || !button) return;
+  if (!item || !button) return "";
+
+  const idleLabel =
+    typeof options.idleLabel === "string" ? options.idleLabel : ADD_LABEL;
+  const busyLabel =
+    typeof options.busyLabel === "string" ? options.busyLabel : ADDING_LABEL;
+  const reportError =
+    typeof options.onError === "function" ? options.onError : showAlertNotice;
 
   if (!addFromCatalog) {
-    showAlertNotice(REPOSITORY_UNAVAILABLE_MESSAGE);
-    return;
+    reportError(REPOSITORY_UNAVAILABLE_MESSAGE);
+    return "";
   }
 
   button.disabled = true;
-  setText(button, ADDING_LABEL);
+  setText(button, busyLabel);
 
   try {
     // The snapshot must be loaded before the add (D-V04, AC-V38):
     // the dedup runs against the complete collection, never against
     // an empty one.
     const snapshot = await ensureLibrarySnapshot();
-    await addFromCatalog(item, snapshot);
+    const docId = await addFromCatalog(item, snapshot);
     addedItems.push(item);
     showStatusNotice(ADD_SUCCESS_MESSAGE);
     refreshCatalogAddButtons();
+    const id = typeof docId === "string" ? docId : "";
+    if (typeof options.onSuccess === "function") options.onSuccess(id);
+    return id;
   } catch (error) {
-    showAlertNotice(ADD_ERROR_MESSAGE);
+    reportError(ADD_ERROR_MESSAGE);
     button.disabled = false;
-    setText(button, ADD_LABEL);
+    setText(button, idleLabel);
+    return "";
   }
 }
 
@@ -2027,6 +2096,16 @@ function closeManualEditor() {
  * @returns {{artist: string, title: string, releaseYear: number|null, label: string|null, catalogNumber: string|null, barcode: string|null, vinylFormat: string|null, rpm: number|null, country: string|null, genres: string[], coverUrl: string|null, coverDataUrl?: string, tracklist?: Array<{position: string|null, title: string, duration: string|null}>}}
  */
 function buildManualPayload() {
+  // The external cover URL is only persisted when it is a valid
+  // `https:` URL (UI-CX05, ALG-CX03-R1..R4): the normalized URL is
+  // stored and an invalid value is never written (ALG-CX03-R4).
+  const coverUrlValue = trimmedText(controlValue(els.editCoverUrl));
+  let coverUrl = null;
+  if (coverUrlValue !== "") {
+    const validation = validateCoverUrl(coverUrlValue);
+    if (validation.ok) coverUrl = validation.url.href;
+  }
+
   const payload = {
     artist: trimmedText(controlValue(els.editArtist)),
     title: trimmedText(controlValue(els.editTitle)),
@@ -2038,7 +2117,7 @@ function buildManualPayload() {
     rpm: parseRpm(controlValue(els.editRpm)),
     country: trimmedText(controlValue(els.editCountry)) || null,
     genres: splitList(controlValue(els.editGenres)),
-    coverUrl: trimmedText(controlValue(els.editCoverUrl)) || null,
+    coverUrl,
   };
 
   // The cover file is sent as a Data URL of at most 900 KB (AC-V40,
@@ -2330,13 +2409,20 @@ function renderCollection() {
   if (!els.collectionGrid) return;
 
   const filters = collectionFilters;
-  const filtered = filterVinyls(library, {
+  let filtered = filterVinyls(library, {
     query: filters.query,
     status: filters.status,
     vinylFormat: filters.vinylFormat,
     decadeId: filters.decadeId,
     collection: filters.collection,
   });
+
+  // Chip «Pendientes» (UI-CX06, REQ-CX05, D-CX02): the filter is
+  // composed with the combinable filters through `isPending` (AND).
+  if (pendingFilter) {
+    filtered = filtered.filter((item) => isPending(SECTION, item));
+  }
+
   const sorted = sortVinyls(filtered, filters.sort);
 
   setText(els.collectionCount, formatVinylCount(sorted.length));
@@ -2478,6 +2564,42 @@ function clearCollectionFilters() {
 }
 
 /**
+ * Reflects the state of the filter in the chip: `aria-pressed` shows
+ * whether the filter of pending items is active (UI-CX06, D-CX02).
+ * @returns {void}
+ */
+function syncPendingFilterChip() {
+  const chip = els.pendingFilterChip;
+  if (!chip) return;
+  chip.setAttribute("aria-pressed", pendingFilter ? "true" : "false");
+}
+
+/**
+ * Wires the «Pendientes» chip of «Mi Colección»: one tap toggles the
+ * filter of `vinylsState.js` (UI-CX06, REQ-CX05, D-CX02) and every
+ * change of that state repaints the collection.
+ *
+ * The subscription is disposed by `unmountVinyls`.
+ * @returns {void}
+ */
+function setupPendingFilter() {
+  const chip = els.pendingFilterChip;
+  if (!chip) return;
+
+  on(chip, "click", () => {
+    togglePendingFilter();
+  });
+
+  const unsubscribe = subscribePendingFilter(() => {
+    syncPendingFilterChip();
+    renderCollection();
+  });
+  if (typeof unsubscribe === "function") cleanups.push(unsubscribe);
+
+  syncPendingFilterChip();
+}
+
+/**
  * Wires the controls of «Mi Colección»: the instant search (300 ms
  * debounce), the combinable filters (state, format, decade and
  * shelf), the «Limpiar filtros» button and the seven sort keys
@@ -2537,8 +2659,10 @@ function setupCollectionControls() {
     renderCollection();
   });
 
-  // «Limpiar filtros» (UI-V05).
+  // «Limpiar filtros» (UI-V05). Clearing also deactivates the chip
+  // of pending items (UI-CX06, D-CX02), so no filter survives.
   on(els.collectionClear, "click", () => {
+    if (pendingFilter) togglePendingFilter();
     clearCollectionFilters();
   });
 
@@ -2685,6 +2809,130 @@ function showDetailNotice(message) {
 }
 
 /**
+ * The release of the catalog that the detail shows when it is not in
+ * the collection yet. Only the releases of the catalog can be added
+ * (`addFromCatalog` writes them).
+ * @param {Record<string, unknown>|null} source
+ * @returns {VinylCatalogItem|null}
+ */
+function catalogReleaseOf(source) {
+  if (!isPlainObject(source)) return null;
+  if (trimmedText(source.discogsReleaseId) !== "") return source;
+  if (trimmedText(source.mbid) !== "") return source;
+  return null;
+}
+
+/**
+ * Creates (once) the button «Añadir a biblioteca» of the header of
+ * the detail (UI-CX02, REQ-CX02): it is the first child of the
+ * header, next to the title, and it offers the release of the catalog
+ * that the detail shows.
+ *
+ * The button is only wired once and it is removed again on unmount,
+ * so the dialog never shows two of them.
+ *
+ * @returns {HTMLElement|null}
+ */
+function ensureDetailAddButton() {
+  if (!els.detailDialog) return null;
+
+  const header = els.detailDialog.querySelector(".vinyl-detail__header");
+
+  // The button of a previous mount is reused when it is still there
+  // (`index.html` may ship it too): the dialog never shows two.
+  let button = els.detailDialog.querySelector("#vinyl-detail-add");
+  if (!button) {
+    button = document.createElement("button");
+    button.id = "vinyl-detail-add";
+    button.type = "button";
+    button.className = "btn btn--secondary";
+    button.textContent = DETAIL_ADD_LABEL;
+    detailAddCreated = true;
+  }
+
+  // The button is the first child of the header (UI-CX02). When the
+  // header is missing, it is still the first child of the dialog.
+  const host = header || els.detailDialog;
+  if (host.firstChild !== button) {
+    host.insertBefore(button, host.firstChild);
+  }
+
+  if (!detailAddMounted) {
+    detailAddMounted = true;
+    on(button, "click", () => {
+      void handleDetailAdd();
+    });
+    cleanups.push(() => {
+      if (detailAddCreated && button.parentNode) {
+        button.parentNode.removeChild(button);
+      }
+      if (els.detailAdd === button) els.detailAdd = null;
+    });
+  }
+
+  els.detailAdd = button;
+  return button;
+}
+
+/**
+ * Shows the state of the button «Añadir a biblioteca»: it is only
+ * offered for a release of the catalog that is not in the collection
+ * yet (UI-CX02, AC-V38).
+ * @returns {void}
+ */
+function updateDetailAddButton() {
+  const button = ensureDetailAddButton();
+  if (!button) return;
+
+  const item = detailAddItem;
+  // A release that is already in the collection needs no button: it
+  // is the same rule of the catalog cards (AC-V38).
+  const canAdd = item !== null && !isInCollection(item);
+  setVisible(button, canAdd);
+  button.disabled = !canAdd;
+  setText(button, DETAIL_ADD_LABEL);
+}
+
+/**
+ * Adds the release of the detail to the collection (UI-CX02): the
+ * flow is the one of the «Añadir» button of the catalog cards, so
+ * there is a single write path and no duplicated handler.
+ *
+ * The success is shown with the shared toast (UI-CX03) and the
+ * detail is reopened with the document of the collection, so the
+ * tracking of the vinyl becomes operative.
+ *
+ * @returns {Promise<void>}
+ */
+async function handleDetailAdd() {
+  const button = els.detailAdd;
+  const item = detailAddItem;
+  if (!button || !item) return;
+  if (isInCollection(item)) return;
+
+  // The registry of the «Añadir» buttons is shared: the handler of
+  // the catalog cards resolves the release from it.
+  catalogItems.set(button, item);
+
+  await handleAddToCollection(button, {
+    idleLabel: DETAIL_ADD_LABEL,
+    busyLabel: ADDING_LABEL,
+    onError: (message) => {
+      showDetailError(message);
+    },
+    onSuccess: (docId) => {
+      showToast({ message: ADD_SUCCESS_MESSAGE, kind: "success" });
+      updateDetailAddButton();
+      // The release is a vinyl of the collection now: the detail is
+      // reopened with its document, so the tracking is operative.
+      if (docId !== "" && (ensureDetailCached || getVinyl)) {
+        void openDetail(docId, detail.source, detail.trigger);
+      }
+    },
+  });
+}
+
+/**
  * Paints the skeleton of the detail while its data is loaded (AC-V04).
  * @returns {void}
  */
@@ -2737,23 +2985,72 @@ function renderDetailMetadata(vinyl) {
   setText(els.detailArtist, artist);
   setText(els.detailYear, releaseYear);
 
-  // Cover (AC-V05): the CSS placeholder replaces the missing one and a
-  // broken cover never shows a broken icon.
-  const cover = trimmedText(source.coverDataUrl) || trimmedText(source.coverUrl);
+  // Cover (AC-V05, D-CX03, UI-CX05): the local field (`coverUrl`) is
+  // validated as an `https:` URL (ALG-CX03) and it has priority over
+  // the cover of the catalog (Discogs/CAA). A broken cover never shows
+  // a broken icon: the container is marked as empty (UI-CX04).
+  const localCover = resolveCoverUrl(source.coverUrl, null);
+  const rawCover = trimmedText(source.coverUrl);
+  const catalogCover = /^https?:\/\//i.test(rawCover) ? rawCover : "";
+  const cover =
+    trimmedText(source.coverDataUrl) || localCover || catalogCover;
   if (els.detailCover) {
+    const image = els.detailCover;
+    // The container of the cover is the ancestor `.detail-cover` when
+    // it exists and the image itself otherwise.
+    const container =
+      typeof image.closest === "function"
+        ? image.closest(".detail-cover") || image
+        : image;
+
+    // The sealed placeholder of an empty cover (UI-CX04).
+    const setCoverEmpty = (empty) => {
+      if (container.classList && typeof container.classList.add === "function") {
+        if (empty) container.classList.add("detail-cover--empty");
+        else container.classList.remove("detail-cover--empty");
+        return;
+      }
+      const current =
+        typeof container.getAttribute === "function"
+          ? String(container.getAttribute("class") || "")
+          : "";
+      const parts = current
+        .split(/\s+/)
+        .filter((part) => part !== "" && part !== "detail-cover--empty");
+      if (empty) parts.push("detail-cover--empty");
+      const value = parts.join(" ");
+      if (value === current) return;
+      if (typeof container.setAttribute === "function") {
+        container.setAttribute("class", value);
+      }
+      if (typeof container.className === "string") {
+        container.className = value;
+      }
+    };
+
     if (cover !== "") {
-      els.detailCover.setAttribute("src", cover);
-      els.detailCover.setAttribute(
+      image.setAttribute("src", cover);
+      image.setAttribute(
         "alt",
         title === "" ? "Portada del vinilo" : `Portada de ${title}`
       );
-      els.detailCover.removeAttribute("data-missing");
+      image.removeAttribute("data-missing");
+      // A cover that loads again leaves the empty placeholder.
+      setCoverEmpty(false);
     } else {
-      els.detailCover.removeAttribute("src");
-      els.detailCover.setAttribute("alt", "");
-      els.detailCover.setAttribute("data-missing", "true");
+      image.removeAttribute("src");
+      image.setAttribute("alt", "");
+      image.setAttribute("data-missing", "true");
     }
-    setVisible(els.detailCover, cover !== "");
+    setVisible(image, cover !== "");
+
+    // A cover that cannot be loaded marks its container as empty so
+    // the placeholder of the stylesheet replaces the broken image
+    // (UI-CX04).
+    image.onerror = () => {
+      image.setAttribute("data-missing", "true");
+      setCoverEmpty(true);
+    };
   }
 
   // «Sello: … · Cat. nº: …» is hidden when both are `null` (UI-V06).
@@ -3131,7 +3428,7 @@ function requestCloseDetail() {
     setText(els.detailDirtyWarning, DETAIL_DIRTY_MESSAGE);
     setVisible(els.detailDirtyWarning, true);
     if (!confirmAction(DETAIL_DISCARD_CONFIRM_MESSAGE, false)) return;
-    showDetailNotice(DETAIL_DISCARD_MESSAGE);
+    showToast({ message: DETAIL_DISCARD_MESSAGE, kind: "info" });
   }
   closeDetailDialog();
 }
@@ -3162,6 +3459,11 @@ async function openDetail(vinylId, source, trigger) {
   setDetailTrackingEnabled(false);
   openDetailDialog();
 
+  // The button «Añadir a biblioteca» belongs to the releases of the
+  // catalog that are not in the collection yet (UI-CX02).
+  detailAddItem = null;
+  updateDetailAddButton();
+
   if (id === "") {
     // A release of the catalog that is not in the collection yet: only
     // the metadata of the release is shown.
@@ -3177,7 +3479,11 @@ async function openDetail(vinylId, source, trigger) {
     // written: there is no document yet (UI-V09).
     renderTracklist(detail.source || {});
     setDetailTrackingEnabled(false);
-    showDetailNotice(DETAIL_NOT_IN_COLLECTION_MESSAGE);
+    // The release can be added to the collection from the header of
+    // the dialog (UI-CX02).
+    detailAddItem = catalogReleaseOf(detail.source);
+    updateDetailAddButton();
+    showToast({ message: DETAIL_NOT_IN_COLLECTION_MESSAGE, kind: "info" });
     focusDetail();
     return;
   }
@@ -3226,7 +3532,7 @@ async function openDetail(vinylId, source, trigger) {
   void loadDetailNotes(id);
 
   if (result && typeof result.notice === "string" && result.notice !== "") {
-    showDetailNotice(result.notice);
+    showToast({ message: result.notice, kind: "info" });
   }
 
   focusDetail();
@@ -3435,7 +3741,7 @@ async function handleDetailSave() {
     captureDetailBaseline();
     clearDetailDirty();
     showDetailError("");
-    showDetailNotice(DETAIL_SAVE_SUCCESS_MESSAGE);
+    showToast({ message: DETAIL_SAVE_SUCCESS_MESSAGE, kind: "success" });
   } catch (error) {
     showDetailError(DETAIL_WRITE_ERROR_MESSAGE);
   }
@@ -3464,11 +3770,11 @@ async function handleDetailRefresh() {
     detail.vinyl = vinyl;
     renderDetailMetadata(vinyl);
     if (typeof result.notice === "string" && result.notice !== "") {
-      showDetailNotice(result.notice);
+      showToast({ message: result.notice, kind: "info" });
     } else if (result.refreshed === true) {
-      showDetailNotice(DETAIL_REFRESH_SUCCESS_MESSAGE);
+      showToast({ message: DETAIL_REFRESH_SUCCESS_MESSAGE, kind: "success" });
     } else {
-      showDetailNotice(DETAIL_REFRESH_EMPTY_MESSAGE);
+      showToast({ message: DETAIL_REFRESH_EMPTY_MESSAGE, kind: "info" });
     }
     showDetailError("");
   } catch (error) {
@@ -3517,12 +3823,18 @@ function fillEditorFields(vinyl) {
   editorState.tracks = normalizeTrackEntries(source.tracklist).map(toEditorTrack);
   renderEditableTracks();
 
-  // The preview shows the cover of the vinyl (AC-V40). The Data URL is
-  // only sent when the user chooses a new file.
+  // The preview of the editor shows the cover of the vinyl (AC-V40).
+  // The Data URL is only sent when the user chooses a new file and the
+  // external URL is only previewed when it is a valid `https:` URL
+  // (UI-CX05, ALG-CX03-R4).
   editorState.coverDataUrl = null;
-  showCoverPreview(
-    trimmedText(source.coverUrl) || trimmedText(source.coverDataUrl)
-  );
+  const coverUrlValue = trimmedText(source.coverUrl);
+  let coverUrlPreview = "";
+  if (coverUrlValue !== "") {
+    const validation = validateCoverUrl(coverUrlValue);
+    if (validation.ok) coverUrlPreview = validation.url.href;
+  }
+  showCoverPreview(coverUrlPreview || trimmedText(source.coverDataUrl));
 }
 
 /**
@@ -3645,6 +3957,10 @@ async function handleDetailDelete() {
 function setupDetail() {
   ensureDetailMessageNodes();
 
+  // The button «Añadir a biblioteca» of the header (UI-CX02): it is
+  // created once per mount and removed again on unmount.
+  ensureDetailAddButton();
+
   // The Goldmine options of the block (AC-V13): «Sin especificar» is
   // always the first one.
   const conditionOptions = CONDITION_OPTIONS.slice().sort((a, b) => {
@@ -3731,6 +4047,11 @@ function setupDetail() {
   if (els.detailCover) {
     on(els.detailCover, "error", () => {
       els.detailCover.setAttribute("data-missing", "true");
+      // The handler of the render marks the container as empty
+      // (`.detail-cover--empty`, UI-CX04).
+      if (typeof els.detailCover.onerror === "function") {
+        els.detailCover.onerror();
+      }
     });
   }
 
@@ -5630,6 +5951,40 @@ function showCoverPreview(url) {
 }
 
 /**
+ * Validates the external cover URL of the editor while it is written
+ * (UI-CX05, REQ-CX04, ALG-CX03-R1..R4).
+ *
+ * - An empty field clears the preview (the stored cover is kept).
+ * - A valid `https:` URL is previewed at once with its normalized
+ *   form (`url.href`).
+ * - An invalid URL is reported with the shared toast and it is never
+ *   previewed nor persisted (ALG-CX03-R4).
+ *
+ * @returns {void}
+ */
+function handleCoverUrlInput() {
+  const value = trimmedText(controlValue(els.editCoverUrl));
+
+  if (value === "") {
+    if (editorState.coverDataUrl === null) showCoverPreview("");
+    return;
+  }
+
+  const validation = validateCoverUrl(value);
+  if (!validation.ok) {
+    // The invalid value is not previewed: the preview is cleared and
+    // the reason is shown in the shared toast (ALG-CX03-R4).
+    showToast({ message: validation.reason, kind: "error" });
+    if (editorState.coverDataUrl === null) showCoverPreview("");
+    return;
+  }
+
+  if (editorState.coverDataUrl === null) {
+    showCoverPreview(validation.url.href);
+  }
+}
+
+/**
  * Releases the object URL of the live preview (ALG-V13).
  * @returns {void}
  */
@@ -5761,10 +6116,14 @@ function setupEditor() {
     });
   }
   if (els.editCoverUrl) {
+    // The external cover URL is validated while it is written
+    // (UI-CX05, ALG-CX03-R4): an invalid value is never previewed
+    // nor persisted.
     on(els.editCoverUrl, "input", () => {
-      if (editorState.coverDataUrl === null) {
-        showCoverPreview(trimmedText(controlValue(els.editCoverUrl)));
-      }
+      handleCoverUrlInput();
+    });
+    on(els.editCoverUrl, "change", () => {
+      handleCoverUrlInput();
     });
   }
   if (els.editTracksApply) {
@@ -5809,6 +6168,11 @@ export function mountVinyls() {
   shelves = [];
   collectionsState = createCollectionsState();
   editorState = createEditorState();
+  // The button «Añadir a biblioteca» of the header is created again
+  // by the next mount (UI-CX02).
+  detailAddItem = null;
+  detailAddMounted = false;
+  detailAddCreated = false;
   // The guard tokens are never reset: bumping them invalidates the
   // requests still in flight from a previous mount.
   invalidateCatalogRequests();
@@ -5821,6 +6185,7 @@ export function mountVinyls() {
   setupCollections();
   setupEditor();
   setupCollectionControls();
+  setupPendingFilter();
   setupDetail();
 
   subscribeToLibrary();
@@ -5895,6 +6260,13 @@ export function unmountVinyls() {
   detail = createDetailState();
   detailTrigger = null;
   detailLoadToken += 1;
+  // The button «Añadir a biblioteca» is removed by its own cleanup
+  // (the one of `cleanups`): its state is reset here, so the next
+  // mount creates it again (UI-CX02).
+  detailAddItem = null;
+  detailAddMounted = false;
+  detailAddCreated = false;
+  els.detailAdd = null;
   // The notes of the detail are reset, so the next mount never shows
   // the notes of another vinyl.
   resetNotes();

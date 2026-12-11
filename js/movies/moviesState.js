@@ -10,6 +10,8 @@
 //   - ALG-M04: `parseUserRating` valida la nota personal.
 //   - UI-M09: `STATUS_LABELS` traduce los estados internos al español.
 //   - D-M08: `TMDB_GENRES_ES` es el diccionario estático de géneros.
+//   - ALG-CX02: `isPending` (predicado de pendiente por sección) y
+//     D-CX02: `pendingFilter` / `togglePendingFilter` (REQ-CX05).
 //
 // También exporta las opciones de pestañas y el estado inicial de los
 // filtros de «Mi biblioteca» (UI-M01, UI-M05).
@@ -757,5 +759,153 @@ export function createMoviesState(overrides = {}) {
   return {
     activeTab,
     libraryFilters: createLibraryFilters(input.libraryFilters),
+  };
+}
+
+// -------------------------------------------------------------
+// REQ-CX05 / ALG-CX02 / D-CX02 — Filtro «Pendientes» de la sección
+//
+// El chip «Pendientes» (UI-CX06) alterna un filtro booleano que vive
+// en este módulo: es la única fuente de verdad (D-CX02). La vista
+// lee el estado al pintar y llama a `togglePendingFilter()` al
+// pulsar; nada aquí toca el DOM ni escribe en Firestore.
+//
+// En `movies` un item está pendiente cuando su estado es
+// `"watchlist"` (ALG-CX02).
+// -------------------------------------------------------------
+
+/** Sección de catálogo que describe este módulo (ALG-CX02). */
+export const CATALOG_SECTION = "movies";
+
+/**
+ * Estados que cuentan como «pendiente» en cada sección (ALG-CX02,
+ * D-CX04). La tabla vive en el módulo para que el predicado tenga
+ * siempre la misma firma, sea cual sea la sección que se le pida:
+ *
+ * - `movies` y `series`: `"watchlist"`.
+ * - `games`: `"backlog"`.
+ * - `books`: `"to_read"`.
+ * - `vinyls`: `"wishlist"` o `"ordered"` (D-CX04; no existe un
+ *   estado nuevo `"pending"` en vinilos).
+ * - `wishlist`: `"pending"`.
+ */
+export const PENDING_STATUSES = Object.freeze({
+  movies: Object.freeze(["watchlist"]),
+  series: Object.freeze(["watchlist"]),
+  games: Object.freeze(["backlog"]),
+  books: Object.freeze(["to_read"]),
+  vinyls: Object.freeze(["wishlist", "ordered"]),
+  wishlist: Object.freeze(["pending"]),
+});
+
+/**
+ * Predicado unificado de pendiente (ALG-CX02, AC-CX06).
+ *
+ * `true` si el item está pendiente en la sección dada:
+ *
+ * - `movies` / `series`: `item.status === "watchlist"`.
+ * - `games`: `item.status === "backlog"`.
+ * - `books`: `item.status === "to_read"`.
+ * - `vinyls`: `item.status` es `"wishlist"` o `"ordered"` (D-CX04).
+ * - `wishlist`: `item.status === "pending"`.
+ *
+ * Es una función pura: no muta el item, no toca el DOM y no escribe
+ * en Firestore. Una sección desconocida, un item que no es un objeto
+ * o un item sin `status` no cuentan como pendiente.
+ *
+ * @param {string} section Sección del catálogo (`"movies"`, ...).
+ * @param {Record<string, unknown>|null|undefined} item Item de la sección.
+ * @returns {boolean}
+ */
+export function isPending(section, item) {
+  if (!Object.prototype.hasOwnProperty.call(PENDING_STATUSES, section)) {
+    return false;
+  }
+
+  if (!isPlainObject(item)) return false;
+
+  const status = typeof item.status === "string" ? item.status.trim() : "";
+  if (status === "") return false;
+
+  return PENDING_STATUSES[section].includes(status);
+}
+
+/**
+ * Estado del chip «Pendientes» de la sección (D-CX02). Es la única
+ * fuente de verdad: lo exporta el módulo como binding vivo, de modo
+ * que quien lo importe siempre lee el valor actual.
+ */
+export let pendingFilter = false;
+
+/** Suscriptores al cambio del chip «Pendientes» (D-CX02). */
+const pendingFilterListeners = new Set();
+
+/**
+ * Lee el estado actual del filtro «Pendientes» (D-CX02).
+ *
+ * @returns {boolean}
+ */
+export function getPendingFilter() {
+  return pendingFilter;
+}
+
+/**
+ * Fija el estado del filtro «Pendientes» (D-CX02).
+ *
+ * Solo cambia el estado del módulo y notifica a los suscriptores;
+ * no toca el DOM ni escribe en Firestore. Si el valor no cambia, no
+ * se notifica a nadie.
+ *
+ * @param {boolean} value Valor a fijar.
+ * @returns {boolean} El valor efectivo del filtro.
+ */
+export function setPendingFilter(value) {
+  const next = value === true;
+  if (next === pendingFilter) return pendingFilter;
+
+  pendingFilter = next;
+
+  for (const listener of [...pendingFilterListeners]) {
+    try {
+      listener(pendingFilter);
+    } catch {
+      // Un suscriptor con error no deja el filtro a medias.
+    }
+  }
+
+  return pendingFilter;
+}
+
+/**
+ * Alterna el filtro «Pendientes» de un solo toque (REQ-CX05,
+ * UI-CX06, D-CX02, AC-CX06).
+ *
+ * @returns {boolean} El nuevo valor del filtro.
+ */
+export function togglePendingFilter() {
+  return setPendingFilter(!pendingFilter);
+}
+
+/**
+ * Suscribe una función al cambio del filtro «Pendientes» (D-CX02).
+ *
+ * El callback se invoca con el nuevo valor cada vez que el filtro
+ * cambia (no al suscribirse: el valor actual se lee con
+ * `getPendingFilter()`). Devuelve la función que cancela la
+ * suscripción, para que la vista la llame al desmontarse.
+ *
+ * @param {(active: boolean) => void} listener Suscriptor del cambio.
+ * @returns {() => void} Función para cancelar la suscripción.
+ * @throws {TypeError} Si el suscriptor no es una función.
+ */
+export function subscribePendingFilter(listener) {
+  if (typeof listener !== "function") {
+    throw new TypeError("El suscriptor del filtro «Pendientes» no es válido.");
+  }
+
+  pendingFilterListeners.add(listener);
+
+  return () => {
+    pendingFilterListeners.delete(listener);
   };
 }

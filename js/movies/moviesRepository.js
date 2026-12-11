@@ -72,6 +72,9 @@ const MAX_COLLECTION_DESCRIPTION = 300;
 const MIN_RELEASE_YEAR = 1870;
 const MAX_RELEASE_YEAR = 2100;
 const MAX_ID_LENGTH = 1500;
+/** Longitud máxima de la portada externa (REQ-CX04, D-CX03, ALG-CX03-R3). */
+const MAX_COVER_URL_LENGTH = 1000;
+const HTTPS_PREFIX = "https://";
 
 // Firestore limita cada lote a 500 operaciones; se deja margen para
 // que la primera batch incluya también el borrado de la colección.
@@ -322,6 +325,62 @@ function normalizeOptionalText(value, maxLength, message) {
   if (text === "") return null;
   if (text.length > maxLength) {
     throw new MoviesRepositoryError("VALIDATION", message);
+  }
+  return text;
+}
+
+/**
+ * Portada externa opcional (REQ-CX04, D-CX03).
+ *
+ * - Solo se admite `https://` (nunca `http:`, `javascript:` ni `data:`).
+ * - `null`, `undefined` o cadena vacía borran el campo (AC-CX04).
+ * - Cualquier otro valor no válido se rechaza sin escribir
+ *   (ALG-CX03-R4) y deja intacto el `posterPath` de TMDB.
+ *
+ * @param {unknown} value
+ * @returns {string|null}
+ */
+function normalizePosterUrl(value) {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== "string") {
+    throw new MoviesRepositoryError(
+      "VALIDATION",
+      "La URL de portada no es válida. Debe ser un enlace https://."
+    );
+  }
+
+  const text = value.trim();
+  if (text === "") return null;
+
+  const schemeNormalized = text.replace(/^https:\/\//i, HTTPS_PREFIX);
+  if (
+    !schemeNormalized.startsWith(HTTPS_PREFIX) ||
+    schemeNormalized.length === HTTPS_PREFIX.length ||
+    schemeNormalized.length > MAX_COVER_URL_LENGTH
+  ) {
+    throw new MoviesRepositoryError(
+      "VALIDATION",
+      "La URL de portada no es válida. Debe ser un enlace https://."
+    );
+  }
+  return schemeNormalized;
+}
+
+/**
+ * Portada externa ya guardada (REQ-CX04, D-CX03, T-CX-12).
+ *
+ * Camino de lectura: solo rehidrata la portada que la UI guardó con
+ * `normalizePosterUrl`. Cualquier valor que no sea una cadena `https://`
+ * dentro del límite se trata como ausente, sin romper la biblioteca.
+ *
+ * @param {unknown} value
+ * @returns {string|null}
+ */
+function readStoredPosterUrl(value) {
+  if (typeof value !== "string") return null;
+  const text = value.trim();
+  if (!text.startsWith(HTTPS_PREFIX) || text.length > MAX_COVER_URL_LENGTH) {
+    return null;
   }
   return text;
 }
@@ -772,6 +831,7 @@ function normalizeMovie(id, data) {
     originalTitle:
       typeof data.originalTitle === "string" ? data.originalTitle : "",
     posterPath: normalizeTmdbPath(data.posterPath),
+    posterUrl: readStoredPosterUrl(data.posterUrl),
     backdropPath: normalizeTmdbPath(data.backdropPath),
     releaseDate,
     releaseYear:
@@ -1476,10 +1536,11 @@ export async function setFavorite(movieId, isFavorite) {
 
 /**
  * Guarda la parte personal que exige «Guardar» en la ficha
- * (D-M09): nota, reseña, etiquetas y spoilers.
+ * (D-M09): nota, reseña, etiquetas y spoilers. Acepta además, de forma
+ * opcional, la portada externa `posterUrl` (REQ-CX04, D-CX03).
  *
  * @param {string} movieId
- * @param {{ userRating?: number|null, userReview?: string|null, tags?: string[], hasSpoilers?: boolean }} fields
+ * @param {{ userRating?: number|null, userReview?: string|null, tags?: string[], hasSpoilers?: boolean, posterUrl?: string|null }} fields
  * @returns {Promise<string>}
  */
 export async function updatePersonal(movieId, fields) {
@@ -1510,6 +1571,11 @@ export async function updatePersonal(movieId, fields) {
       input.hasSpoilers,
       "El aviso de spoilers no es válido."
     );
+  }
+  // Portada externa opcional (REQ-CX04, D-CX03): solo si la clave existe,
+  // para no sobrescribir la guardada desde formularios que no la envían.
+  if (hasOwn(input, "posterUrl")) {
+    patch.posterUrl = normalizePosterUrl(input.posterUrl);
   }
 
   if (Object.keys(patch).length === 0) {

@@ -132,6 +132,9 @@ const MAX_TITLE = 200;
 const MAX_OVERVIEW = 2000;
 const MAX_REVIEW = 2000;
 const MAX_URL = 1000;
+/** Portada externa opcional (REQ-CX04, D-CX03): solo enlaces `https://`. */
+const MAX_COVER_URL_LENGTH = 1000;
+const HTTPS_PREFIX = "https://";
 const MAX_PLATFORMS = 20;
 const MAX_PLATFORM_NAME = 80;
 const MAX_GENRES = 10;
@@ -341,6 +344,62 @@ function cleanTextOrNull(value, maxLength) {
 
 function cleanUrlOrNull(value) {
   return cleanTextOrNull(value, MAX_URL);
+}
+
+/**
+ * Portada externa opcional (REQ-CX04, D-CX03).
+ *
+ * - Solo se admite `https://` (nunca `http:`, `javascript:` ni `data:`).
+ * - `null`, `undefined` o cadena vacía borran el campo.
+ * - Cualquier otro valor no válido se rechaza sin escribir y deja
+ *   intacta la portada de RAWG/Steam (`coverUrl`).
+ *
+ * @param {unknown} value
+ * @returns {string|null}
+ */
+function normalizePosterUrl(value) {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== "string") {
+    throw new GamesRepositoryError(
+      "VALIDATION",
+      "La URL de portada no es válida. Debe ser un enlace https://."
+    );
+  }
+
+  const text = value.trim();
+  if (text === "") return null;
+
+  const schemeNormalized = text.replace(/^https:\/\//i, HTTPS_PREFIX);
+  if (
+    !schemeNormalized.startsWith(HTTPS_PREFIX) ||
+    schemeNormalized.length === HTTPS_PREFIX.length ||
+    schemeNormalized.length > MAX_COVER_URL_LENGTH
+  ) {
+    throw new GamesRepositoryError(
+      "VALIDATION",
+      "La URL de portada no es válida. Debe ser un enlace https://."
+    );
+  }
+  return schemeNormalized;
+}
+
+/**
+ * Portada externa ya guardada (REQ-CX04, D-CX03).
+ *
+ * Camino de lectura: solo rehidrata la portada escrita con
+ * `normalizePosterUrl`. Cualquier otro valor se trata como ausente,
+ * sin romper la biblioteca.
+ *
+ * @param {unknown} value
+ * @returns {string|null}
+ */
+function readStoredPosterUrl(value) {
+  if (typeof value !== "string") return null;
+  const text = value.trim();
+  if (!text.startsWith(HTTPS_PREFIX) || text.length > MAX_COVER_URL_LENGTH) {
+    return null;
+  }
+  return text;
 }
 
 function normalizeOptionalText(value, maxLength, message) {
@@ -865,7 +924,12 @@ async function commitOperations(operations, chunkSize, finalOperations = []) {
 // -------------------------------------------------------------
 
 function normalizeGame(id, data) {
-  return { ...normalizeGameDoc(data), id, gameId: id };
+  return {
+    ...normalizeGameDoc(data),
+    id,
+    gameId: id,
+    posterUrl: readStoredPosterUrl(data.posterUrl),
+  };
 }
 
 function normalizeDlc(id, data) {
@@ -1916,10 +1980,11 @@ export async function setPlaytime(gameId, hours) {
 
 /**
  * Saves the personal block behind the «Guardar» button (D-G13):
- * rating, review, tags and spoilers.
+ * rating, review, tags and spoilers. Accepts, optionally, the external
+ * cover `posterUrl` (REQ-CX04, D-CX03).
  *
  * @param {string} gameId
- * @param {{ userRating?: number|string|null, userReview?: string|null, tags?: string[], hasSpoilers?: boolean }} fields
+ * @param {{ userRating?: number|string|null, userReview?: string|null, tags?: string[], hasSpoilers?: boolean, posterUrl?: string|null }} fields
  * @returns {Promise<string>}
  */
 export async function updatePersonal(gameId, fields) {
@@ -1952,6 +2017,11 @@ export async function updatePersonal(gameId, fields) {
       input.hasSpoilers,
       "El aviso de spoilers no es válido."
     );
+  }
+  // Portada externa opcional (REQ-CX04, D-CX03): solo si la clave existe,
+  // para no sobrescribir la guardada desde formularios que no la envían.
+  if (hasOwn(input, "posterUrl")) {
+    patch.posterUrl = normalizePosterUrl(input.posterUrl);
   }
 
   if (Object.keys(patch).length === 0) {

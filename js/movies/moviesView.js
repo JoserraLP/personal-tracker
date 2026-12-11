@@ -59,12 +59,25 @@
 //
 // Tarea completada en este mismo módulo:
 //   - T-M10 (UI-M07): panel «Mis colecciones».
+//   - T-CX-25 (REQ-CX05, UI-CX06, D-CX02): chip «Pendientes» de la
+//     barra de filtros de «Mi biblioteca»: el clic alterna el estado
+//     del módulo (`togglePendingFilter`) y la vista se suscribe a él
+//     (`subscribePendingFilter`) para re-pintar el listado y
+//     sincronizar `aria-pressed`. El estado vive en `moviesState.js`:
+//     aquí no se duplica ni se reinicia.
+//   - T-CX-12 (REQ-CX04, UI-CX05, D-CX03): portada externa por URL
+//     (`posterUrl`) en la ficha de películas: validación con
+//     `validateCoverUrl` (`js/ui/urlCover.js`), vista previa y
+//     `onerror` con el placeholder sellado `.detail-cover--empty`
+//     (UI-CX04). La resolución de imagen prioriza el campo local y
+//     cae a `posterPath` de TMDB.
 //
 // Todos los textos visibles están en español (es-ES) y el fichero va
 // en UTF-8 sin BOM (NFR-M03).
 // =============================================================
 
 import {
+  CATALOG_SECTION,
   DEFAULT_SORT_KEY,
   DEFAULT_TAB,
   LIBRARY_STATUS_OPTIONS,
@@ -79,9 +92,13 @@ import {
   createLibraryFilters,
   createMoviesState,
   filterMovies,
+  getPendingFilter,
   hasActiveLibraryFilters,
+  isPending,
   parseUserRating,
   sortMovies,
+  subscribePendingFilter,
+  togglePendingFilter,
 } from "./moviesState.js";
 
 import {
@@ -115,6 +132,9 @@ import {
   searchMovies,
   trailerUrl,
 } from "./tmdbClient.js";
+
+import { showToast } from "../ui/toast.js";
+import { resolveCoverUrl, validateCoverUrl } from "../ui/urlCover.js";
 
 // -------------------------------------------------------------
 // Constantes de la vista
@@ -215,6 +235,13 @@ const CATALOG_LISTS = Object.freeze([
     fetcher: fetchUpcoming,
   }),
 ]);
+
+/**
+ * Clase CSS del placeholder sellado de portada (UI-CX04). La estructura
+ * `.detail-cover` llega con T-CX-idx-04; mientras tanto, aplicarla es
+ * inocuo y deja el fallback preparado.
+ */
+const DETAIL_COVER_EMPTY_CLASS = "detail-cover--empty";
 
 /** Póster de reserva cuando la película no tiene `posterPath` (AC-M05). */
 const POSTER_PLACEHOLDER =
@@ -530,6 +557,8 @@ const tabListeners = new Map();
  * @property {string} userReview Texto escrito en la reseña.
  * @property {string} tags Texto escrito en el campo de etiquetas.
  * @property {boolean} hasSpoilers Estado de la casilla de spoilers.
+ * @property {string} posterUrl URL de portada externa escrita en el
+ *   campo (UI-CX05, D-CX03).
  */
 
 /**
@@ -557,7 +586,13 @@ function createDetailState() {
     tmdbId: null,
     inLibrary: false,
     movie: null,
-    saved: { userRating: "", userReview: "", tags: "", hasSpoilers: false },
+    saved: {
+      userRating: "",
+      userReview: "",
+      tags: "",
+      hasSpoilers: false,
+      posterUrl: "",
+    },
     spoilerRevealed: false,
     busy: false,
     trigger: null,
@@ -567,12 +602,6 @@ function createDetailState() {
 
 /** Estado vivo de la ficha. */
 let detailState = createDetailState();
-
-/** Nodo de error creado dentro del diálogo (role="alert"). */
-let detailErrorNode = null;
-
-/** Nodo de aviso creado dentro del diálogo (role="status"). */
-let detailStatusNode = null;
 
 /** Aviso de la ficha cuando la película no está en la biblioteca. */
 let detailHintNode = null;
@@ -689,6 +718,13 @@ function collectDom() {
     catalogGrids[list.key] = byId(list.gridId);
   }
 
+  // Chip «Pendientes» de la sección (UI-CX06, D-CX01): se localiza
+  // por su atributo `data-pending-filter` dentro de la sección de
+  // películas, para no confundirse con los chips de las demás secciones.
+  const pendingChip = byId("movies-section")?.querySelector(
+    '[data-pending-filter="movies"]'
+  );
+
   return {
     section: byId("movies-section"),
     tabs,
@@ -717,6 +753,7 @@ function collectDom() {
       error: byId("movies-library-error"),
       grid: byId("movies-library-grid"),
       empty: byId("movies-library-empty"),
+      pending: pendingChip instanceof HTMLElement ? pendingChip : null,
     },
     collections: {
       form: byId("movies-collections-form"),
@@ -760,6 +797,12 @@ function collectDom() {
       spoilerWarning: byId("movie-detail-spoiler-warning"),
       spoilerReveal: byId("movie-detail-spoiler-reveal"),
       tags: byId("movie-detail-tags"),
+      // Portada externa por URL (REQ-CX04, UI-CX05): el input llega en
+      // T-CX-idx-02, así que la referencia puede ser `null` y todo el
+      // cableado debe tolerarlo.
+      coverUrl: byId("movie-detail-cover-url"),
+      coverPreview: byId("movie-detail-cover-preview"),
+      cover: byId("movie-detail-cover"),
       collections: byId("movie-detail-collections"),
       save: byId("movie-detail-save"),
       refresh: byId("movie-detail-refresh"),
@@ -1575,14 +1618,20 @@ function readLibraryFilters() {
  *
  * El origen es el snapshot que devuelve el servidor con los filtros
  * de servidor aplicados; el filtrado en cliente se mantiene para la
- * búsqueda y el rango de nota.
+ * búsqueda y el rango de nota. El filtro «Pendientes» del chip se
+ * compone aquí como un filtro más (REQ-CX05, D-CX02).
  */
 function renderLibrary() {
   const grid = dom?.library?.grid;
-  const movies = filterMovies(state.libraryFiltered, state.libraryFilters);
+  const movies = filterLibraryItems(state.libraryFiltered);
   const sorted = sortMovies(movies, state.libraryFilters.sort);
 
   renderCards(grid, sorted, "library");
+
+  // `aria-pressed` del chip «Pendientes» siempre refleja el estado
+  // del módulo, también en los repintados que no vienen del chip
+  // (UI-CX06, D-CX02).
+  syncPendingChip();
 
   // Contador «N películas» (UI-M05).
   const count = dom?.library?.count;
@@ -1660,6 +1709,75 @@ function onLibrarySearchInput() {
     librarySearchTimer = null;
     applyLibraryFilters();
   }, SEARCH_DEBOUNCE_MS);
+}
+
+// -------------------------------------------------------------
+// Chip «Pendientes» (REQ-CX05, UI-CX06, D-CX02, ALG-CX02)
+//
+// El estado del chip vive en `moviesState.js` (única fuente de
+// verdad). La vista solo hace tres cosas:
+//   1. Al pulsar el chip, alterna el estado del módulo.
+//   2. Se suscribe al cambio para re-pintar el listado de la
+//      biblioteca y sincronizar `aria-pressed`.
+//   3. Al desmontar, cancela la suscripción y retira la escucha.
+//
+// El filtro «Pendientes» se compone con AND sobre el pipeline de
+// filtros de la biblioteca: se aplica después de `filterMovies`.
+// -------------------------------------------------------------
+
+/** Baja de la suscripción al filtro «Pendientes» del módulo (D-CX02). */
+let pendingUnsubscribe = null;
+
+/**
+ * Sincroniza `aria-pressed` del chip «Pendientes» con el estado del
+ * módulo (UI-CX06, D-CX02). El DOM solo refleja el estado: no lo
+ * guarda.
+ *
+ * @returns {void}
+ */
+function syncPendingChip() {
+  const chip = dom?.library?.pending;
+  if (!chip) return;
+  chip.setAttribute("aria-pressed", getPendingFilter() ? "true" : "false");
+}
+
+/**
+ * Pipeline de filtros de la biblioteca: los filtros de cliente
+ * (`filterMovies`, ALG-M02) y, cuando está activo, el filtro
+ * «Pendientes» del módulo de estado (REQ-CX05, ALG-CX02, D-CX02).
+ *
+ * Ambos se combinan con AND, como el resto de filtros.
+ *
+ * @param {Array<Record<string, unknown>>} movies
+ * @returns {Array<Record<string, unknown>>}
+ */
+function filterLibraryItems(movies) {
+  const filtered = filterMovies(movies, state.libraryFilters);
+  if (!getPendingFilter()) return filtered;
+  return filtered.filter((movie) => isPending(CATALOG_SECTION, movie));
+}
+
+/**
+ * Pulsación del chip «Pendientes»: alterna el estado del módulo. El
+ * repintado llega por la suscripción (D-CX02).
+ *
+ * @returns {void}
+ */
+function onPendingChipClick() {
+  togglePendingFilter();
+}
+
+/**
+ * Cambio del filtro «Pendientes»: se sincroniza `aria-pressed` y se
+ * re-pinta el listado de la biblioteca (UI-CX06, D-CX02).
+ *
+ * @param {boolean} _active Nuevo valor del filtro (el estado se lee
+ *   del módulo, que es la única fuente de verdad).
+ * @returns {void}
+ */
+function onPendingFilterChange(_active) {
+  syncPendingChip();
+  renderLibrary();
 }
 
 // -------------------------------------------------------------
@@ -1742,7 +1860,7 @@ function syncLibraryCard(docId, isFavorite) {
     updateFavoriteButton(button, isFavorite);
   }
 
-  const stillVisible = filterMovies([movie], state.libraryFilters).length > 0;
+  const stillVisible = filterLibraryItems([movie]).length > 0;
   if (!stillVisible) {
     renderLibrary();
     return null;
@@ -2398,56 +2516,11 @@ function setTmdbWarning(message) {
 }
 
 /**
- * Crea (una sola vez) el nodo de error del diálogo.
- *
- * @returns {HTMLElement|null}
- */
-function ensureDetailErrorNode() {
-  if (detailErrorNode && detailErrorNode.isConnected) return detailErrorNode;
-
-  const dialog = dom?.detail?.dialog;
-  if (!dialog) return null;
-
-  const node = document.createElement("p");
-  node.className = "movies-message movies-message--error";
-  node.setAttribute("role", "alert");
-  node.hidden = true;
-
-  const body = dialog.querySelector(".movie-detail__body");
-  if (body) body.prepend(node);
-
-  detailErrorNode = node;
-  return node;
-}
-
-/**
- * Crea (una sola vez) el nodo de aviso del diálogo.
- *
- * @returns {HTMLElement|null}
- */
-function ensureDetailStatusNode() {
-  if (detailStatusNode && detailStatusNode.isConnected) return detailStatusNode;
-
-  const dialog = dom?.detail?.dialog;
-  if (!dialog) return null;
-
-  const node = document.createElement("p");
-  node.className = "movies-message";
-  node.setAttribute("role", "status");
-  node.hidden = true;
-
-  const body = dialog.querySelector(".movie-detail__body");
-  if (body) body.prepend(node);
-
-  detailStatusNode = node;
-  return node;
-}
-
-/**
- * Crea (una sola vez) el nodo de aviso del diálogo cuando la película
- * no está en la biblioteca: el bloque «seguimiento» queda deshabilitado
- * y se explica por qué (UI-M06). El aviso es compacto (badge sutil) y
- * lleva consigo el botón «Añadir a biblioteca» (UI-U03a, UI-U03b).
+ * Crea (una sola vez) el aviso de la ficha cuando la película no está
+ * en la biblioteca: el bloque «seguimiento» queda deshabilitado y se
+ * explica por qué (UI-M06). El aviso es compacto (badge sutil). El
+ * botón «Añadir a biblioteca» vive ahora en la cabecera del diálogo
+ * (`ensureDetailHeaderAddButton`, UI-CX02).
  *
  * @returns {HTMLElement|null}
  */
@@ -2468,7 +2541,30 @@ function ensureDetailHintNode() {
   badge.textContent = DETAIL_CATALOG_HINT;
   node.append(badge);
 
-  // Botón de alta: mismo flujo que el «Añadir» de la tarjeta (UI-U03b).
+  const body = dialog.querySelector(".movie-detail__body");
+  if (body) body.prepend(node);
+
+  detailHintNode = node;
+  return node;
+}
+
+/**
+ * Crea (una sola vez) el botón «Añadir a biblioteca» de la ficha: vive
+ * como primer hijo de `.movie-detail__header`, junto al título
+ * (UI-CX02, REQ-CX02). Usa el mismo handler que el alta desde el
+ * catálogo, así que no hay lógica ni listeners duplicados.
+ *
+ * @returns {HTMLButtonElement|null}
+ */
+function ensureDetailHeaderAddButton() {
+  if (detailAddButton && detailAddButton.isConnected) return detailAddButton;
+
+  const dialog = dom?.detail?.dialog;
+  if (!dialog) return null;
+
+  const header = dialog.querySelector(".movie-detail__header");
+  if (!header) return null;
+
   const addButton = document.createElement("button");
   addButton.id = "movie-detail-add";
   addButton.type = "button";
@@ -2476,14 +2572,12 @@ function ensureDetailHintNode() {
   addButton.textContent = DETAIL_ADD_BUTTON_LABEL;
   addButton.hidden = true;
   addButton.addEventListener("click", handleDetailAddClick);
-  node.append(addButton);
 
-  const body = dialog.querySelector(".movie-detail__body");
-  if (body) body.prepend(node);
+  // Primer hijo de la cabecera: el botón acompaña al título (UI-CX02).
+  header.prepend(addButton);
 
-  detailHintNode = node;
   detailAddButton = addButton;
-  return node;
+  return addButton;
 }
 
 /**
@@ -2568,44 +2662,255 @@ async function handleDetailAddClick() {
     renderDetailTracking(detailState.movie);
     updateDetailControls();
     setMessage(dom?.messages?.error, "");
-    showDetailStatus(DETAIL_ADDED_MESSAGE);
+    showToast({ message: DETAIL_ADDED_MESSAGE, kind: "success" });
   } catch (error) {
     button.disabled = false;
     button.textContent = DETAIL_ADD_BUTTON_LABEL;
-    setMessage(dom?.messages?.error, describeRepositoryError(error));
+    const message = describeRepositoryError(error);
+    setMessage(dom?.messages?.error, message);
+    showToast({ message, kind: "error" });
   }
 }
 
 /**
- * Escribe un error en el diálogo y en el aviso general de la sección.
+ * Muestra un error de la ficha en el toast flotante compartido y en el
+ * aviso general de la sección (UI-CX03, REQ-CX02).
  *
  * @param {string} message
+ * @returns {void}
  */
 function showDetailError(message) {
   const text = typeof message === "string" ? message : "";
-  const node = ensureDetailErrorNode();
-  if (node) setMessage(node, text);
   setMessage(dom?.messages?.error, text);
+  if (text === "") return;
+  showToast({ message: text, kind: "error" });
 }
 
 /**
- * Escribe un aviso informativo en el diálogo.
+ * Muestra un aviso de la ficha en el toast flotante compartido
+ * (UI-CX03, REQ-CX02): `success` para las confirmaciones de guardado
+ * e `info` para los avisos neutros.
  *
  * @param {string} message
+ * @param {"success"|"info"} [kind="success"]
+ * @returns {void}
  */
-function showDetailStatus(message) {
+function showDetailStatus(message, kind = "success") {
   const text = typeof message === "string" ? message : "";
-  const node = ensureDetailStatusNode();
-  if (node) setMessage(node, text);
+  if (text === "") return;
+  if (kind === "info") {
+    showToast({ message: text, kind: "info" });
+    return;
+  }
+  showToast({ message: text, kind: "success" });
+}
+
+// -------------------------------------------------------------
+// Portada externa por URL (REQ-CX04, UI-CX05, D-CX03)
+// -------------------------------------------------------------
+
+/**
+ * Normaliza el valor del campo de portada externa (ALG-CX03-R1..R4).
+ *
+ * - Una cadena vacía significa «sin portada local»: se devuelve
+ *   `null` para poder borrar el campo, sin considerarlo un error.
+ * - Un valor no válido se rechaza con su motivo descriptivo y nunca
+ *   se persiste ni se previsualiza (ALG-CX03-R4).
+ *
+ * @param {unknown} value
+ * @returns {{ ok: true, url: string|null } | { ok: false, reason: string }}
+ */
+export function normalizeCoverUrlInput(value) {
+  const text = typeof value === "string" ? value.trim() : "";
+  if (text === "") return { ok: true, url: null };
+
+  const result = validateCoverUrl(text);
+  if (!result.ok) return { ok: false, reason: result.reason };
+
+  // Se guarda la URL normalizada (`href`), no la cadena original.
+  return { ok: true, url: result.url.href };
 }
 
 /**
- * Limpia los mensajes del diálogo.
+ * Contenedor de portada de la ficha: el elemento con clase
+ * `.detail-cover` (UI-CX04, T-CX-idx-04) o el que envuelve a la
+ * imagen cuando aún no existe.
+ *
+ * @param {Element|null} image
+ * @returns {HTMLElement|null}
  */
-function clearDetailMessages() {
-  for (const node of [detailErrorNode, detailStatusNode]) {
-    if (node) setMessage(node, "");
+function coverContainerFor(image) {
+  if (image instanceof HTMLElement) {
+    const closest = image.closest(".detail-cover");
+    if (closest instanceof HTMLElement) return closest;
   }
+
+  const container = dom?.detail?.cover;
+  if (container instanceof HTMLElement) return container;
+
+  const poster = dom?.detail?.poster;
+  if (poster instanceof HTMLElement) {
+    const closest = poster.closest(".detail-cover");
+    if (closest instanceof HTMLElement) return closest;
+  }
+
+  return null;
+}
+
+/**
+ * Marca un contenedor de portada como vacío (placeholder sellado
+ * `.detail-cover--empty`, UI-CX04).
+ *
+ * @param {HTMLElement|null} container
+ */
+function markCoverEmpty(container) {
+  if (!(container instanceof HTMLElement)) return;
+  container.classList.add(DETAIL_COVER_EMPTY_CLASS);
+}
+
+/**
+ * Conecta una imagen de portada con su fuente y con su respaldo: si la
+ * imagen no se puede cargar se muestra el póster de reserva y se marca
+ * el contenedor con `.detail-cover--empty` (UI-CX04).
+ *
+ * @param {HTMLImageElement|null} image
+ * @param {string|null} src
+ * @param {string} alt
+ */
+function setCoverImage(image, src, alt) {
+  if (!(image instanceof HTMLImageElement)) return;
+
+  const container = coverContainerFor(image);
+
+  // Se limpia el manejador anterior para no encadenar respaldos.
+  image.onerror = null;
+
+  if (!src) {
+    image.src = POSTER_PLACEHOLDER;
+    image.alt = alt;
+    image.hidden = false;
+    markCoverEmpty(container);
+    return;
+  }
+
+  image.onerror = () => {
+    image.onerror = null;
+    image.src = POSTER_PLACEHOLDER;
+    image.alt = "Sin póster";
+    markCoverEmpty(container);
+  };
+
+  image.src = src;
+  image.alt = alt;
+  image.hidden = false;
+  container?.classList.remove(DETAIL_COVER_EMPTY_CLASS);
+}
+
+/**
+ * Previsualiza la portada externa escrita en el campo (UI-CX05).
+ *
+ * Solo se previsualiza una URL validada (ALG-CX03-R4): un valor no
+ * válido genera un aviso de error y no se muestra ninguna imagen.
+ *
+ * @param {unknown} value
+ * @returns {boolean} `true` si se ha previsualizado una portada.
+ */
+function applyMovieCoverPreview(value) {
+  const d = dom?.detail;
+  if (!d) return false;
+
+  const result = normalizeCoverUrlInput(value);
+  if (!result.ok) {
+    showDetailError(result.reason);
+    return false;
+  }
+
+  const preview = d.coverPreview;
+  if (!result.url) {
+    // Sin portada local: se limpia la vista previa.
+    if (preview instanceof HTMLImageElement) {
+      preview.onerror = null;
+      preview.removeAttribute("src");
+      preview.hidden = true;
+    }
+    return false;
+  }
+
+  setCoverImage(preview, result.url, "Vista previa de la portada");
+  return true;
+}
+
+/**
+ * Marca el campo de portada externa como inválido o válido (aria).
+ *
+ * @param {boolean} invalid
+ */
+function setCoverUrlInvalid(invalid) {
+  const input = dom?.detail?.coverUrl;
+  if (!(input instanceof HTMLInputElement)) return;
+  input.setAttribute("aria-invalid", invalid ? "true" : "false");
+}
+
+/**
+ * Lee el campo de portada externa de la ficha. El elemento todavía
+ * puede no existir (llega con T-CX-idx-02), así que se devuelve una
+ * cadena vacía cuando no está.
+ *
+ * @returns {string}
+ */
+function readCoverUrlInput() {
+  const input = dom?.detail?.coverUrl;
+  if (!(input instanceof HTMLInputElement)) return "";
+  return typeof input.value === "string" ? input.value.trim() : "";
+}
+
+/**
+ * `true` si la ficha tiene el campo de portada externa (UI-CX05). El
+ * elemento llega con T-CX-idx-02: mientras no exista, la portada
+ * guardada no se toca.
+ *
+ * @returns {boolean}
+ */
+function hasCoverUrlInput() {
+  return dom?.detail?.coverUrl instanceof HTMLInputElement;
+}
+
+/**
+ * «input» del campo de portada: vista previa en vivo. Un valor
+ * inválido no se previsualiza (ALG-CX03-R4); el aviso se muestra al
+ * confirmar el campo, no en cada pulsación.
+ *
+ * @param {Event} event
+ */
+function onDetailCoverUrlInput(event) {
+  const input = event?.target;
+  if (!(input instanceof HTMLInputElement)) return;
+
+  const result = normalizeCoverUrlInput(input.value);
+  setCoverUrlInvalid(!result.ok);
+  if (!result.ok) return;
+
+  applyMovieCoverPreview(input.value);
+}
+
+/**
+ * «change» del campo de portada: se confirma el valor y se avisa con
+ * un error si no es válido (ALG-CX03-R4).
+ *
+ * @param {Event} event
+ */
+function onDetailCoverUrlChange(event) {
+  const input = event?.target;
+  if (!(input instanceof HTMLInputElement)) return;
+
+  const result = normalizeCoverUrlInput(input.value);
+  setCoverUrlInvalid(!result.ok);
+  if (!result.ok) {
+    showDetailError(result.reason);
+    return;
+  }
+
+  applyMovieCoverPreview(input.value);
 }
 
 // -------------------------------------------------------------
@@ -2634,16 +2939,18 @@ function renderDetailMeta(movie) {
   setText(d.originalTitle, originalTitle);
   setVisible(d.originalTitle, originalTitle !== "");
 
-  // Póster (w500) y backdrop (w1280).
-  const posterSrc = posterUrl(
+  // Póster (w500) y backdrop (w1280). La portada local (`posterUrl`)
+  // tiene prioridad sobre el póster de TMDB (D-CX03).
+  const posterSrc = resolveCoverUrl(
+    typeof data.posterUrl === "string" ? data.posterUrl : null,
     typeof data.posterPath === "string" ? data.posterPath : null,
-    POSTER_SIZE
+    { size: POSTER_SIZE }
   );
-  if (d.poster instanceof HTMLImageElement) {
-    d.poster.src = posterSrc ?? POSTER_PLACEHOLDER;
-    d.poster.alt = posterSrc ? `Póster de ${title}` : "Sin póster";
-    d.poster.hidden = false;
-  }
+  setCoverImage(
+    d.poster,
+    posterSrc,
+    posterSrc ? `Póster de ${title}` : "Sin póster"
+  );
 
   const backdropSrc = backdropUrl(
     typeof data.backdropPath === "string" ? data.backdropPath : null
@@ -2854,6 +3161,16 @@ function renderDetailPersonal(movie) {
     : [];
   if (d.tags instanceof HTMLInputElement) d.tags.value = tags.join(", ");
 
+  // Portada externa por URL (UI-CX05, D-CX03): el campo se rellena
+  // con la URL guardada y se previsualiza. Mientras el campo no
+  // exista (T-CX-idx-02) no se sigue su valor.
+  const posterUrl = typeof data.posterUrl === "string" ? data.posterUrl : "";
+  if (d.coverUrl instanceof HTMLInputElement) {
+    d.coverUrl.value = posterUrl;
+    d.coverUrl.setAttribute("aria-invalid", "false");
+    if (posterUrl !== "") applyMovieCoverPreview(posterUrl);
+  }
+
   // Últimos valores guardados: punto de partida del aviso «Cambios sin
   // guardar» (D-M09, AC-M26).
   detailState.saved = {
@@ -2861,6 +3178,7 @@ function renderDetailPersonal(movie) {
     userReview,
     tags: tags.join(", "),
     hasSpoilers,
+    posterUrl: d.coverUrl instanceof HTMLInputElement ? posterUrl : "",
   };
 
   detailState.spoilerRevealed = false;
@@ -2946,12 +3264,27 @@ function readPersonalForm() {
     tags: d.tags instanceof HTMLInputElement ? d.tags.value : "",
     hasSpoilers:
       d.spoilers instanceof HTMLInputElement ? d.spoilers.checked : false,
+    posterUrl: readCoverUrlInput(),
   };
 }
 
 /**
- * `true` si hay cambios pendientes de nota, reseña, etiquetas o
- * spoilers (D-M09, AC-M26).
+ * Valor comparable de la portada externa: la URL normalizada cuando es
+ * válida y el texto original cuando no lo es. Evita que el aviso de
+ * cambios pendientes salte por diferencias de normalización.
+ *
+ * @param {unknown} value
+ * @returns {string}
+ */
+function coverUrlComparable(value) {
+  const result = normalizeCoverUrlInput(value);
+  if (!result.ok) return typeof value === "string" ? value.trim() : "";
+  return result.url ?? "";
+}
+
+/**
+ * `true` si hay cambios pendientes de nota, reseña, etiquetas,
+ * spoilers o portada externa (D-M09, AC-M26).
  *
  * @returns {boolean}
  */
@@ -2963,7 +3296,8 @@ function isDetailDirty() {
     current.userRating !== saved.userRating ||
     current.userReview !== saved.userReview ||
     current.tags !== saved.tags ||
-    current.hasSpoilers !== saved.hasSpoilers
+    current.hasSpoilers !== saved.hasSpoilers ||
+    coverUrlComparable(current.posterUrl) !== coverUrlComparable(saved.posterUrl)
   );
 }
 
@@ -3187,7 +3521,6 @@ async function openMovieDetailDialog(model) {
   };
 
   renderDetailSkeleton();
-  clearDetailMessages();
 
   if (!d.dialog.open) {
     try {
@@ -3230,7 +3563,6 @@ async function loadLibraryDetail(docId, force) {
     renderDetailTracking(result.movie);
     renderDetailPersonal(result.movie);
     updateDetailControls();
-    clearDetailMessages();
     return true;
   } catch (error) {
     // Si hay caché previa se muestra y se avisa en español (ALG-M06).
@@ -3289,7 +3621,6 @@ async function loadCatalogDetail(tmdbId) {
     renderDetailTracking(movie);
     renderDetailPersonal(movie);
     updateDetailControls();
-    clearDetailMessages();
     return true;
   } catch (error) {
     const message = describeTmdbError(error);
@@ -3317,7 +3648,6 @@ function onDetailDialogClose() {
   const trigger = detailState.trigger;
 
   detailState = createDetailState();
-  clearDetailMessages();
   setMessage(dom?.messages?.error, "");
 
   if (trigger && trigger.isConnected && typeof trigger.focus === "function") {
@@ -3689,16 +4019,29 @@ async function handleDetailSave() {
   const tags = parseTagsInput(d.tags instanceof HTMLInputElement ? d.tags.value : "");
   const hasSpoilers = d.spoilers instanceof HTMLInputElement ? d.spoilers.checked : false;
 
+  // Portada externa (UI-CX05, D-CX03): un valor no válido impide
+  // guardar y no se persiste ni se previsualiza (ALG-CX03-R4).
+  const coverInput = readCoverUrlInput();
+  const cover = normalizeCoverUrlInput(coverInput);
+  if (!cover.ok) {
+    setCoverUrlInvalid(true);
+    showDetailError(cover.reason);
+    return;
+  }
+  setCoverUrlInvalid(false);
+
   const current = readPersonalForm();
   const changed =
     current.userRating !== detailState.saved.userRating ||
     current.userReview !== detailState.saved.userReview ||
     current.tags !== detailState.saved.tags ||
-    current.hasSpoilers !== detailState.saved.hasSpoilers;
+    current.hasSpoilers !== detailState.saved.hasSpoilers ||
+    coverUrlComparable(current.posterUrl) !==
+      coverUrlComparable(detailState.saved.posterUrl);
 
   if (!changed) {
     updateDirtyWarning();
-    showDetailStatus("No hay cambios que guardar.");
+    showDetailStatus("No hay cambios que guardar.", "info");
     return;
   }
 
@@ -3709,6 +4052,9 @@ async function handleDetailSave() {
       userReview: review === "" ? null : review,
       tags,
       hasSpoilers,
+      // La portada solo se envía si el campo existe: mientras no
+      // llegue (T-CX-idx-02) no se toca la guardada.
+      ...(hasCoverUrlInput() ? { posterUrl: cover.url } : {}),
     });
 
     detailState.saved = { ...current };
@@ -3719,6 +4065,7 @@ async function handleDetailSave() {
         userReview: review === "" ? null : review,
         tags,
         hasSpoilers,
+        ...(hasCoverUrlInput() ? { posterUrl: cover.url } : {}),
       };
     }
 
@@ -4563,8 +4910,6 @@ export function mountMovies(options = {}) {
   detailState = createDetailState();
   detailHintNode = null;
   detailAddButton = null;
-  detailErrorNode = null;
-  detailStatusNode = null;
   manualStatusNode = null;
   userRatingTracker = null;
   collectionFormMode = "create";
@@ -4621,10 +4966,18 @@ export function mountMovies(options = {}) {
   dom.library.sort?.addEventListener("change", applyLibraryFilters);
   dom.library.clear?.addEventListener("click", clearLibraryFilters);
 
+  // Chip «Pendientes» (UI-CX06, D-CX02): alterna el filtro del módulo
+  // de estado y la suscripción re-pinta la biblioteca. La baja se
+  // guarda para poder cancelarla al desmontar.
+  dom.library.pending?.addEventListener("click", onPendingChipClick);
+  pendingUnsubscribe = subscribePendingFilter(onPendingFilterChange);
+  syncPendingChip();
+
   // --- Ficha de película (UI-M06) ---------------------------------
-  // Los nodos auxiliares (aviso, error y estado) se crean una sola
-  // vez por montaje y se retiran al desmontar.
+  // Los nodos auxiliares (aviso y botón de alta de la cabecera) se
+  // crean una sola vez por montaje y se retiran al desmontar.
   ensureDetailHintNode();
+  ensureDetailHeaderAddButton();
 
   // Copia literal del texto del campo de nota: permite leer «7,5»
   // aunque el navegador rechace la coma decimal (ALG-M04, AC-M12).
@@ -4654,6 +5007,11 @@ export function mountMovies(options = {}) {
   dom.detail?.review?.addEventListener("input", onDetailPersonalInput);
   dom.detail?.tags?.addEventListener("input", onDetailPersonalInput);
   dom.detail?.spoilers?.addEventListener("change", onDetailPersonalInput);
+
+  // Portada externa por URL (UI-CX05): vista previa en vivo y aviso
+  // de error al confirmar el valor. El campo llega con T-CX-idx-02.
+  dom.detail?.coverUrl?.addEventListener("input", onDetailCoverUrlInput);
+  dom.detail?.coverUrl?.addEventListener("change", onDetailCoverUrlChange);
 
   // «Mostrar reseña» (AC-M13), «Actualizar datos» (ALG-M06) y
   // «Eliminar» (AC-M27).
@@ -4750,6 +5108,13 @@ export function unmountMovies() {
   dom?.library?.sort?.removeEventListener("change", applyLibraryFilters);
   dom?.library?.clear?.removeEventListener("click", clearLibraryFilters);
 
+  // Chip «Pendientes» (UI-CX06, D-CX02): se retira la escucha y se
+  // cancela la suscripción. El estado del módulo no se reinicia: es
+  // la única fuente de verdad y sobrevive al montaje.
+  dom?.library?.pending?.removeEventListener("click", onPendingChipClick);
+  pendingUnsubscribe?.();
+  pendingUnsubscribe = null;
+
   // --- Ficha de película (UI-M06) ---------------------------------
   // La ficha se cierra para no dejar un `<dialog>` modal abierto al
   // desmontar la sección. La escucha «close» se retira antes de que
@@ -4769,6 +5134,8 @@ export function unmountMovies() {
   dom?.detail?.review?.removeEventListener("input", onDetailPersonalInput);
   dom?.detail?.tags?.removeEventListener("input", onDetailPersonalInput);
   dom?.detail?.spoilers?.removeEventListener("change", onDetailPersonalInput);
+  dom?.detail?.coverUrl?.removeEventListener("input", onDetailCoverUrlInput);
+  dom?.detail?.coverUrl?.removeEventListener("change", onDetailCoverUrlChange);
   dom?.detail?.spoilerReveal?.removeEventListener("click", onDetailSpoilerReveal);
   dom?.detail?.refresh?.removeEventListener("click", handleDetailRefresh);
   dom?.detail?.remove?.removeEventListener("click", handleDetailDelete);
@@ -4800,13 +5167,10 @@ export function unmountMovies() {
   // Nodos auxiliares creados en tiempo de ejecución: se retiran del
   // DOM para no dejar restos.
   detailHintNode?.remove();
-  detailErrorNode?.remove();
-  detailStatusNode?.remove();
+  detailAddButton?.remove();
   manualStatusNode?.remove();
   detailHintNode = null;
   detailAddButton = null;
-  detailErrorNode = null;
-  detailStatusNode = null;
   manualStatusNode = null;
   detailState = createDetailState();
 

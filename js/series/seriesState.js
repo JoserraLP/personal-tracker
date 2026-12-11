@@ -13,6 +13,11 @@
 //   - ALG-S03: `episodeKey` y `computeCurrentEpisode` calculan la posición
 //     del siguiente episodio.
 //   - ALG-S04: `parseUserRating` valida la nota personal 0–10 (paso 0,5).
+//   - ALG-CX01: `isPlaceholderEpisode`, `filteredEpisodeRows` y
+//     `validSeasonNumbers` descartan los episodios placeholder y ocultan
+//     las temporadas sin episodios válidos.
+//   - ALG-CX02: `isPending` (predicado de pendiente por sección) y
+//     D-CX02: `pendingFilter` / `togglePendingFilter` (REQ-CX05).
 //   - UI-S12: `STATUS_LABELS` y `TMDB_STATUS_LABELS` traducen los valores
 //     internos ingleses a español.
 //   - D-S08: `TV_GENRES_ES` es el diccionario estático de géneros de TV.
@@ -885,6 +890,326 @@ export function createLibraryFilters(overrides = {}) {
     ratingMin: toOptionalNumber(input.ratingMin),
     ratingMax: toOptionalNumber(input.ratingMax),
     sort: SORT_KEYS.has(input.sort) ? input.sort : DEFAULT_SORT_KEY,
+  };
+}
+
+// -------------------------------------------------------------
+// ALG-CX01 — Filtrado de episodios placeholder (REQ-CX01, Q-CX01)
+//
+// Pipeline puro y determinista: no toca el DOM, no hace red, no
+// importa Firebase y no muta la entrada. Reglas de descarte:
+//
+//   - ALG-CX01-R1: `title.trim() === ""`.
+//   - ALG-CX01-R2: título normalizado «TBA» o «To Be Announced»
+//     (sin distinguir mayúsculas).
+//   - ALG-CX01-R3: título que casa con `/^Episodio\s+\d+$/i` sin
+//     `airDate` y sin `synopsis`.
+//   - ALG-CX01-R4: una temporada con 0 episodios válidos se excluye
+//     del resultado y, por tanto, del selector de temporadas.
+// -------------------------------------------------------------
+
+/**
+ * Fila de episodio normalizada (ALG-CX01).
+ *
+ * @typedef {Object} EpisodeRow
+ * @property {string} [id] Id estable del episodio (opcional).
+ * @property {number} season Número de temporada.
+ * @property {number} episodeNumber Número de episodio.
+ * @property {string} title Título del episodio.
+ * @property {string|null} [airDate] Fecha de emisión ISO «yyyy-mm-dd» o `null`.
+ * @property {string} [synopsis] Sinopsis breve ("" permitido).
+ */
+
+/** Títulos «sin título» reconnoscibles (ALG-CX01-R2). */
+const PLACEHOLDER_TITLES = new Set(["tba", "to be announced"]);
+
+/** Título genérico numerado: «Episodio 12» (ALG-CX01-R3). */
+const GENERIC_EPISODE_TITLE_PATTERN = /^Episodio\s+\d+$/i;
+
+/**
+ * Título comparable: texto recortado, con espacios colapsados y en
+ * minúsculas. Un título que no es texto se trata como vacío.
+ *
+ * @param {unknown} value
+ * @returns {string}
+ */
+function normalizeEpisodeTitle(value) {
+  if (typeof value !== "string") return "";
+  return value.trim().replace(/\s+/g, " ").toLocaleLowerCase("es-ES");
+}
+
+/**
+ * Sinopsis comparable: texto recortado ("" si no hay sinopsis).
+ *
+ * @param {unknown} value
+ * @returns {string}
+ */
+function normalizeEpisodeSynopsis(value) {
+  if (typeof value !== "string") return "";
+  return value.trim();
+}
+
+/**
+ * `true` si el episodio no tiene fecha de emisión (`null`, `undefined`
+ * o texto vacío).
+ *
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+function hasNoEpisodeAirDate(value) {
+  if (value === null || value === undefined) return true;
+  if (typeof value !== "string") return false;
+  return value.trim() === "";
+}
+
+/**
+ * Número de episodio ordenable; los ausentes quedan al final.
+ *
+ * @param {Record<string, unknown>} row
+ * @returns {number}
+ */
+function episodeNumberOf(row) {
+  const number = toOptionalInteger(row?.episodeNumber);
+  return number === null ? Number.MAX_SAFE_INTEGER : number;
+}
+
+/**
+ * `true` si el episodio es un placeholder y debe descartarse
+ * (ALG-CX01-R1..R3).
+ *
+ * - Título vacío tras recortar (R1).
+ * - Título «TBA» o «To Be Announced» sin distinguir mayúsculas (R2).
+ * - Título del tipo «Episodio 12» **y** sin fecha de emisión **y** sin
+ *   sinopsis (R3). Si tiene fecha o sinopsis, el episodio se conserva.
+ *
+ * La función es pura: no muta el episodio ni depende del DOM.
+ *
+ * @param {EpisodeRow} ep
+ * @returns {boolean}
+ */
+export function isPlaceholderEpisode(ep) {
+  const rawTitle = typeof ep?.title === "string" ? ep.title.trim() : "";
+
+  // ALG-CX01-R1: título vacío.
+  if (rawTitle === "") return true;
+
+  // ALG-CX01-R2: «TBA» / «To Be Announced» (case-insensitive).
+  if (PLACEHOLDER_TITLES.has(normalizeEpisodeTitle(rawTitle))) return true;
+
+  // ALG-CX01-R3: «Episodio 12» sin fecha de emisión y sin sinopsis.
+  if (
+    GENERIC_EPISODE_TITLE_PATTERN.test(rawTitle) &&
+    hasNoEpisodeAirDate(ep?.airDate) &&
+    normalizeEpisodeSynopsis(ep?.synopsis) === ""
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Agrupa los episodios válidos por temporada (ALG-CX01).
+ *
+ * - Descarta los placeholders (ALG-CX01-R1..R3).
+ * - No muta la entrada: devuelve un `Map` y unos arrays nuevos.
+ * - Las temporadas sin episodios válidos no aparecen en el `Map`
+ *   (ALG-CX01-R4).
+ * - Orden determinista: temporadas ascendentes y, dentro de cada una,
+ *   episodios por número ascendente (a igualdad se respeta el orden de
+ *   entrada).
+ *
+ * @param {EpisodeRow[]} rows
+ * @returns {Map<number, EpisodeRow[]>}
+ */
+export function filteredEpisodeRows(rows) {
+  const list = Array.isArray(rows) ? rows : [];
+
+  /** @type {Map<number, EpisodeRow[]>} */
+  const bySeason = new Map();
+
+  for (const row of list) {
+    if (!isPlainObject(row)) continue;
+    if (isPlaceholderEpisode(row)) continue;
+
+    const season = toOptionalInteger(row.season);
+    if (season === null || season < 0) continue;
+
+    const bucket = bySeason.get(season);
+    if (bucket === undefined) bySeason.set(season, [row]);
+    else bucket.push(row);
+  }
+
+  /** @type {Map<number, EpisodeRow[]>} */
+  const result = new Map();
+
+  for (const season of [...bySeason.keys()].sort((a, b) => a - b)) {
+    const episodes = (bySeason.get(season) ?? []).slice();
+    episodes.sort((a, b) => episodeNumberOf(a) - episodeNumberOf(b));
+    result.set(season, episodes);
+  }
+
+  return result;
+}
+
+/**
+ * Números de temporada con al menos un episodio válido, ordenados de
+ * forma ascendente (ALG-CX01-R4). Las temporadas con 0 episodios
+ * válidos quedan excluidas.
+ *
+ * @param {EpisodeRow[]} rows
+ * @returns {number[]}
+ */
+export function validSeasonNumbers(rows) {
+  return [...filteredEpisodeRows(rows).keys()].sort((a, b) => a - b);
+}
+
+// -------------------------------------------------------------
+// REQ-CX05 / ALG-CX02 / D-CX02 — Filtro «Pendientes» de la sección
+//
+// El chip «Pendientes» (UI-CX06) alterna un filtro booleano que vive
+// en este módulo: es la única fuente de verdad (D-CX02). La vista
+// lee el estado al pintar y llama a `togglePendingFilter()` al
+// pulsar; nada aquí toca el DOM ni escribe en Firestore.
+//
+// En `series` una serie está pendiente cuando su estado es
+// `"watchlist"` (ALG-CX02). Este bloque es independiente del pipeline
+// de episodios de ALG-CX01: no lo modifica ni lo solapa.
+// -------------------------------------------------------------
+
+/** Sección de catálogo que describe este módulo (ALG-CX02). */
+export const CATALOG_SECTION = "series";
+
+/**
+ * Estados que cuentan como «pendiente» en cada sección (ALG-CX02,
+ * D-CX04). La tabla vive en el módulo para que el predicado tenga
+ * siempre la misma firma, sea cual sea la sección que se le pida:
+ *
+ * - `movies` y `series`: `"watchlist"`.
+ * - `games`: `"backlog"`.
+ * - `books`: `"to_read"`.
+ * - `vinyls`: `"wishlist"` o `"ordered"` (D-CX04; no existe un
+ *   estado nuevo `"pending"` en vinilos).
+ * - `wishlist`: `"pending"`.
+ */
+export const PENDING_STATUSES = Object.freeze({
+  movies: Object.freeze(["watchlist"]),
+  series: Object.freeze(["watchlist"]),
+  games: Object.freeze(["backlog"]),
+  books: Object.freeze(["to_read"]),
+  vinyls: Object.freeze(["wishlist", "ordered"]),
+  wishlist: Object.freeze(["pending"]),
+});
+
+/**
+ * Predicado unificado de pendiente (ALG-CX02, AC-CX06).
+ *
+ * `true` si el item está pendiente en la sección dada:
+ *
+ * - `movies` / `series`: `item.status === "watchlist"`.
+ * - `games`: `item.status === "backlog"`.
+ * - `books`: `item.status === "to_read"`.
+ * - `vinyls`: `item.status` es `"wishlist"` o `"ordered"` (D-CX04).
+ * - `wishlist`: `item.status === "pending"`.
+ *
+ * Es una función pura: no muta el item, no toca el DOM y no escribe
+ * en Firestore. Una sección desconocida, un item que no es un objeto
+ * o un item sin `status` no cuentan como pendiente.
+ *
+ * @param {string} section Sección del catálogo (`"series"`, ...).
+ * @param {Record<string, unknown>|null|undefined} item Item de la sección.
+ * @returns {boolean}
+ */
+export function isPending(section, item) {
+  if (!Object.prototype.hasOwnProperty.call(PENDING_STATUSES, section)) {
+    return false;
+  }
+
+  if (!isPlainObject(item)) return false;
+
+  const status = typeof item.status === "string" ? item.status.trim() : "";
+  if (status === "") return false;
+
+  return PENDING_STATUSES[section].includes(status);
+}
+
+/**
+ * Estado del chip «Pendientes» de la sección (D-CX02). Es la única
+ * fuente de verdad: lo exporta el módulo como binding vivo, de modo
+ * que quien lo importe siempre lee el valor actual.
+ */
+export let pendingFilter = false;
+
+/** Suscriptores al cambio del chip «Pendientes» (D-CX02). */
+const pendingFilterListeners = new Set();
+
+/**
+ * Lee el estado actual del filtro «Pendientes» (D-CX02).
+ *
+ * @returns {boolean}
+ */
+export function getPendingFilter() {
+  return pendingFilter;
+}
+
+/**
+ * Fija el estado del filtro «Pendientes» (D-CX02).
+ *
+ * Solo cambia el estado del módulo y notifica a los suscriptores;
+ * no toca el DOM ni escribe en Firestore. Si el valor no cambia, no
+ * se notifica a nadie.
+ *
+ * @param {boolean} value Valor a fijar.
+ * @returns {boolean} El valor efectivo del filtro.
+ */
+export function setPendingFilter(value) {
+  const next = value === true;
+  if (next === pendingFilter) return pendingFilter;
+
+  pendingFilter = next;
+
+  for (const listener of [...pendingFilterListeners]) {
+    try {
+      listener(pendingFilter);
+    } catch {
+      // Un suscriptor con error no deja el filtro a medias.
+    }
+  }
+
+  return pendingFilter;
+}
+
+/**
+ * Alterna el filtro «Pendientes» de un solo toque (REQ-CX05,
+ * UI-CX06, D-CX02, AC-CX06).
+ *
+ * @returns {boolean} El nuevo valor del filtro.
+ */
+export function togglePendingFilter() {
+  return setPendingFilter(!pendingFilter);
+}
+
+/**
+ * Suscribe una función al cambio del filtro «Pendientes» (D-CX02).
+ *
+ * El callback se invoca con el nuevo valor cada vez que el filtro
+ * cambia (no al suscribirse: el valor actual se lee con
+ * `getPendingFilter()`). Devuelve la función que cancela la
+ * suscripción, para que la vista la llame al desmontarse.
+ *
+ * @param {(active: boolean) => void} listener Suscriptor del cambio.
+ * @returns {() => void} Función para cancelar la suscripción.
+ * @throws {TypeError} Si el suscriptor no es una función.
+ */
+export function subscribePendingFilter(listener) {
+  if (typeof listener !== "function") {
+    throw new TypeError("El suscriptor del filtro «Pendientes» no es válido.");
+  }
+
+  pendingFilterListeners.add(listener);
+
+  return () => {
+    pendingFilterListeners.delete(listener);
   };
 }
 
