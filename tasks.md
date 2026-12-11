@@ -1319,6 +1319,20 @@ T-E12 (REQ-F2 MODIFIED).
 | T-E20 | qa-engineer | `tests/experiences/ac-e18-language-encoding.test.mjs` | REQ-E11, AC-E18, NFR-E01 | T-E01..T-E19 | Suite de idioma y codificación: ficheros nuevos UTF-8 sin BOM con tildes/enes correctas en UI y documentación («Gastronomía», «Modo Ruleta», «¿Qué hacemos hoy?» y los `name` del seed), identificadores y valores internos en inglés, `npm test` sin romperse y sin dependencias nuevas ni build step | done (suite nueva 9/9: 21 ficheros del delta UTF-8 sin BOM sin mojibake, seed DB-E01 con tildes exactas D-E02, textos es verbatim, literales ingleses (`experiences`, `cat_travel`, `pending_ticket`, `startDate`) y sin dependencias/build step; glob `tests/experiences/` 77/77 en verde. Waiver: `package.json` sin `scripts.test` preexistente —el effective runner es el comando REQ-E11—, modificación fuera del alcance; code-reviewer APPROVED con 2 LOW corregidos en 1 ronda) |
 | T-E21 | code-reviewer | `openspec/changes/experiences/` (read-only) | todos los `*-E*` (incl. AC-E17, NFR-E01) | T-E01..T-E20 | Auditoría final del delta sobre `proposal.md`, `specs-delta.md` y `tasks.md`: ambigüedad, IDs huérfanos, criterios no testables (AC-E16..AC-E18 y NFR-E01) y coherencia propuesta↔specs↔tareas; veredicto en `tasks.md` sin crear issues ni código de aplicación | done (APPROVED WITH FIXES: 1 MAJOR + 3 MINOR + 2 LOW, todos de documentación. Cobertura AC-E01..AC-E19 con tarea propietaria; cero IDs huérfanos tras citar AC-E17/NFR-E01 en T-E21; reglas owner-only sin `isValid*()` (`firestore.rules:316`, legado `:302` intacto); 3 índices DB-E02 intactos; suites `tests/experiences/` 77/77; UTF-8 sin BOM sin mojibake. Fixes aplicados en ambas tablas tasks.md; las 3 ediciones de una línea de `specs-delta.md` (comentario `isSystem`, errata «contenter», nota waiver `scripts.test` en NFR-E01) quedan definitivamente aplazadas por restricción de permisos del entorno (solo `tasks.md` editable), waiver documentado en el §Estado del delta; issue #233 cerrada) |
 
+### Estado (catalog-ux-and-pending-filters)
+
+- Delta completado (11/12/2026): T-CX-01..T-CX-99 `done` en las dos tablas;
+  issues #307-#344 creadas y cerradas. Batería completa 710/710 en verde
+  (T-CX-90); auditoría final T-CX-99 APPROVED tras 1 ronda de fixes (1 LOW:
+  clamp de `durationMs` a [2500,3000] en `js/ui/toast.js`). Waivers: dry-run
+  de T-CX-31 sin proyecto activo (patrón T-G14), repositorio de vinilos con
+  check de solo longitud (puerta del esquema en servidor vía SEC-CX01),
+  idx-04 clase `detail-cover` sobre los `<img>` existentes en lugar de
+  wrappers (CSS por sección manda en anchos), resolución del ciclo del delta
+  idx-02→idx-03→T-CX-30, y soporte mínimo aditivo de `posterUrl`/`coverUrl`
+  en los repositorios de movies/series/games/books (autorizado). Commit
+  `dc1dafe` en `dev` (32 ficheros, +6869/−391), sin `git push`.
+
 ## Cambio «experiences-map-pan-zoom» (pan/zoom del mapa + orden de fechas del viaje) — delta en curso
 
 Fuente de verdad: `openspec/changes/experiences-map-pan-zoom/specs-delta.md`
