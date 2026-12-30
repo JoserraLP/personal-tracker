@@ -1214,6 +1214,165 @@ export function subscribePendingFilter(listener) {
 }
 
 // -------------------------------------------------------------
+// REQ-CSM-1 — Fusión del catálogo con la biblioteca del usuario
+//
+// Helper puro y compartido por los dominios (contrato C-1..C-7):
+//   - No hace I/O, no toca el DOM ni el estado global: la misma
+//     entrada produce siempre la misma salida (C-1).
+//   - El identificador externo se normaliza SIEMPRE a texto antes
+//     de consultar el índice (C-2, D-CSM-1).
+//   - Los datos personales de la biblioteca ganan sobre los del
+//     catálogo (C-3, D-CSM-3).
+//   - El objeto del catálogo se devuelve intacto: nunca se muta
+//     (C-4).
+//   - `status`, `rating` y `progress` se propagan verbatim, sin
+//     normalizar ni convertir de escala (C-7, D-CSM-7).
+// -------------------------------------------------------------
+
+/**
+ * @typedef {Object} SeriesLibraryItem
+ * @property {string} docId Id del documento de Firestore.
+ * @property {string|null} status Estado interno de la biblioteca,
+ *   propagado verbatim (sin normalizar).
+ * @property {boolean} isFavorite Marca de favorita.
+ * @property {number|null} rating Nota personal, propagada verbatim.
+ * @property {number|null} progress Episodio actual, propagado
+ *   verbatim; `null` si la entrada no lo registra (tabla R1c).
+ * @property {string} notes Reseña personal; `""` si está vacía.
+ * @property {number} addedAt Fecha de alta en epoch ms.
+ * @property {number} watchCount Episodios vistos.
+ */
+
+/**
+ * @typedef {Object} SeriesCatalogMergeResult
+ * @property {unknown} catalog Objeto del catálogo remoto intacto.
+ * @property {SeriesLibraryItem|null} libraryItem Entrada de la
+ *   biblioteca; `null` si el id externo no está en el índice.
+ * @property {boolean} isTracked `true` si hay `libraryItem`.
+ */
+
+/**
+ * Identificador externo (id de TMDB) de un item del catálogo o de la
+ * biblioteca. Se normaliza a texto antes de tocar el índice: el
+ * número y su forma textual son la misma clave (C-2, D-CSM-1).
+ *
+ * @param {unknown} item
+ * @returns {string|null}
+ */
+function seriesExternalId(item) {
+  if (!isPlainObject(item)) return null;
+
+  const tmdbId = item.tmdbId;
+  if (typeof tmdbId === "number" && Number.isFinite(tmdbId)) return tmdbId;
+  if (typeof tmdbId === "string" && tmdbId.trim() !== "") {
+    const parsed = Number(tmdbId.trim());
+    if (Number.isFinite(parsed)) return parsed;
+  }
+
+  const id = item.id;
+  if (typeof id === "number" && Number.isFinite(id)) return id;
+  if (typeof id === "string" && /^\d+$/.test(id.trim())) return Number(id.trim());
+
+  return null;
+}
+
+/**
+ * Normaliza una entrada de la biblioteca al contrato común de fusión
+ * (REQ-CSM-1). Los valores se copian tal cual: no se normalizan ni
+ * se convierten de escala (C-7, D-CSM-7).
+ *
+ * @param {Record<string, unknown>} entry
+ * @returns {SeriesLibraryItem}
+ */
+function toSeriesLibraryItem(entry) {
+  const rating =
+    typeof entry.rating === "number" && Number.isFinite(entry.rating)
+      ? entry.rating
+      : typeof entry.userRating === "number" && Number.isFinite(entry.userRating)
+        ? entry.userRating
+        : null;
+
+  // Tabla R1c: en series el progreso es el episodio actual; `null`
+  // si la entrada no lo registra.
+  const progress =
+    typeof entry.progress === "number" && Number.isFinite(entry.progress)
+      ? entry.progress
+      : typeof entry.currentEpisode === "number" &&
+          Number.isFinite(entry.currentEpisode)
+        ? entry.currentEpisode
+        : null;
+
+  const notes =
+    typeof entry.notes === "string"
+      ? entry.notes
+      : typeof entry.userReview === "string"
+        ? entry.userReview
+        : typeof entry.review === "string"
+          ? entry.review
+          : "";
+
+  const addedAt =
+    typeof entry.addedAt === "number" && Number.isFinite(entry.addedAt)
+      ? entry.addedAt
+      : 0;
+
+  const watchCount =
+    typeof entry.watchedEpisodesCount === "number" &&
+    Number.isFinite(entry.watchedEpisodesCount)
+      ? entry.watchedEpisodesCount
+      : typeof entry.watchCount === "number" && Number.isFinite(entry.watchCount)
+        ? entry.watchCount
+        : 0;
+
+  return {
+    docId: typeof entry.id === "string" ? entry.id : "",
+    status: typeof entry.status === "string" ? entry.status : null,
+    isFavorite: entry.isFavorite === true,
+    rating,
+    progress,
+    notes,
+    addedAt,
+    watchCount,
+  };
+}
+
+/**
+ * Fusiona los metadatos remotos de TMDB con los datos personales de
+ * la biblioteca (REQ-CSM-1, AC-CSM-6).
+ *
+ * El resolver se invoca SIEMPRE con `String(externalId)`: la clave
+ * del índice es textual y comparar `Number` con `String` es la causa
+ * del bug que se corrige (C-2, D-CSM-1). El resolver se inyecta, así
+ * que el helper no depende de ninguna fuente concreta (D-CSM-4).
+ *
+ * El resultado nunca muta el `catalogItem` ni la entrada del índice
+ * (C-4) y la biblioteca gana en cualquier colisión de campos
+ * (C-3): el catálogo solo aporta metadatos remotos.
+ *
+ * @template {unknown} TCatalog
+ * @param {TCatalog} catalogItem Item crudo de la API.
+ * @param {(externalId: string) => Record<string, unknown>|undefined} resolveLibraryEntry
+ *   Resolvedor puro sobre el índice en memoria.
+ * @returns {SeriesCatalogMergeResult}
+ */
+export function mergeCatalogWithLibraryItem(catalogItem, resolveLibraryEntry) {
+  const catalog = catalogItem ?? null;
+
+  const externalId = seriesExternalId(catalog);
+  if (externalId === null || typeof resolveLibraryEntry !== "function") {
+    return { catalog, libraryItem: null, isTracked: false };
+  }
+
+  const entry = resolveLibraryEntry(String(externalId));
+  if (!isPlainObject(entry)) {
+    // C-5: sin entrada en la biblioteca, el catálogo queda intacto.
+    return { catalog, libraryItem: null, isTracked: false };
+  }
+
+  return { catalog, libraryItem: toSeriesLibraryItem(entry), isTracked: true };
+}
+
+// -------------------------------------------------------------
 // NFR-S01 — Benchmark de rendimiento (solo desarrollo)
 //
 // Mide `computeSeriesStats` + `filterSeries` + `sortSeries` con 500

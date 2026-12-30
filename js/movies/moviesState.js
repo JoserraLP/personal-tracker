@@ -12,6 +12,8 @@
 //   - D-M08: `TMDB_GENRES_ES` es el diccionario estático de géneros.
 //   - ALG-CX02: `isPending` (predicado de pendiente por sección) y
 //     D-CX02: `pendingFilter` / `togglePendingFilter` (REQ-CX05).
+//   - REQ-CSM-1: `mergeCatalogWithLibraryItem` fusiona el item del
+//     catálogo con la entrada de la biblioteca (función pura).
 //
 // También exporta las opciones de pestañas y el estado inicial de los
 // filtros de «Mi biblioteca» (UI-M01, UI-M05).
@@ -908,4 +910,148 @@ export function subscribePendingFilter(listener) {
   return () => {
     pendingFilterListeners.delete(listener);
   };
+}
+
+// -------------------------------------------------------------
+// REQ-CSM-1 / D-CSM-2 — Fusión del catálogo con la biblioteca
+//
+// La fusión de los metadatos remotos de TMDB con los datos
+// personales de la biblioteca es una función pura: no lee el DOM,
+// no escribe en Firestore y no depende de estado global. Solo
+// recibe el item del catálogo y un resolver sobre el índice en
+// memoria.
+//
+// El resolver se invoca SIEMPRE con `String(externalId)` (C-2): las
+// claves del índice son strings y la comparación Number-vs-String
+// es la causa del bug que corrige este cambio (D-CSM-1).
+// -------------------------------------------------------------
+
+/**
+ * Entrada de biblioteca que devuelve la fusión.
+ *
+ * @typedef {Object} MovieLibraryItem
+ * @property {string} docId Id del documento de Firestore.
+ * @property {string} status Estado interno, propagado verbatim (C-7).
+ * @property {boolean} isFavorite Favorito de la biblioteca.
+ * @property {number|null} rating Nota personal, propagada verbatim
+ *   (C-7, tabla R1b): la escala es la del dominio, sin convertir.
+ * @property {number|null} progress Progreso; en películas es `null` si
+ *   la entrada no lo registra (tabla R1c): el contador de visionados
+ *   vive en `watchCount`.
+ * @property {string} notes Notas personales.
+ * @property {number|null} addedAt Fecha de alta (epoch ms).
+ * @property {number} watchCount Veces vista (solo películas y series).
+ */
+
+/**
+ * Resultado de la fusión catálogo + biblioteca.
+ *
+ * @typedef {Object} CatalogLibraryMergeResult
+ * @property {Record<string, unknown>} catalog Item del catálogo intacto.
+ * @property {MovieLibraryItem|null} libraryItem Entrada de la
+ *   biblioteca o `null` si el id externo no está en el índice.
+ * @property {boolean} isTracked `true` si la película está en la
+ *   biblioteca.
+ */
+
+/**
+ * Lee un string tal cual (sin normalizar) o `null` si no lo es.
+ *
+ * @param {unknown} value
+ * @returns {string|null}
+ */
+function readStringValue(value) {
+  return typeof value === "string" ? value : null;
+}
+
+/**
+ * Lee un número tal cual (sin convertir escala ni redondear) o
+ * `null` si no es un número finito.
+ *
+ * @param {unknown} value
+ * @returns {number|null}
+ */
+function readNumberValue(value) {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+/**
+ * Id externo de un item del catálogo de películas: el id de TMDB. Se
+ * acepta también `tmdbId` por si el resumen llega ya normalizado.
+ *
+ * @param {unknown} catalogItem
+ * @returns {string|number|null}
+ */
+function readCatalogExternalId(catalogItem) {
+  if (!isPlainObject(catalogItem)) return null;
+
+  const raw = catalogItem.id ?? catalogItem.tmdbId;
+  if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+  if (typeof raw === "string" && raw.trim() !== "") return raw.trim();
+
+  return null;
+}
+
+/**
+ * Normaliza una entrada de la biblioteca al contrato de la fusión.
+ * Los valores se copian tal cual (C-7): solo se acepta el alias del
+ * campo que usa el documento real (`userRating`/`userReview`/`id`).
+ *
+ * @param {unknown} entry
+ * @returns {MovieLibraryItem}
+ */
+function buildLibraryItem(entry) {
+  const source = isPlainObject(entry) ? entry : {};
+
+  return {
+    docId: readStringValue(source.docId) ?? readStringValue(source.id) ?? "",
+    status: readStringValue(source.status) ?? "",
+    isFavorite: source.isFavorite === true,
+    rating: readNumberValue(source.rating) ?? readNumberValue(source.userRating) ?? null,
+    progress: readNumberValue(source.progress) ?? null,
+    notes: readStringValue(source.notes) ?? readStringValue(source.userReview) ?? "",
+    addedAt: readNumberValue(source.addedAt) ?? null,
+    watchCount: readNumberValue(source.watchCount) ?? 0,
+  };
+}
+
+/**
+ * Fusiona el item remoto del catálogo con la entrada de la biblioteca
+ * del usuario (REQ-CSM-1, D-CSM-2).
+ *
+ * La función es pura: no muta el item del catálogo ni la entrada del
+ * índice (C-4), no hace I/O y no toca estado global (C-1). Con las
+ * mismas entradas devuelve siempre el mismo resultado.
+ *
+ * Precedencia: los datos personales ganan sobre los remotos en
+ * `status`, `isFavorite`, `rating`, `progress`, `notes`, `docId` y
+ * `watchCount` (C-3); el catálogo solo aporta metadatos remotos.
+ *
+ * @param {Record<string, unknown>} catalogItem Item crudo de la API.
+ * @param {(externalId: string) => Record<string, unknown>|undefined} resolveLibraryEntry
+ *   Resolver sobre el índice en memoria (tabla R1a).
+ * @returns {CatalogLibraryMergeResult}
+ */
+export function mergeCatalogWithLibraryItem(catalogItem, resolveLibraryEntry) {
+  const catalog = catalogItem;
+
+  const externalId = readCatalogExternalId(catalogItem);
+  if (externalId === null || typeof resolveLibraryEntry !== "function") {
+    return { catalog, libraryItem: null, isTracked: false };
+  }
+
+  let entry;
+  try {
+    // La clave es SIEMPRE un string (C-2, D-CSM-1).
+    entry = resolveLibraryEntry(String(externalId));
+  } catch {
+    // Un resolver que falla equivale a «no está en la biblioteca».
+    entry = undefined;
+  }
+
+  if (entry === undefined || entry === null) {
+    return { catalog, libraryItem: null, isTracked: false };
+  }
+
+  return { catalog, libraryItem: buildLibraryItem(entry), isTracked: true };
 }

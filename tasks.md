@@ -1721,3 +1721,65 @@ dependencias); `blocked`: #352 (T-SAS-06, depende de las 5 vistas) y #351
   conformes con REQ-SAS-01..03/D-SAS-01..09; anidación de los 5 `<dialog>`
   verificada; skim de suites sin aserciones de contrato incorrecto).
   Commit `7217f23` en `dev` (14 ficheros, +4214/−159), sin `git push`.
+
+## Cambio «fix-catalog-search-merge» (fusión búsqueda-catálogo + índice de biblioteca) — delta aprobado (rev. 2)
+
+Fuente de verdad:
+`openspec/changes/fix-catalog-search-merge/specs-delta.md` (namespace `CSM`;
+REQ-CSM-01..10, R1a/R1b/R1c, R2a, CSM-C-1..C-7, D-CSM-01..07, NFR-CSM-01..04,
+AC-CSM-1..7). Micro-tareas de 2 ficheros (par `*State.js` + `*View.js`), un
+solo escritor por fichero; T01..T05 son paralelizables entre sí (ficheros
+disjuntos). Reflejo de
+`openspec/changes/fix-catalog-search-merge/tasks.md` (T01..T07). Specs
+citadas por ID
+(`rg "REQ-CSM-1" openspec/changes/fix-catalog-search-merge/`).
+T06 (QA) depende de T01..T05; T07 es la única ronda de `code-reviewer` del
+ciclo. Prohibido: código fuera de los ficheros listados, mutaciones de
+esquema Firestore, escrituras de datos. Ejecución de suites:
+`node --test --experimental-test-module-mocks "tests/**/*.test.mjs"` (glob,
+incompatibilidad Windows/Node 24 de la forma de directorio).
+
+| ID | Owner | Ficheros | Spec IDs | Dep | Tarea / Done when (resumen BDD) | Estado |
+|---|---|---|---|---|---|---|
+| T01 | dev-frontend | `js/movies/moviesState.js`, `js/movies/moviesView.js` | REQ-CSM-1, REQ-CSM-2, REQ-CSM-3, REQ-CSM-4, REQ-CSM-9, AC-CSM-1, AC-CSM-6, D-CSM-1, D-CSM-2, D-CSM-4, D-CSM-5, D-CSM-7 | — | Helper puro `mergeCatalogWithLibraryItem` (resolver sobre `state.libraryByTmdbId`, clave `String(tmdbId)`, propagación verbatim de `status`/`rating`/`progress`/`watchCount`, C-1..C-7); `buildCardModel` fusiona (badge/favorito/rating/watchCount) en la construcción del modelo, no por repaint; barrera nueva `ensureLibraryIndexReady` en `moviesView.js` (Promise sobre `onLibraryStatsSnapshot`, cota `LIBRARY_READY_TIMEOUT_MS`); `openMovieDetailDialog` la ejecuta antes de `resolveDetailDocId`; re-render dirigido al snapshot tardío; sin regresión en `mode === "library"` (AC-CSM-7) | done (helper con aliases tolerantes `userRating`/`userReview`/`id`; `applyCardLibraryData` pinta badge/nota/«×N»/«En biblioteca»/favorito read-only; barrera + `notifyLibraryIndexReady`; `refreshCatalogCardsWithLibrary`; biblioteca intacta; issue #353) |
+| T02 | dev-frontend | `js/series/seriesState.js`, `js/series/seriesView.js` | REQ-CSM-1, REQ-CSM-2, REQ-CSM-3, REQ-CSM-5, REQ-CSM-9, AC-CSM-2, AC-CSM-6, D-CSM-1, D-CSM-2, D-CSM-4, D-CSM-5, D-CSM-7 | — | Helper puro (resolver sobre `libraryByTmdbId`, `String(tmdbId)`); tarjetas de búsqueda fusionadas (estado/progreso/favorito/rating); barrera nueva `ensureLibraryIndexReady` en `seriesView.js`; `openSeriesDetailDialog` espera la barrera ANTES de bifurcar `loadLibraryDetail` vs `loadCatalogDetail`; re-render al `onLibraryStatsSnapshot` tardío; biblioteca intacta | done (helper + `seriesExternalId`/`toSeriesLibraryItem` verbatim; `resolveSeriesLibraryEntry`; `renderCatalogCardProgress` «Episodio N» con ocultado inline; favorito de catálogo read-only; `openSeriesDetailDialog` await antes del fork con fallback silencioso; `refreshCatalogCards`; biblioteca byte-idéntica; issue #354) |
+| T03 | dev-frontend | `js/games/gamesState.js`, `js/games/gamesView.js` | REQ-CSM-1, REQ-CSM-2, REQ-CSM-3, REQ-CSM-6, REQ-CSM-9, AC-CSM-3, AC-CSM-6, D-CSM-1, D-CSM-2, D-CSM-4, D-CSM-5, D-CSM-7 | — | Helper puro (resolver sobre `tracked` Map, `String(rawgId)`); barrera nueva `ensureLibraryIndexReady` en `gamesView.js` (comprueba `tracked` tras `handleGames`); `resolveDetailDocId(doc, mode)` consulta `tracked` también con `mode === "catalog"`; `openGameDetail` hereda la resolución; tarjetas fusionadas (estado/progreso en unidad del dominio); re-render al snapshot tardío; biblioteca intacta | done (helper + `rawgExternalId`; progreso games = `playtimeMinutes` verbatim vía `hoursOf`, decisión del orquestador; favorito/rating en tarjetas de catálogo según REQ-CSM-3; barrera con waiters + `notifyLibraryIndexReady` tras `handleGames`; `resolveDetailDocId` sin discriminación por modo; re-render con guard de firma; `node --check` OK verificado por QA; issue #355) |
+| T04 | dev-frontend | `js/books/booksState.js`, `js/books/booksView.js` | REQ-CSM-1, REQ-CSM-2, REQ-CSM-3, REQ-CSM-7, REQ-CSM-9, AC-CSM-4, AC-CSM-6, D-CSM-1, D-CSM-2, D-CSM-4, D-CSM-5, D-CSM-7 | — | Helper puro con resolver `findDuplicateBook` (predicado, no Map, tabla R1a); badge de estado aplicado en TODOS los modos (no solo `mode === "library"`); `openBookDetail` reutiliza la barrera existente `ensureLibrarySnapshot` (cota `LIBRARY_READY_TIMEOUT_MS`) con fallback a catálogo sin error visible; re-render al snapshot tardío; biblioteca intacta | done (helper con mapeo docId←id, rating←userRating, progress←currentPage, notes←userReview; badge en todos los modos vía `buildBookCardModel`/`paintCardPersonalData`; `openBookDetail` con `awaitLibrarySnapshot` + `detailOpenToken` y fallback silencioso; `rerenderCatalogCards` con guard de firma; favorito de catálogo read-only (fix MAJOR del review); biblioteca intacta; issue #356) |
+| T05 | dev-frontend | `js/vinyls/vinylsState.js`, `js/vinyls/vinylsView.js` | REQ-CSM-1, REQ-CSM-2, REQ-CSM-3, REQ-CSM-8, REQ-CSM-9, AC-CSM-5, AC-CSM-6, D-CSM-1, D-CSM-2, D-CSM-4, D-CSM-5, D-CSM-7 | — | Helper puro contra `library`/`addedItems` (`ensureLibrarySnapshot`, `subscribeToLibrary`) con resolver de deduplicación; **fijar aquí el campo exacto de identificador de catálogo contra el fichero real** (tabla R1a); tarjetas de búsqueda fusionadas (badge/rating/«en tu biblioteca»); `openVinylDetail` ejecuta `ensureLibrarySnapshot` antes de resolver `docId`; `progress: null` (sin concepto de progreso); re-render al snapshot tardío; biblioteca intacta | done (`vinylCatalogIdentifier`: barcode → discogsReleaseId → mbid → id → artist|title según ALG-V10, decisión T05 documentada; tarjetas fusionadas con badge/rating/favorito read-only y «En colección»; `openVinylDetail` con barrera y docId vía dedupe (los items de catálogo no tienen `id`); `refreshCatalogCards` desde `handleLibrary`; 2 rondas de fixes: regresiones AC-SAS-01a/03a de `refreshCatalogAddButtons` y MAJOR del review (favorito de catálogo read-only, `handleCatalogFavoriteToggle` eliminado); issue #357) |
+| T06 | qa-engineer | `tests/` | AC-CSM-1, AC-CSM-2, AC-CSM-3, AC-CSM-4, AC-CSM-5, AC-CSM-6, AC-CSM-7 | T01..T05 | Suite BDD nueva (ficheros bajo `tests/`) verificando `AC-CSM-1..5` por dominio (tarjeta de búsqueda con item en biblioteca: status/favorito/rating/progreso/wacthCount sembrados verbatim C-7; modal de detalle desde búsqueda vía barrera) + pureza/determinismo/no-mutación (AC-CSM-6) + no regresión `mode === "library"` (AC-CSM-7: mismo `docId`, mismos datos, cero peticiones nuevas); batería completa `node --test --experimental-test-module-mocks "tests/**/*.test.mjs"` en verde | done (`tests/catalog-merge/catalogMerge.test.mjs` 28/28: contrato parametrizado C-2..C-7, semántica de progreso por dominio, aserciones de fuente AC-CSM-1..5, AC-CSM-7 acotado por dominio, sin BOM; triage de 3 fallos en `sas-vinyls.test.mjs` ⇒ 2 regresiones reales de T05 devueltas al owner; batería 781/781 —753 base + 28—; issue #358) |
+| T07 | code-reviewer | (read-only) `openspec/changes/fix-catalog-search-merge/*` + `git diff` | REQ-CSM-1..10, AC-CSM-1..7, NFR-CSM-1..4 | T06 | Única ronda de auditoría limitada a defectos bloqueantes (CRITICAL/MAJOR): contratos de fusión en los 5 dominios, barreras R2a, precedencia C-3, propagación verbatim C-7, un escritor por fichero, cero BOM/mojibake, cobertura AC-CSM-1..7 con tarea propietaria; veredicto en `tasks.md` sin crear issues ni código | done (APPROVED WITH FIXES: 2 MAJOR de favorito con escritura desde tarjetas de catálogo en books y vinyls —REQ-CSM-3/decisión aprobada—, corregidos en las rondas de fix de T04/T05; diff acotado a los 10 ficheros del delta + tasks.md + la suite nueva; sin BOM; sin cambios de exports; no bloqueantes anotados: resolver sin try/catch en series/vinyls, `catalogCardUpdaters` sin limpiar en unmount, duplicación de formato de rating en books; issue #359) |
+
+### Issues
+
+Mapa de issues (cambio `fix-catalog-search-merge`): T01=#353, T02=#354,
+T03=#355, T04=#356, T05=#357, T06=#358, T07=#359. Etiqueta `ready`: #353,
+#354, #355, #356, #357 (sin dependencias); `blocked`: #358 (T06, depende de
+#353..#357) y #359 (T07, depende de #358); se liberan cerrando su dependencia.
+
+### Estado (fix-catalog-search-merge)
+
+- Delta completado (30/12/2026): T01..T07 `done` en las dos tablas; issues
+  #353-#359 creadas y cerradas (mapa: T01=#353, T02=#354, T03=#355, T04=#356,
+  T05=#357, T06=#358, T07=#359). Helper puro `mergeCatalogWithLibraryItem` en
+  los 5 `*State.js`; barreras R2a nuevas en movies/series/games
+  (`ensureLibraryIndexReady`, cota `LIBRARY_READY_TIMEOUT_MS` = 4000) y
+  reutilizada en books/vinyls (`ensureLibrarySnapshot`); tarjetas de búsqueda
+  fusionadas con favorito read-only; `resolveDetailDocId` de games consulta
+  `tracked` en modo catálogo; decisión R1a de vinyls fijada
+  (`vinylCatalogIdentifier`: barcode → discogsReleaseId → mbid → id →
+  artist|title).
+- QA T06: suite `tests/catalog-merge/catalogMerge.test.mjs` 28/28
+  (AC-CSM-1..7, contrato C-2..C-7, semántica de progreso por dominio,
+  aserciones de fuente, AC-CSM-7 acotado). Batería completa 781/781 en verde
+  (`node --test --experimental-test-module-mocks "tests/**/*.test.mjs"`;
+  753 base + 28). Triage: 3 fallos en `sas-vinyls.test.mjs` ⇒ 2 regresiones
+  reales de T05 (`button.disabled` y skip de `els.detailAdd` en
+  `refreshCatalogAddButtons`), corregidas por el owner.
+- Auditoría única T07 (code-reviewer): APPROVED WITH FIXES tras la única
+  ronda del ciclo; 2 MAJOR (favorito con escritura desde tarjetas de catálogo
+  en books y vinyls, REQ-CSM-3), corregidos en T04/T05; diff acotado a los 10
+  ficheros del delta + `tasks.md` + la suite nueva; sin BOM; sin cambios de
+  exports. No bloqueantes anotados: resolver sin try/catch en series/vinyls,
+  `catalogCardUpdaters` sin limpiar en unmount, duplicación de formato de
+  rating en books.
+- Commit en `dev`; sin `git push` (pendiente de confirmación del usuario).

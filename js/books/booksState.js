@@ -19,6 +19,9 @@
 //     con sus valores por defecto (solo lectura, nunca escribe).
 //   - ALG-CX02: `isPending` (predicado de pendiente por sección) y
 //     D-CX02: `pendingFilter` / `togglePendingFilter` (REQ-CX05).
+//   - REQ-CSM-1: `mergeCatalogWithLibraryItem` (helper puro que fusiona
+//     el catálogo con la biblioteca; books resuelve con el predicado
+//     `findDuplicateBook`, tabla R1a).
 //   - UI-B11: mapas de estado, formato, propiedad, géneros y orden.
 //   - UI-B03: `CATALOG_SUBJECTS` con las temáticas del catálogo.
 //
@@ -1259,6 +1262,155 @@ export function findDuplicateBook(snapshot, candidate) {
       storedAuthorNormalized(item) === authorKey
   );
   return match === undefined ? null : match;
+}
+
+// -------------------------------------------------------------
+// REQ-CSM-1 — Fusión del catálogo con la biblioteca (D-CSM-2)
+//
+// El helper es PURO (C-1): sin I/O, sin Firestore, sin DOM y sin
+// estado global. Mismas entradas -> misma salida.
+//
+// La fuente del índice de books es el predicado `findDuplicateBook`
+// (ALG-B10) sobre el snapshot en memoria, envuelto como resolver
+// (tabla R1a, D-CSM-4): books NO usa un `Map` con clave `String(...)`,
+// porque su clave de catálogo es compuesta (`isbn13` →
+// `openLibraryKey` → `googleBooksId` → `title` + `author`).
+// -------------------------------------------------------------
+
+/**
+ * @typedef {Object} BooksLibraryItem
+ * @property {string} docId Id del documento de Firestore.
+ * @property {string} status Estado literal de la biblioteca (sin
+ *   normalizar, C-7).
+ * @property {boolean} isFavorite Marcador de favorito.
+ * @property {number|null} rating Valoración personal, verbatim (R1b).
+ * @property {number|null} progress Página actual, verbatim; `null`
+ *   cuando no está registrada (R1c).
+ * @property {string} notes Review de la biblioteca ("" si está vacío).
+ * @property {number} addedAt Fecha de alta en epoch ms.
+ */
+
+/**
+ * @typedef {Object} BooksCatalogMergeResult
+ * @property {unknown} catalog Item del catálogo, intacto (C-4).
+ * @property {BooksLibraryItem|null} libraryItem Entrada de la
+ *   biblioteca o `null` cuando el item no está en la biblioteca.
+ * @property {boolean} isTracked `true` <=> `libraryItem !== null`.
+ */
+
+/**
+ * Identificador externo de un item del catálogo (books): la clave del
+ * catálogo (`openLibraryKey` → `googleBooksId` → `isbn13` → `id`).
+ *
+ * Se devuelve SIEMPRE como cadena: el helper la normaliza otra vez
+ * con `String(...)` antes de invocar el resolver (C-2).
+ *
+ * @param {unknown} item
+ * @returns {string}
+ */
+function catalogExternalId(item) {
+  const source = isPlainObject(item) ? item : {};
+  for (const key of ["openLibraryKey", "googleBooksId", "isbn13", "id"]) {
+    const value = source[key];
+    if (typeof value === "string" && value.trim() !== "") return value.trim();
+    if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  }
+  return "";
+}
+
+/**
+ * Id del documento de la biblioteca (`id` → `bookId` → `docId`).
+ * @param {unknown} entry
+ * @returns {string}
+ */
+function libraryDocIdOf(entry) {
+  const source = isPlainObject(entry) ? entry : {};
+  for (const key of ["id", "bookId", "docId"]) {
+    const value = source[key];
+    if (typeof value === "string" && value.trim() !== "") return value.trim();
+  }
+  return "";
+}
+
+/**
+ * Número verbatim de un campo de la biblioteca: `null` cuando el
+ * campo no está registrado. El valor se copia TAL CUAL, sin
+ * convertir la escala (C-7, R1b).
+ * @param {unknown} value
+ * @returns {number|null}
+ */
+function toVerbatimNumber(value) {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+/**
+ * Fecha de alta en epoch ms. Un `Timestamp` de Firestore se convierte
+ * a milisegundos; cualquier otro valor cuenta como 0.
+ * @param {unknown} value
+ * @returns {number}
+ */
+function toAddedAtMillis(value) {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (value !== null && typeof value === "object") {
+    const millis = typeof value.toMillis === "function" ? value.toMillis() : null;
+    if (typeof millis === "number" && Number.isFinite(millis)) return millis;
+  }
+  return 0;
+}
+
+/**
+ * Fusiona los metadatos remotos de un item del catálogo con los datos
+ * personales de la biblioteca (REQ-CSM-1, C-1..C-7).
+ *
+ * - **Puro**: sin I/O, sin Firestore, sin DOM y sin estado global.
+ *   Determinista: las mismas entradas devuelven la misma salida (C-1).
+ * - **Clave**: el resolver se invoca SIEMPRE con `String(externalId)`
+ *   (C-2); nunca se compara un `Number` con un `String`.
+ * - **Precedencia**: la biblioteca gana en `docId`, `status`,
+ *   `isFavorite`, `rating`, `progress` y `notes` (C-3). El catálogo
+ *   solo aporta metadatos remotos.
+ * - **Verbatim**: `status`, `rating` y `progress` se copian tal cual,
+ *   sin normalizar ni convertir escalas (C-7, R1b). `progress` es la
+ *   página actual (`currentPage`) y vale `null` cuando no está
+ *   registrada (R1c).
+ * - **No mutación**: ni el item del catálogo ni la entrada del índice
+ *   se modifican (C-4).
+ * - **Ausencia**: si el resolver devuelve `undefined`, `libraryItem`
+ *   es `null`, `isTracked` es `false` y el catálogo queda intacto (C-5).
+ *
+ * @template TCatalog
+ * @template TLibraryEntry
+ * @param {TCatalog} catalogItem Item crudo del catálogo.
+ * @param {(externalId: string) => TLibraryEntry|undefined} resolveLibraryEntry
+ *   Resolver sobre el índice en memoria de la biblioteca.
+ * @returns {BooksCatalogMergeResult}
+ */
+export function mergeCatalogWithLibraryItem(catalogItem, resolveLibraryEntry) {
+  const catalog = catalogItem;
+  const resolver =
+    typeof resolveLibraryEntry === "function" ? resolveLibraryEntry : null;
+  const entry = resolver
+    ? resolver(String(catalogExternalId(catalogItem)))
+    : undefined;
+
+  if (entry === null || entry === undefined) {
+    return { catalog, libraryItem: null, isTracked: false };
+  }
+
+  const source = isPlainObject(entry) ? entry : {};
+  return {
+    catalog,
+    libraryItem: {
+      docId: libraryDocIdOf(source),
+      status: typeof source.status === "string" ? source.status : "",
+      isFavorite: source.isFavorite === true,
+      rating: toVerbatimNumber(source.userRating),
+      progress: toVerbatimNumber(source.currentPage),
+      notes: typeof source.userReview === "string" ? source.userReview : "",
+      addedAt: toAddedAtMillis(source.addedAt),
+    },
+    isTracked: true,
+  };
 }
 
 // -------------------------------------------------------------

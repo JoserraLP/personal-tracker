@@ -1276,6 +1276,150 @@ export function findDuplicateVinyl(snapshot, candidate) {
 }
 
 // -------------------------------------------------------------
+// REQ-CSM-1 — Fusión del catálogo con la biblioteca (AC-CSM-5,
+// AC-CSM-6, D-CSM-1, D-CSM-2, D-CSM-4, D-CSM-7)
+// -------------------------------------------------------------
+
+/**
+ * Identificador de catálogo de un vinilo (tabla R1a, fila `vinyls`).
+ *
+ * DECISIÓN T05 (la fila de `vinyls` estaba marcada como «Parcial»):
+ * `vinyls` NO tiene un único `externalId`. El mismo disco llega del
+ * catálogo con identificadores distintos según su origen (Discogs,
+ * MusicBrainz o el código de barras) y la vinculación con la
+ * biblioteca se resuelve por el predicado de deduplicación
+ * `findDuplicateVinyl` (ALG-V10), cuyo orden estricto y excluyente
+ * es:
+ *
+ *   1. `barcode`
+ *   2. `discogsReleaseId`
+ *   3. `mbid` (comparado en minúsculas)
+ *   4. `artist` + `title` normalizados
+ *
+ * Ese mismo orden decide el «identificador de catálogo» que se
+ * entrega al resolver: la cadena canónica del primer criterio
+ * disponible (el `id` del documento es el último recurso). El
+ * predicado `findDuplicateVinyl` sigue siendo el que devuelve la
+ * entrada de la biblioteca (D-CSM-4: el resolver se inyecta y
+ * `vinyls` resuelve por predicado, no por un `Map` de claves).
+ *
+ * @param {Record<string, unknown>} catalogItem
+ * @returns {string} Identificador canónico ("" cuando no hay ninguno).
+ */
+export function vinylCatalogIdentifier(catalogItem) {
+  const source = isPlainObject(catalogItem) ? catalogItem : {};
+
+  const barcode = normalizeBarcode(source.barcode);
+  if (barcode !== null) return barcode;
+
+  const discogsReleaseId = toOptionalIdString(source.discogsReleaseId);
+  if (discogsReleaseId !== null) return discogsReleaseId;
+
+  const mbid = toOptionalIdString(source.mbid);
+  if (mbid !== null) return mbid.toLocaleLowerCase("en-US");
+
+  const id = toOptionalIdString(source.id);
+  if (id !== null) return id;
+
+  const artist = normalizeVinylText(source.artist);
+  const title = normalizeVinylText(source.title);
+  if (artist === "" || title === "") return "";
+  return `${artist}|${title}`;
+}
+
+/**
+ * Epoch en ms de un sello de tiempo (`addedAt`), o 0.
+ * @param {unknown} value
+ * @returns {number}
+ */
+function toEpochMillis(value) {
+  if (typeof value === "number") return Number.isFinite(value) ? value : 0;
+  if (value !== null && typeof value === "object") {
+    const toMillis = /** @type {{ toMillis?: () => unknown }} */ (value).toMillis;
+    if (typeof toMillis === "function") {
+      try {
+        const parsed = toMillis.call(value);
+        return typeof parsed === "number" && Number.isFinite(parsed) ? parsed : 0;
+      } catch (error) {
+        return 0;
+      }
+    }
+  }
+  return 0;
+}
+
+/**
+ * Entrada de la biblioteca con los campos canónicos del contrato
+ * (REQ-CSM-1, C-3, C-7, R1b, R1c).
+ *
+ * - `status` es el estado de posesión de `vinyls` (`ownershipStatus`)
+ *   y se propaga VERBATIM: nunca se normaliza ni se inventa.
+ * - `rating` es la puntuación del usuario (`userRating`, escala
+ *   0-10) y se propaga VERBATIM (tabla R1b).
+ * - `progress` es SIEMPRE `null`: `vinyls` no tiene concepto de
+ *   progreso (tabla R1c).
+ * - `notes` se propaga verbatim ("" cuando no hay).
+ *
+ * @param {Record<string, unknown>} entry
+ * @returns {Record<string, unknown>}
+ */
+function vinylLibraryItem(entry) {
+  const source = isPlainObject(entry) ? entry : {};
+  const status =
+    toTrimmedString(source.status) ?? toTrimmedString(source.ownershipStatus);
+  const rawRating =
+    source.rating === undefined || source.rating === null
+      ? source.userRating
+      : source.rating;
+  return {
+    ...source,
+    docId: toTrimmedString(source.docId) ?? toTrimmedString(source.id) ?? "",
+    status: status ?? null,
+    isFavorite: source.isFavorite === true,
+    rating: toOptionalNumber(rawRating),
+    progress: null,
+    notes: toTrimmedString(source.notes) ?? "",
+    addedAt: toEpochMillis(source.addedAt),
+  };
+}
+
+/**
+ * Fusión pura del catálogo remoto con la entrada de la biblioteca
+ * (REQ-CSM-1, AC-CSM-6, D-CSM-1, D-CSM-2, D-CSM-4, D-CSM-7).
+ *
+ * Contrato común (C-1..C-7):
+ *
+ * - El catálogo se devuelve INTACTO: nunca se muta (C-4) y la
+ *   búsqueda nunca se bloquea esperando la barrera (D-CSM-5).
+ * - El resolver se invoca SIEMPRE con el identificador de catálogo
+ *   normalizado con `String()` (C-2) y con el item remoto como
+ *   segundo argumento, de modo que los dominios que resuelven por
+ *   predicado (`vinyls`, D-CSM-4) deduplican sin inventar un `Map`
+ *   de claves.
+ * - Si el resolver no devuelve una entrada, `libraryItem` es `null`
+ *   y `isTracked` es `false` (C-5).
+ * - Los campos personales de la biblioteca GANAN sobre los del
+ *   catálogo (C-3) y se propagan VERBATIM (C-7).
+ * - La función es determinista: mismas entradas -> misma salida
+ *   (C-1). No hay I/O, ni Firestore, ni DOM, ni estado global.
+ *
+ * @param {Record<string, unknown>} catalogItem Item crudo del catálogo.
+ * @param {(externalId: string, catalogItem: Record<string, unknown>) => (Record<string, unknown>|undefined|null)} resolveLibraryEntry
+ * @returns {{ catalog: Record<string, unknown>, libraryItem: Record<string, unknown>|null, isTracked: boolean }}
+ */
+export function mergeCatalogWithLibraryItem(catalogItem, resolveLibraryEntry) {
+  const catalog = catalogItem;
+  let entry = null;
+  if (typeof resolveLibraryEntry === "function") {
+    const externalId = String(vinylCatalogIdentifier(catalog));
+    const resolved = resolveLibraryEntry(externalId, catalog);
+    if (isPlainObject(resolved)) entry = resolved;
+  }
+  const libraryItem = entry === null ? null : vinylLibraryItem(entry);
+  return { catalog, libraryItem, isTracked: libraryItem !== null };
+}
+
+// -------------------------------------------------------------
 // REQ-CX05 — Filtro directo «Pendientes» (ALG-CX02, D-CX02, D-CX04)
 //
 // El chip «Pendientes» (UI-CX06) se apoya en dos piezas:

@@ -147,6 +147,7 @@ import {
   getPendingFilter,
   isPending,
   isPlaceholderEpisode,
+  mergeCatalogWithLibraryItem,
   parseUserRating,
   sortSeries,
   subscribePendingFilter,
@@ -211,6 +212,12 @@ const MIN_SEARCH_CHARS = 2;
 
 /** Tamaño de póster de las tarjetas (API-S08). */
 const POSTER_SIZE = "w500";
+
+/**
+ * Cota de espera del índice de biblioteca (REQ-CSM-2, tabla R2a).
+ * Al vencer, la ficha cae al detalle de catálogo sin error visible.
+ */
+const LIBRARY_READY_TIMEOUT_MS = 4000;
 
 /**
  * Pestañas de la sección (UI-S01). Los ids son estables (REQ-C2) y
@@ -676,7 +683,8 @@ function clearNode(container) {
  *   loaded: boolean,
  *   loading: boolean,
  *   query: string,
- *   lists: Record<string, Array<Record<string, unknown>>>
+ *   lists: Record<string, Array<Record<string, unknown>>>,
+ *   results: Array<Record<string, unknown>>
  * }} catalog
  */
 
@@ -704,6 +712,7 @@ function createViewState() {
       loading: false,
       query: "",
       lists,
+      results: [],
     },
   };
 }
@@ -794,6 +803,15 @@ const catalogAddButtons = new Map();
 /** Nodos de estado vacío de cada lista del catálogo. */
 const catalogListEmptyNodes = new Map();
 
+/**
+ * Resolvers pendientes de la barrera del índice de biblioteca
+ * (REQ-CSM-2, tabla R2a). Cada ficha que espera al índice añade el
+ * suyo y se quita al resolverse o al vencer la cota.
+ *
+ * @type {Set<(ready: boolean) => void>}
+ */
+const libraryIndexWaiters = new Set();
+
 /** Escuchas de las pestañas, para poder retirarlas al desmontar. */
 const tabListeners = new Map();
 
@@ -880,7 +898,16 @@ export function describeRepositoryError(error) {
  * @property {number|null} rating Nota de TMDB.
  * @property {string|null} posterPath Ruta del póster en TMDB.
  * @property {string|null} status Estado interno (solo biblioteca).
+ * @property {string} statusLabel Etiqueta visible del estado (UI-S12).
  * @property {boolean} isFavorite Favorito (solo biblioteca).
+ * @property {boolean} isTracked `true` si el item del catálogo está en
+ *   la biblioteca del usuario (REQ-CSM-3).
+ * @property {string|null} libraryDocId Doc de la biblioteca del item
+ *   del catálogo (REQ-CSM-3).
+ * @property {number|null} libraryProgress Progreso de la biblioteca
+ *   (episodio actual) del item del catálogo (tabla R1c).
+ * @property {number|null} userRating Nota personal de la biblioteca
+ *   del item del catálogo (REQ-CSM-3).
  * @property {number} watchedEpisodes Episodios vistos (solo biblioteca).
  * @property {number|null} numberOfEpisodes Total de episodios.
  * @property {number} rewatchCount Revisionados (solo biblioteca).
@@ -930,11 +957,27 @@ function buildCardModel(series, context, gridKey = "") {
         : yearFromFirstAirDate(source.firstAirDate)
       : yearFromFirstAirDate(source.firstAirDate);
 
+  // Fusión con la biblioteca (REQ-CSM-3): una sola fusión por item,
+  // al construir el modelo de tarjeta (no por repintado). La búsqueda
+  // NUNCA espera a la barrera: si el índice aún no está poblado, la
+  // tarjeta se pinta sin datos personales y se repinta al llegar el
+  // snapshot (REQ-CSM-3 C-2, REQ-CSM-9).
+  const merge =
+    context === "catalog"
+      ? mergeCatalogWithLibraryItem(source, resolveSeriesLibraryEntry)
+      : { catalog: source, libraryItem: null, isTracked: false };
+  const libraryItem = merge.libraryItem;
+
+  // La nota personal de la biblioteca gana sobre la de TMDB (C-3); si
+  // no hay nota personal se muestra la de TMDB (metadato remoto).
+  const userRating = libraryItem?.rating ?? null;
   const rating =
     context === "catalog"
-      ? typeof source.voteAverage === "number"
-        ? source.voteAverage
-        : null
+      ? userRating !== null
+        ? userRating
+        : typeof source.voteAverage === "number"
+          ? source.voteAverage
+          : null
       : typeof source.tmdbRating === "number"
         ? source.tmdbRating
         : null;
@@ -952,6 +995,35 @@ function buildCardModel(series, context, gridKey = "") {
       ? Math.max(0, Math.trunc(source.watchedEpisodesCount))
       : 0;
 
+  // El estado y la marca de favorito los pone la biblioteca cuando el
+  // item está en ella (C-3). En «Mi biblioteca» el valor es el del
+  // propio documento: el camino no cambia (REQ-CSM-10).
+  const status =
+    context === "catalog"
+      ? (libraryItem?.status ?? null)
+      : typeof source.status === "string"
+        ? source.status
+        : null;
+
+  const isFavorite =
+    context === "catalog"
+      ? libraryItem?.isFavorite === true
+      : source.isFavorite === true;
+
+  // Etiqueta visible del badge de estado (UI-S12). En el catálogo, un
+  // estado fuera del vocabulario se muestra tal cual: la biblioteca
+  // manda y perder el dato sería peor que mostrarlo.
+  const statusLabel =
+    context === "catalog"
+      ? status === null || status === ""
+        ? ""
+        : Object.prototype.hasOwnProperty.call(STATUS_LABELS, status)
+          ? STATUS_LABELS[status]
+          : status
+      : status && Object.prototype.hasOwnProperty.call(STATUS_LABELS, status)
+        ? STATUS_LABELS[status]
+        : "";
+
   return {
     key:
       context === "catalog"
@@ -965,8 +1037,9 @@ function buildCardModel(series, context, gridKey = "") {
       typeof source.posterPath === "string" && source.posterPath.trim() !== ""
         ? source.posterPath
         : null,
-    status: typeof source.status === "string" ? source.status : null,
-    isFavorite: source.isFavorite === true,
+    status,
+    statusLabel,
+    isFavorite,
     watchedEpisodes,
     numberOfEpisodes,
     rewatchCount:
@@ -983,6 +1056,16 @@ function buildCardModel(series, context, gridKey = "") {
         : 1,
     tmdbId,
     docId,
+    // Datos personales fusionados (solo catálogo): el item está en la
+    // biblioteca del usuario (REQ-CSM-3).
+    isTracked: merge.isTracked === true,
+    libraryDocId:
+      context === "catalog" && typeof libraryItem?.docId === "string"
+        ? libraryItem.docId
+        : null,
+    libraryProgress:
+      context === "catalog" ? (libraryItem?.progress ?? null) : null,
+    userRating,
     raw: source,
   };
 }
@@ -1036,16 +1119,18 @@ function createSeriesCard(series, context, gridKey = "") {
     const text = formatRating(model.rating);
     ratingNode.textContent = text === null ? "" : `★ ${text}`;
     ratingNode.hidden = text === null;
+    // En el catálogo la nota puede ser la personal (la biblioteca
+    // gana sobre el dato remoto, C-3): el title lo aclara.
+    if (model.context === "catalog") {
+      ratingNode.title =
+        text === null ? "" : model.userRating !== null ? "Tu nota" : "Nota de TMDB";
+    }
   }
 
   // --- Badge de estado en español (UI-S12) ------------------------
   const statusNode = card.querySelector('[data-series-role="status"]');
   if (statusNode) {
-    const label =
-      model.status &&
-      Object.prototype.hasOwnProperty.call(STATUS_LABELS, model.status)
-        ? STATUS_LABELS[model.status]
-        : "";
+    const label = model.statusLabel;
     statusNode.textContent = label;
     if (model.status) statusNode.dataset.status = model.status;
     else delete statusNode.dataset.status;
@@ -1104,7 +1189,26 @@ function createSeriesCard(series, context, gridKey = "") {
   const favoriteButton = card.querySelector('[data-series-role="favorite"]');
   if (favoriteButton instanceof HTMLElement) {
     favoriteButton.id = `series-card-favorite-${model.key}`;
-    if (model.context !== "library") {
+    if (model.context === "catalog") {
+      // En el catálogo el favorito es un marcador de solo lectura: el
+      // alta y la edición se hacen en «Mi biblioteca» (REQ-CSM-3), así
+      // que el botón no dispara escrituras.
+      const marked = model.isTracked && model.isFavorite;
+      favoriteButton.hidden = !marked;
+      favoriteButton.disabled = true;
+      favoriteButton.setAttribute("aria-pressed", marked ? "true" : "false");
+      const favoriteLabel = favoriteButton.querySelector(
+        '[data-series-role="favorite-label"]'
+      );
+      if (favoriteLabel) favoriteLabel.textContent = "Favorita";
+      favoriteButton.setAttribute(
+        "aria-label",
+        marked
+          ? `${model.title} está marcada como favorita en tu biblioteca`
+          : `${model.title} está en tu biblioteca`
+      );
+      favoriteButton.title = "Gestiónalo en «Mi biblioteca»";
+    } else if (model.context !== "library") {
       favoriteButton.hidden = true;
     } else {
       // La plantilla lo trae oculto: en la biblioteca sí se muestra.
@@ -1143,6 +1247,13 @@ function renderCardProgress(card, model) {
   // se oculta: si no, cada tarjeta clonada repetiría
   // `id="series-card-progress"` (ids duplicados en el DOM).
   progress.id = `series-card-progress-${model.key}`;
+
+  // En el catálogo no se conoce el total de episodios: se muestra el
+  // episodio actual de la biblioteca (tabla R1c, REQ-CSM-3).
+  if (model.context === "catalog") {
+    renderCatalogCardProgress(progress, model);
+    return;
+  }
 
   const total = model.numberOfEpisodes;
   const watched = model.watchedEpisodes;
@@ -1183,6 +1294,41 @@ function renderCardProgress(card, model) {
 }
 
 /**
+ * Progreso de una tarjeta del catálogo: el episodio actual de la
+ * biblioteca (tabla R1c). Sin total de episodios no hay barra ni
+ * porcentaje: el atributo `hidden` no basta porque la hoja de estilo
+ * fija `display: block` en la barra, así que se oculta con el estilo
+ * en línea.
+ *
+ * @param {HTMLElement} progress
+ * @param {CardModel} model
+ */
+function renderCatalogCardProgress(progress, model) {
+  const episode = model.libraryProgress;
+
+  if (episode === null) {
+    progress.hidden = true;
+    return;
+  }
+
+  const labelNode = progress.querySelector('[data-series-role="progress-label"]');
+  const bar = progress.querySelector('[data-series-role="progress-bar"]');
+  const percentNode = progress.querySelector('[data-series-role="progress-percent"]');
+
+  progress.hidden = false;
+  if (labelNode) labelNode.textContent = `Episodio ${episode}`;
+
+  if (bar) {
+    bar.hidden = true;
+    bar.style.display = "none";
+  }
+  if (percentNode) {
+    percentNode.hidden = true;
+    percentNode.style.display = "none";
+  }
+}
+
+/**
  * Etiqueta original de un botón «Añadir»: la capturada al pintarlo
  * (`data-add-label`). Si no existe, se usa la etiqueta por defecto
  * (D-SAS-09).
@@ -1195,6 +1341,28 @@ function addButtonLabel(button) {
   return typeof label === "string" && label.trim() !== ""
     ? label
     : ADD_BUTTON_LABEL;
+}
+
+/**
+ * Resolvedor sobre el índice de biblioteca por id externo de TMDB
+ * (tabla R1a). La clave del índice es textual: se normaliza con
+ * `String(...)` para no comparar `Number` con `String` (C-2,
+ * D-CSM-01). Un lookup defensivo falla hacia `undefined`.
+ *
+ * @param {string|number|null|undefined} externalId
+ * @returns {Record<string, unknown>|undefined}
+ */
+function resolveSeriesLibraryEntry(externalId) {
+  if (externalId === null || externalId === undefined) return undefined;
+
+  const key = String(externalId);
+  if (key === "" || key === "null" || key === "undefined") return undefined;
+
+  try {
+    return state.libraryByTmdbId.get(key);
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -1553,6 +1721,7 @@ function onCatalogSearchInput() {
     // Búsqueda cancelada: se descarta cualquier respuesta en vuelo.
     searchToken += 1;
     state.catalog.query = "";
+    state.catalog.results = [];
     setMessage(dom?.catalog?.error, "");
     showCatalogSections();
     return;
@@ -1584,6 +1753,9 @@ async function runCatalogSearch(query) {
     if (token !== searchToken) return;
 
     const series = Array.isArray(result?.results) ? result.results : [];
+    // Los resultados se guardan: si el snapshot de biblioteca llega
+    // tarde, las tarjetas se repintan sin volver a buscar (REQ-CSM-9).
+    state.catalog.results = series;
     renderCards(grid, series, "catalog");
 
     const emptyNode = dom?.catalog?.empty;
@@ -1596,6 +1768,7 @@ async function runCatalogSearch(query) {
   } catch (error) {
     if (token !== searchToken) return;
 
+    state.catalog.results = [];
     clearNode(grid);
     setVisible(dom?.catalog?.empty, false);
     const message = describeTmdbError(error);
@@ -1606,6 +1779,42 @@ async function runCatalogSearch(query) {
   } finally {
     if (token === searchToken && grid) grid.removeAttribute("aria-busy");
   }
+}
+
+/**
+ * Repinta las tarjetas del catálogo con los datos personales de la
+ * biblioteca (REQ-CSM-9).
+ *
+ * Solo repinta: no hace ninguna petición de búsqueda ni de red. Se
+ * llama cuando llega el snapshot de biblioteca después del primer
+ * pintado de los resultados, para que las tarjetas visibles muestren
+ * el estado, el favorito, la nota y el progreso (REQ-CSM-3).
+ *
+ * @returns {void}
+ */
+function refreshCatalogCards() {
+  let repainted = false;
+
+  // Resultados de la búsqueda en curso.
+  const resultsGrid = dom?.catalog?.resultsGrid ?? null;
+  const results = state.catalog.results;
+  if (resultsGrid && Array.isArray(results) && results.length > 0) {
+    renderCards(resultsGrid, results, "catalog");
+    repainted = true;
+  }
+
+  // Listas del catálogo (página 1 de cada lista).
+  const grids = dom?.catalog?.grids ?? {};
+  for (const list of CATALOG_LISTS) {
+    const grid = grids[list.key] ?? null;
+    const items = state.catalog.lists[list.key];
+    if (!grid || !Array.isArray(items) || items.length === 0) continue;
+    renderCards(grid, items, "catalog");
+    repainted = true;
+  }
+
+  // Los botones «Añadir» se refrescan con la verdad en memoria.
+  if (repainted) syncCatalogAddButtons();
 }
 
 // -------------------------------------------------------------
@@ -2069,6 +2278,68 @@ function onLibrarySearchInput() {
 // -------------------------------------------------------------
 
 /**
+ * Libera a las fichas que esperaban el índice de biblioteca
+ * (REQ-CSM-2, tabla R2a). Se invoca cuando el snapshot ya ha
+ * poblado el índice: el detalle puede decidir con verdad.
+ */
+function notifyLibraryIndexReady() {
+  if (libraryIndexWaiters.size === 0) return;
+
+  const waiters = [...libraryIndexWaiters];
+  libraryIndexWaiters.clear();
+  for (const waiter of waiters) waiter(true);
+}
+
+/**
+ * Barrera de espera del índice de biblioteca (REQ-CSM-2, tabla R2a).
+ *
+ * Devuelve `true` si el índice en memoria está poblado (o si el
+ * snapshot acaba de llegar) y `false` si vence la cota de espera. La
+ * búsqueda NUNCA espera a esta barrera: la pintan ya y se repintan
+ * cuando llega el snapshot (REQ-CSM-3 C-2, D-CSM-05).
+ *
+ * @param {number} [timeoutMs] Cota de espera; por defecto
+ *   `LIBRARY_READY_TIMEOUT_MS`.
+ * @returns {Promise<boolean>}
+ */
+function ensureLibraryIndexReady(timeoutMs = LIBRARY_READY_TIMEOUT_MS) {
+  // El índice ya está poblado: no hace falta esperar.
+  if (state.libraryByTmdbId.size > 0) return Promise.resolve(true);
+
+  const limit =
+    typeof timeoutMs === "number" &&
+    Number.isFinite(timeoutMs) &&
+    timeoutMs > 0
+      ? timeoutMs
+      : LIBRARY_READY_TIMEOUT_MS;
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer = null;
+    /** @type {(ready: boolean) => void} */
+    let waiter = null;
+
+    const finish = (ready) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (waiter) libraryIndexWaiters.delete(waiter);
+      resolve(ready);
+    };
+
+    waiter = (ready) => finish(ready);
+    libraryIndexWaiters.add(waiter);
+
+    // Al vencer la cota se cae al detalle de catálogo: nunca se ve un
+    // error (REQ-CSM-2 C-2).
+    timer = setTimeout(() => finish(false), limit);
+  });
+}
+
+/**
  * Recibe el snapshot de la biblioteca **sin** filtros: alimenta la
  * barra de estadísticas (UI-S02) y el índice de series ya añadidas
  * que usa el catálogo.
@@ -2104,6 +2375,13 @@ function onLibraryStatsSnapshot(series) {
   if (libraryFilteredLoaded) {
     updateLibraryEmptyState();
   }
+
+  // REQ-CSM-9: si el snapshot llega tarde, las tarjetas del catálogo ya
+  // pintadas se repintan con los datos personales (sin peticiones).
+  refreshCatalogCards();
+
+  // La barrera del índice se resuelve al poblar el índice (tabla R2a).
+  notifyLibraryIndexReady();
 }
 
 /**
@@ -3634,6 +3912,37 @@ async function openSeriesDetailDialog(model) {
     return;
   }
 
+  // Desde el catálogo la ficha puede ser la de la biblioteca: se
+  // espera a que el índice esté listo (REQ-CSM-5, tabla R2a) ANTES de
+  // bifurcar. Hasta ahora la bifurcación ocurría sobre un índice
+  // posiblemente vacío, así que la serie acababa siempre en el
+  // detalle de catálogo.
+  let indexReady = false;
+  try {
+    indexReady = await ensureLibraryIndexReady();
+  } catch {
+    // La barrera nunca rechaza, pero un fallo inesperado no puede
+    // dejar la ficha a medias: se cae al detalle de catálogo.
+    indexReady = false;
+  }
+
+  const entry = indexReady
+    ? resolveSeriesLibraryEntry(model?.tmdbId ?? null)
+    : undefined;
+  const libraryDocId =
+    entry && typeof entry.id === "string" && entry.id !== "" ? entry.id : null;
+
+  if (libraryDocId) {
+    detailState.docId = libraryDocId;
+    detailState.inLibrary = true;
+    // El botón de la ficha refleja la verdad en memoria (UI-SAS-01).
+    syncDetailAddButton();
+    await loadLibraryDetail(libraryDocId, false);
+    return;
+  }
+
+  // Sin índice, o con la cota vencida, se carga el detalle de
+  // catálogo: nunca se ve un error (REQ-CSM-2 C-2).
   await loadCatalogDetail(model?.tmdbId ?? null);
 }
 
