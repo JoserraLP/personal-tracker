@@ -1751,7 +1751,17 @@ function createVinylCard(item, mode) {
     const inCollection = isInCollection(source);
     addElement.disabled = inCollection;
     setText(addElement, inCollection ? IN_COLLECTION_LABEL : ADD_LABEL);
-    if (mode === "catalog") catalogItems.set(addElement, source);
+    if (mode === "catalog") {
+      catalogItems.set(addElement, source);
+      // The state of the button is exposed through data attributes: the
+      // marker of the add button, its idle label, the release and the
+      // busy state (D-SAS-05). The cards of the collection never write
+      // on them (T-V08).
+      addElement.setAttribute("data-add-button", "");
+      addElement.setAttribute("data-add-label", ADD_LABEL);
+      addElement.setAttribute("data-item-key", String(cardKey(item)));
+      addElement.setAttribute("data-busy", "false");
+    }
     on(
       addElement,
       "click",
@@ -1798,17 +1808,37 @@ function createVinylCard(item, mode) {
 
 /**
  * Refreshes the «Añadir» buttons of the visible catalog cards
- * (AC-V38).
+ * (AC-V38, D-SAS-05): the buttons are found by their marker and
+ * their state is read from the data attributes, so the refresh never
+ * re-renders the grid.
+ * @param {HTMLElement} [root] Scope of the search.
+ * @returns {void}
  */
-function refreshCatalogAddButtons() {
-  if (!els.catalogGrid) return;
-  const buttons = els.catalogGrid.querySelectorAll('[data-vinyl-role="add"]');
+function refreshCatalogAddButtons(root = els.root) {
+  const scope = root || els.root;
+  if (!scope) return;
+  const buttons = scope.querySelectorAll("[data-add-button]");
   buttons.forEach((button) => {
-    const item = catalogItems.get(button);
-    if (!item) return;
-    const inCollection = isInCollection(item);
-    button.disabled = inCollection;
-    setText(button, inCollection ? IN_COLLECTION_LABEL : ADD_LABEL);
+    // A button with a write in flight is not touched (AC-SAS-01c).
+    if (button.getAttribute("data-busy") === "true") return;
+    const key = String(button.getAttribute("data-item-key") || "");
+    let inCollection = false;
+    try {
+      const inAdded =
+        Array.isArray(addedItems) &&
+        addedItems.some((it) => String(it.id) === key);
+      const inLibrary =
+        Array.isArray(library) && library.some((it) => String(it.id) === key);
+      inCollection = key !== "" && (inAdded || inLibrary);
+    } catch (error) {
+      inCollection = false;
+    }
+    button.disabled = false;
+    button.textContent = inCollection
+      ? IN_COLLECTION_LABEL
+      : button.getAttribute("data-add-label") || ADD_LABEL;
+    if (inCollection) button.setAttribute("data-in-library", "");
+    else button.removeAttribute("data-in-library");
   });
 }
 
@@ -1839,8 +1869,13 @@ async function handleAddToCollection(button, options = {}) {
   const item = catalogItems.get(button);
   if (!item || !button) return "";
 
+  // The button that triggered the write is captured before the first
+  // await: only it is released when the write ends (AC-SAS-01c).
+  const trigger = button;
   const idleLabel =
-    typeof options.idleLabel === "string" ? options.idleLabel : ADD_LABEL;
+    typeof options.idleLabel === "string"
+      ? options.idleLabel
+      : trigger.getAttribute("data-add-label") || trigger.textContent || ADD_LABEL;
   const busyLabel =
     typeof options.busyLabel === "string" ? options.busyLabel : ADDING_LABEL;
   const reportError =
@@ -1851,8 +1886,9 @@ async function handleAddToCollection(button, options = {}) {
     return "";
   }
 
-  button.disabled = true;
-  setText(button, busyLabel);
+  trigger.setAttribute("data-busy", "true");
+  trigger.disabled = true;
+  trigger.textContent = busyLabel;
 
   try {
     // The snapshot must be loaded before the add (D-V04, AC-V38):
@@ -1860,17 +1896,44 @@ async function handleAddToCollection(button, options = {}) {
     // an empty one.
     const snapshot = await ensureLibrarySnapshot();
     const docId = await addFromCatalog(item, snapshot);
-    addedItems.push(item);
+    // The release is registered once: the push is idempotent, because
+    // the shared handler may have registered it already (D-SAS-05).
+    const key = String(cardKey(item));
+    if (!addedItems.some((it) => String(it.id) === key)) {
+      addedItems.push({ id: key, ...item });
+    }
     showStatusNotice(ADD_SUCCESS_MESSAGE);
-    refreshCatalogAddButtons();
+    refreshCatalogAddButtons(els.root);
     const id = typeof docId === "string" ? docId : "";
     if (typeof options.onSuccess === "function") options.onSuccess(id);
     return id;
   } catch (error) {
     reportError(ADD_ERROR_MESSAGE);
-    button.disabled = false;
-    setText(button, idleLabel);
     return "";
+  } finally {
+    // Only the captured button is released, and it never throws
+    // (AC-SAS-01c).
+    try {
+      trigger.disabled = false;
+      trigger.setAttribute("data-busy", "false");
+      let inCollection = false;
+      try {
+        const key = String(cardKey(item));
+        const inAdded =
+          Array.isArray(addedItems) &&
+          addedItems.some((it) => String(it.id) === key);
+        const inLibrary =
+          Array.isArray(library) && library.some((it) => String(it.id) === key);
+        inCollection = key !== "" && (inAdded || inLibrary);
+      } catch (error) {
+        inCollection = false;
+      }
+      trigger.textContent = inCollection ? IN_COLLECTION_LABEL : idleLabel;
+      refreshCatalogAddButtons(els.root);
+    } catch (error) {
+      // The release of the button must never break the flow.
+      void error;
+    }
   }
 }
 
@@ -2850,6 +2913,16 @@ function ensureDetailAddButton() {
     detailAddCreated = true;
   }
 
+  // The state of the button is exposed through data attributes: the
+  // idle label, the release and the busy state (UI-CX02).
+  button.setAttribute("data-add-button", "");
+  button.setAttribute("data-add-label", DETAIL_ADD_LABEL);
+  button.setAttribute(
+    "data-item-key",
+    detailAddItem !== null && detailAddItem.id != null ? String(detailAddItem.id) : ""
+  );
+  button.setAttribute("data-busy", "false");
+
   // The button is the first child of the header (UI-CX02). When the
   // header is missing, it is still the first child of the dialog.
   const host = header || els.detailDialog;
@@ -2910,26 +2983,70 @@ async function handleDetailAdd() {
   if (!button || !item) return;
   if (isInCollection(item)) return;
 
+  // The trigger and its idle label are captured before the first
+  // await: the state of the button stays deterministic (UI-CX02).
+  const trigger = button;
+  const idleLabel =
+    trigger.getAttribute("data-add-label") || trigger.textContent || DETAIL_ADD_LABEL;
+  const key = String(item.id);
+
+  // The button shows the busy state while the write is in flight.
+  trigger.setAttribute("data-busy", "true");
+  trigger.disabled = true;
+  trigger.textContent = ADDING_LABEL;
+
   // The registry of the «Añadir» buttons is shared: the handler of
   // the catalog cards resolves the release from it.
   catalogItems.set(button, item);
 
-  await handleAddToCollection(button, {
-    idleLabel: DETAIL_ADD_LABEL,
-    busyLabel: ADDING_LABEL,
-    onError: (message) => {
-      showDetailError(message);
-    },
-    onSuccess: (docId) => {
-      showToast({ message: ADD_SUCCESS_MESSAGE, kind: "success" });
-      updateDetailAddButton();
-      // The release is a vinyl of the collection now: the detail is
-      // reopened with its document, so the tracking is operative.
-      if (docId !== "" && (ensureDetailCached || getVinyl)) {
-        void openDetail(docId, detail.source, detail.trigger);
+  let succeeded = false;
+
+  try {
+    const docId = await handleAddToCollection(button, {
+      idleLabel: DETAIL_ADD_LABEL,
+      busyLabel: ADDING_LABEL,
+      onError: (message) => {
+        showDetailError(message);
+      },
+      onSuccess: (id) => {
+        succeeded = true;
+        showToast({ message: ADD_SUCCESS_MESSAGE, kind: "success" });
+        updateDetailAddButton();
+        // The release is a vinyl of the collection now: the detail is
+        // reopened with its document, so the tracking is operative.
+        if (id !== "" && (ensureDetailCached || getVinyl)) {
+          void openDetail(id, detail.source, detail.trigger);
+        }
+      },
+    });
+
+    // The release is in the collection now: the push is idempotent,
+    // because the shared handler may have registered it already.
+    if (succeeded || (typeof docId === "string" && docId !== "")) {
+      if (!addedItems.some((it) => String(it.id) === key)) {
+        addedItems.push({ id: key, ...item });
       }
-    },
-  });
+    }
+  } catch (error) {
+    // The error of the write is shown in the detail of the release.
+    showDetailError(
+      error instanceof Error && error.message !== "" ? error.message : ADD_ERROR_MESSAGE
+    );
+  } finally {
+    // Only the captured button is released, and it never throws.
+    try {
+      trigger.disabled = false;
+      trigger.setAttribute("data-busy", "false");
+      const inCollection = Array.isArray(addedItems)
+        ? addedItems.some((it) => String(it.id) === key) === true
+        : false;
+      trigger.textContent = inCollection ? IN_COLLECTION_LABEL : idleLabel;
+      refreshCatalogAddButtons(els.root);
+    } catch (error) {
+      // The release of the button must never break the detail.
+      void error;
+    }
+  }
 }
 
 /**
@@ -3457,12 +3574,11 @@ async function openDetail(vinylId, source, trigger) {
   showDetailNotice("");
   renderDetailSkeleton();
   setDetailTrackingEnabled(false);
-  openDetailDialog();
-
   // The button «Añadir a biblioteca» belongs to the releases of the
   // catalog that are not in the collection yet (UI-CX02).
   detailAddItem = null;
   updateDetailAddButton();
+  openDetailDialog();
 
   if (id === "") {
     // A release of the catalog that is not in the collection yet: only

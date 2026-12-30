@@ -132,6 +132,15 @@ const ALL_COLLECTIONS_LABEL = 'Todas';
 const ALL_GENRES_LABEL = 'Todos';
 const ADD_SUCCESS_MESSAGE = 'Juego añadido a tu biblioteca.';
 const ADD_ERROR_MESSAGE = 'No se pudo añadir el juego a tu biblioteca.';
+/** Etiqueta del botón «Añadir» de las tarjetas del catálogo (REQ-SAS-01). */
+const ADD_BUTTON_LABEL = 'Añadir';
+/** Etiqueta del botón «Añadir» mientras el guardado está en vuelo (REQ-SAS-01). */
+const ADDING_BUTTON_LABEL = 'Añadiendo…';
+/**
+ * Etiqueta del botón de alta cuando el juego ya está en la biblioteca
+ * (REQ-SAS-02, UI-SAS-01).
+ */
+const IN_LIBRARY_BUTTON_LABEL = 'En biblioteca';
 const FAVORITE_ERROR_MESSAGE = 'No se pudo actualizar el favorito.';
 const STEAM_INVALID_ID_MESSAGE =
   'Introduce un SteamID64 de 17 dígitos (perfil público de Steam).';
@@ -1195,9 +1204,16 @@ function createGameCard(doc, mode) {
     if (addElement.tagName === 'BUTTON') addElement.type = 'button';
     const catalogId = rawgId !== '' ? rawgId : docId;
     addElement.dataset.rawgId = catalogId;
+    // El botón se marca para el refresh a nivel de sección (REQ-SAS-03,
+    // D-SAS-07) y conserva su etiqueta original para poder restaurarla
+    // (D-SAS-09).
+    addElement.setAttribute('data-add-button', '');
+    addElement.dataset.addLabel = ADD_BUTTON_LABEL;
+    addElement.dataset.busy = 'false';
     const inLibrary = tracked.has(String(catalogId));
-    addElement.disabled = inLibrary;
-    setText(addElement, inLibrary ? 'En biblioteca' : 'Añadir');
+    addElement.disabled = false;
+    setText(addElement, inLibrary ? IN_LIBRARY_BUTTON_LABEL : ADD_BUTTON_LABEL);
+    if (inLibrary) addElement.setAttribute('data-in-library', '');
     setVisible(addElement, mode === 'catalog');
     if (mode === 'catalog') catalogSummaries.set(addElement, doc);
     on(addElement, 'click', () => handleAddToLibrary(addElement));
@@ -1226,6 +1242,9 @@ function createGameCard(doc, mode) {
  * «Añadir a biblioteca» button of the detail dialog: both use the same
  * repository write (`addFromRawg`) with the default status of the module.
  *
+ * The write is the only awaited step: the in-memory truth is committed by
+ * the caller right after the promise resolves (REQ-SAS-02, D-SAS-04).
+ *
  * @param {object} summary Catalog summary of the game.
  * @param {string} rawgId RAWG id of the game, as text.
  * @returns {Promise<string>} Id of the library document.
@@ -1236,31 +1255,105 @@ async function addCatalogGameToLibrary(summary, rawgId) {
     ...summary,
     rawgId: Number.isFinite(numericId) ? numericId : rawgId,
   });
-  tracked.set(String(rawgId), summary);
-  refreshCatalogAddButtons();
   return docId;
 }
 
 /**
- * Adds a catalog game to the library.
+ * Tells whether a game is already in the in-memory truth (REQ-SAS-02).
+ *
+ * The lookup always normalizes the key with `String(...)` (ALG-SAS-01) and
+ * fails towards `false`: a defensive lookup never breaks the UI (D-SAS-02).
+ *
+ * @param {string|number|undefined|null} rawgId
+ * @returns {boolean}
+ */
+function isTrackedGame(rawgId) {
+  try {
+    if (rawgId === undefined || rawgId === null || rawgId === '') return false;
+    return tracked.has(String(rawgId));
+  } catch (error) {
+    return false;
+  }
+}
+
+/**
+ * Releases the trigger button of an add operation (REQ-SAS-01, D-SAS-02).
+ *
+ * The button captured before the first `await` is always restored: it is
+ * enabled again and shows «En biblioteca» when the in-memory truth already
+ * contains the game, or its original label otherwise. It never throws and
+ * it never relies on a timer (NFR-SAS-01).
+ *
+ * @param {HTMLElement|null} button
+ * @param {string|number} rawgId
+ * @param {string} idleLabel Original label of the button.
+ */
+function releaseAddButton(button, rawgId, idleLabel) {
+  if (!button) return;
+  const inLibrary = isTrackedGame(rawgId);
+  try {
+    button.dataset.busy = 'false';
+    button.disabled = false;
+    setText(button, inLibrary ? IN_LIBRARY_BUTTON_LABEL : idleLabel);
+    if (inLibrary) button.setAttribute('data-in-library', '');
+    else button.removeAttribute('data-in-library');
+  } catch (error) {
+    // D-SAS-02: the release never throws.
+  }
+}
+
+/**
+ * Adds a catalog game to the library (REQ-SAS-01, REQ-SAS-02, ALG-SAS-01).
+ *
+ * The trigger button and its original label are captured before the first
+ * `await` (D-SAS-01) and the `finally` releases them always: success,
+ * error or cancellation (NFR-SAS-01, no timers).
+ *
  * @param {HTMLElement} button
  */
 async function handleAddToLibrary(button) {
   const summary = catalogSummaries.get(button);
   const rawgId = button?.dataset?.rawgId;
   if (!summary || !rawgId) return;
-  button.disabled = true;
-  setText(button, 'Añadiendo…');
+
+  // D-SAS-01: the button and its original label are captured before the
+  // first `await`: the card can be re-rendered while the save is in flight.
+  const trigger = button;
+  const idleLabel = trigger.dataset.addLabel || ADD_BUTTON_LABEL;
+
+  // A game that is already in the library is never written twice: the
+  // button only mirrors the state (AC-SAS-02c).
+  if (isTrackedGame(rawgId)) {
+    releaseAddButton(trigger, rawgId, idleLabel);
+    refreshCatalogAddButtons(els.root);
+    return;
+  }
+
+  // The pending add marks the button as busy: the section refresh leaves
+  // it alone until the `finally` releases it (D-SAS-08, AC-SAS-03e).
+  trigger.disabled = true;
+  trigger.dataset.busy = 'true';
+  setText(trigger, ADDING_BUTTON_LABEL);
+
   try {
     await addCatalogGameToLibrary(summary, rawgId);
+    // REQ-SAS-02 / ALG-SAS-01: atomic and synchronous commit of the
+    // in-memory truth. The key is `String(rawgId)` and there is no awaited
+    // step in between (D-SAS-04): the `finally` already sees the update.
+    tracked.set(String(rawgId), summary);
     // El alta se confirma con el toast flotante compartido (UI-CX03):
     // el aviso inline de la sección deja de usarse para los guardados.
     setMessage(els.catalogError, '');
     showToast({ message: ADD_SUCCESS_MESSAGE, kind: 'success' });
   } catch (error) {
+    // The error is reported and the button is released by the `finally`
+    // (AC-SAS-01b): «Añadiendo…» never persists.
     showToast({ message: ADD_ERROR_MESSAGE, kind: 'error' });
-    button.disabled = false;
-    setText(button, 'Añadir');
+  } finally {
+    // Deterministic release (REQ-SAS-01, D-SAS-02).
+    releaseAddButton(trigger, rawgId, idleLabel);
+    // Card and detail show the same state in the same tick (UI-SAS-01).
+    refreshCatalogAddButtons(els.root);
   }
 }
 
@@ -1287,16 +1380,37 @@ async function handleToggleFavorite(button) {
 }
 
 /**
- * Refreshes the «Añadir» buttons of the visible catalog cards.
+ * Synchronizes the «Añadir» buttons of the section (REQ-SAS-03).
+ *
+ * The root is resolved by the view (`#games-section`, which contains both
+ * the results grid and the detail dialog) and it is passed as an argument:
+ * there is no global `document.querySelector` inside (D-SAS-07).
+ *
+ * Only the state of the buttons is updated: cards and dialog are never
+ * re-rendered, so the focus, the scroll and the listeners survive
+ * (D-SAS-06, AC-SAS-03d).
+ *
+ * @param {HTMLElement|null} root Container of the section.
  */
-function refreshCatalogAddButtons() {
-  if (!els.root) return;
-  const buttons = els.root.querySelectorAll('[data-game-role="add"]');
+function refreshCatalogAddButtons(root) {
+  if (!root) return;
+  const buttons = root.querySelectorAll('[data-add-button]');
   buttons.forEach((button) => {
+    // D-SAS-08: a button with an add in flight is never released nor
+    // relabelled by the refresh (AC-SAS-03e).
+    if (button.dataset.busy === 'true') return;
     const rawgId = button.dataset.rawgId || '';
-    const inLibrary = tracked.has(String(rawgId));
-    button.disabled = inLibrary;
-    setText(button, inLibrary ? 'En biblioteca' : 'Añadir');
+    const inLibrary = isTrackedGame(rawgId);
+    button.disabled = false;
+    // D-SAS-09: the original label of the button is preserved.
+    setText(
+      button,
+      inLibrary
+        ? IN_LIBRARY_BUTTON_LABEL
+        : button.dataset.addLabel || ADD_BUTTON_LABEL
+    );
+    if (inLibrary) button.setAttribute('data-in-library', '');
+    else button.removeAttribute('data-in-library');
   });
 }
 
@@ -1428,7 +1542,7 @@ async function loadCatalogSections() {
     renderPlaceholder(grid, message);
     showRawgNotice(message, 'warning');
   });
-  refreshCatalogAddButtons();
+  refreshCatalogAddButtons(els.root);
 }
 
 /**
@@ -1462,7 +1576,7 @@ async function performCatalogSearch(query) {
     }
     setMessage(els.catalogEmpty, '');
     renderGameGrid(els.catalogGrid, docs, 'catalog');
-    refreshCatalogAddButtons();
+    refreshCatalogAddButtons(els.root);
   } catch (error) {
     if (token !== searchToken) return;
     clearNode(els.catalogGrid);
@@ -3255,6 +3369,12 @@ async function openGameDetail(doc, mode, trigger) {
     raw: null,
   };
 
+  // El botón «Añadir a biblioteca» de la ficha se sincroniza con la verdad
+  // en memoria ANTES del primer pintado del modal (REQ-SAS-03, UI-SAS-01,
+  // AC-SAS-03b): su etiqueta «Añadir» / «En biblioteca» no debe depender de
+  // un estado cacheado, sino de `tracked`.
+  syncDetailAddButton(doc);
+
   renderDetailSkeleton();
   clearDetailMessages();
   // El aviso de la sincronización con Steam pertenece al juego abierto.
@@ -3902,6 +4022,11 @@ function ensureDetailHintNode() {
   button.id = 'game-detail-add';
   button.type = 'button';
   button.textContent = DETAIL_ADD_BUTTON_LABEL;
+  // El botón de la ficha participa en el refresh de la sección (REQ-SAS-03,
+  // D-SAS-07) y conserva su etiqueta original (D-SAS-09).
+  button.setAttribute('data-add-button', '');
+  button.dataset.addLabel = DETAIL_ADD_BUTTON_LABEL;
+  button.dataset.busy = 'false';
   // El botón se muestra cuando el juego todavía no está en la
   // biblioteca (`updateDetailHint`).
   button.hidden = true;
@@ -3948,7 +4073,40 @@ function updateDetailHint(inLibrary) {
   if (!button) return;
   setVisible(button, show);
   button.disabled = detailAddPending;
-  if (!detailAddPending) setText(button, DETAIL_ADD_BUTTON_LABEL);
+  if (!detailAddPending) {
+    // La etiqueta sale de la verdad en memoria (REQ-SAS-02, UI-SAS-01): el
+    // mismo juego muestra el mismo estado en la tarjeta y en la ficha.
+    const inMemory = isTrackedGame(button.dataset.rawgId || '');
+    setText(button, inMemory ? IN_LIBRARY_BUTTON_LABEL : DETAIL_ADD_BUTTON_LABEL);
+    if (inMemory) button.setAttribute('data-in-library', '');
+    else button.removeAttribute('data-in-library');
+  }
+}
+
+/**
+ * Synchronizes the «Añadir a biblioteca» button of the dialog with the
+ * in-memory truth (REQ-SAS-03, UI-SAS-01, AC-SAS-03b).
+ *
+ * It runs when the dialog is opened, before its first paint: the button
+ * derives from `tracked` and not from a cached state.
+ *
+ * @param {object} doc Document opened in the dialog.
+ */
+function syncDetailAddButton(doc) {
+  const button = detailAddButton;
+  if (!button) return;
+  // Mismo identificador que usa el «Añadir» de la tarjeta (UI-U03b).
+  const rawgId = rawgKey(doc) !== '' ? rawgKey(doc) : documentId(doc);
+  button.dataset.rawgId = rawgId;
+  const inLibrary = isTrackedGame(rawgId);
+  button.dataset.busy = 'false';
+  button.disabled = false;
+  setText(
+    button,
+    inLibrary ? IN_LIBRARY_BUTTON_LABEL : button.dataset.addLabel || DETAIL_ADD_BUTTON_LABEL
+  );
+  if (inLibrary) button.setAttribute('data-in-library', '');
+  else button.removeAttribute('data-in-library');
 }
 
 /**
@@ -3968,12 +4126,24 @@ async function handleDetailAdd() {
   const rawgId = rawgKey(raw) !== '' ? rawgKey(raw) : documentId(raw);
   if (rawgId === '') return;
 
+  // D-SAS-01: el botón y su etiqueta original se capturan antes del primer
+  // `await`.
+  const trigger = button;
+  const idleLabel = trigger.dataset.addLabel || DETAIL_ADD_BUTTON_LABEL;
+
   detailAddPending = true;
-  button.disabled = true;
-  setText(button, DETAIL_ADDING_BUTTON_LABEL);
+  trigger.disabled = true;
+  // El alta en curso marca el botón como ocupado: el refresh de la sección
+  // lo respeta (D-SAS-08, AC-SAS-03e).
+  trigger.dataset.busy = 'true';
+  setText(trigger, DETAIL_ADDING_BUTTON_LABEL);
 
   try {
     const docId = await addCatalogGameToLibrary(raw, rawgId);
+    // REQ-SAS-02 / ALG-SAS-01: commit atómico y síncrono de la verdad en
+    // memoria, con clave `String(rawgId)` y sin ningún `await` intermedio
+    // (D-SAS-04).
+    tracked.set(String(rawgId), raw);
     // El juego ya está en la biblioteca: el aviso compacto desaparece y
     // el bloque de seguimiento queda operativo.
     detail.inLibrary = true;
@@ -3993,10 +4163,12 @@ async function handleDetailAdd() {
     showDetailStatus(ADD_SUCCESS_MESSAGE);
   } catch (error) {
     showDetailError(ADD_ERROR_MESSAGE);
-    button.disabled = false;
-    setText(button, DETAIL_ADD_BUTTON_LABEL);
   } finally {
+    // Liberación determinista (REQ-SAS-01, D-SAS-02): el botón vuelve a su
+    // estado tanto en el éxito como en el error.
     detailAddPending = false;
+    releaseAddButton(trigger, rawgId, idleLabel);
+    refreshCatalogAddButtons(els.root);
   }
 }
 
@@ -5019,7 +5191,7 @@ function handleGames(snapshot) {
   rebuildGenreFilter();
   renderCollections(collections);
   if (activeTab === 'library') renderLibrary();
-  refreshCatalogAddButtons();
+  refreshCatalogAddButtons(els.root);
   // La ficha abierta se repinta con los datos del snapshot.
   refreshOpenDetail();
 }

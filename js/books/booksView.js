@@ -32,6 +32,10 @@
 //     «Mi Biblioteca»: one-tap toggle wired to `booksState.js`
 //     (`togglePendingFilter` / `subscribePendingFilter`), composed
 //     with the combinable filters through `isPending`.
+//   - T-SAS-03 (REQ-SAS-01..03, ALG-SAS-01, UI-SAS-01, D-SAS-01..09):
+//     busy release determinista del «Añadir» del catálogo, verdad en
+//     memoria con claves `String(...)` y refresh de los botones de la
+//     sección (grilla de resultados + ficha de detalle).
 //
 // Conventions: ESM module, English identifiers and comments, Spanish
 // (es-ES) user-facing strings, UTF-8 without BOM. Every listener
@@ -387,6 +391,36 @@ const ADDING_LABEL = "Añadiendo…";
 
 /** Label of the «Añadir» button when the book is already in the library. */
 const IN_LIBRARY_LABEL = "En biblioteca";
+
+/**
+ * Attribute that marks an «Añadir» button of the section (REQ-SAS-03,
+ * D-SAS-07). The refresh looks for it inside the root of the view.
+ */
+const ADD_BUTTON_ATTRIBUTE = "data-add-button";
+
+/**
+ * Attribute with the original label of an «Añadir» button (D-SAS-09):
+ * the refresh never hardcodes «Añadir» over a contextualized label.
+ */
+const ADD_LABEL_ATTRIBUTE = "data-add-label";
+
+/**
+ * Attribute with the `String` key of the item of an «Añadir» button
+ * (ALG-SAS-01, REQ-SAS-02).
+ */
+const ADD_ITEM_KEY_ATTRIBUTE = "data-item-key";
+
+/**
+ * Attribute that marks an «Añadir» button with a write in flight
+ * (D-SAS-08): the refresh never releases it.
+ */
+const ADD_BUSY_ATTRIBUTE = "data-busy";
+
+/** Attribute that marks an «Añadir» button of an item in the library. */
+const ADD_IN_LIBRARY_ATTRIBUTE = "data-in-library";
+
+/** Class of an «Añadir» button of an item in the library (D-SAS-06). */
+const ADD_IN_LIBRARY_CLASS = "is-in-library";
 
 /** Success notice after adding a book from the catalog. */
 const ADD_SUCCESS_MESSAGE = "Libro añadido a tu biblioteca.";
@@ -1373,6 +1407,72 @@ function isInLibrary(item) {
 }
 
 /**
+ * `String` key of a catalog item: the Open Library key, the Google
+ * Books id, the ISBN-13 or the document id (ALG-SAS-01, REQ-SAS-02).
+ *
+ * The same normalization is used when the item is written in the
+ * in-memory truth and when it is read back, so the key of an item is
+ * always the same.
+ *
+ * @param {Record<string, unknown>} item Catalog item.
+ * @returns {string} The key, or "" when the item has no identifier.
+ */
+function catalogItemKey(item) {
+  const source = isPlainObject(item) ? item : {};
+  for (const key of ["openLibraryKey", "googleBooksId", "isbn13", "id"]) {
+    const value = source[key];
+    if (typeof value === "string" && value.trim() !== "") return value.trim();
+    if (typeof value === "number" && Number.isFinite(value)) {
+      return String(value);
+    }
+  }
+  return "";
+}
+
+/**
+ * `true` when the item is already in the in-memory truth: the snapshot
+ * of the library or the items added during the session (REQ-SAS-02).
+ *
+ * The lookup of the added items is normalized with `String(...)`
+ * (ALG-SAS-01). A failing lookup falls back to `false` (D-SAS-02).
+ *
+ * @param {Record<string, unknown>|null} item Item of the button.
+ * @param {string} key `String` key of the item.
+ * @returns {boolean}
+ */
+function isInLibraryTruth(item, key) {
+  try {
+    if (key !== "") {
+      const added = addedItems.some(
+        (entry) => String(entry.id ?? "") === key
+      );
+      if (added) return true;
+    }
+    if (item && isInLibrary(item)) return true;
+    return false;
+  } catch (error) {
+    // A defensive lookup never breaks the UI (D-SAS-02).
+    return false;
+  }
+}
+
+/**
+ * Marks an «Añadir» button of the section so the refresh can update its
+ * state without re-rendering the card or the dialog (REQ-SAS-03,
+ * D-SAS-06..09).
+ *
+ * @param {HTMLElement} button Button of the section.
+ * @param {Record<string, unknown>} item Item of the button.
+ * @param {string} label Original label of the button (D-SAS-09).
+ */
+function tagAddButton(button, item, label) {
+  button.setAttribute(ADD_BUTTON_ATTRIBUTE, "");
+  button.setAttribute(ADD_LABEL_ATTRIBUTE, label);
+  button.setAttribute(ADD_ITEM_KEY_ATTRIBUTE, catalogItemKey(item));
+  button.setAttribute(ADD_BUSY_ATTRIBUTE, "false");
+}
+
+/**
  * Creates a book card for the catalog or the library.
  * @param {Record<string, unknown>} item Catalog item or library document.
  * @param {"catalog"|"library"} mode
@@ -1521,6 +1621,9 @@ function createBookCard(item, mode) {
     setVisible(addElement, mode === "catalog");
     if (mode === "catalog") {
       catalogItems.set(addElement, item);
+      // The button is refreshed by state, never by a re-render of the
+      // card (REQ-SAS-03, D-SAS-06..09).
+      tagAddButton(addElement, item, ADD_LABEL);
       on(addElement, "click", () => {
         void handleAddToLibrary(addElement);
       }, scope);
@@ -1763,6 +1866,24 @@ async function ensureLibrarySnapshot() {
 }
 
 /**
+ * Writes the item in the in-memory truth of the session.
+ *
+ * The write is a single synchronous block and the push is idempotent:
+ * the same `String` key is never duplicated (D-SAS-04, D-SAS-05,
+ * ALG-SAS-01).
+ *
+ * @param {Record<string, unknown>} item Catalog item.
+ */
+function commitAddedItem(item) {
+  const key = catalogItemKey(item);
+  if (key !== "") {
+    const exists = addedItems.some((entry) => String(entry.id ?? "") === key);
+    if (exists) return;
+  }
+  addedItems.push({ ...item, id: key });
+}
+
+/**
  * Adds a catalog item to the library with the default status
  * `to_read` (ALG-B12, AC-B38).
  *
@@ -1778,45 +1899,116 @@ async function ensureLibrarySnapshot() {
 async function addCatalogItemToLibrary(item) {
   const snapshot = await ensureLibrarySnapshot();
   const docId = await addFromCatalog(item, snapshot);
-  addedItems.push(item);
+
+  // The truth in memory is updated at once, without an intermediate
+  // `await`: the buttons of the section are painted with the new state
+  // in the same tick (D-SAS-04, NFR-SAS-02).
+  commitAddedItem(item);
   refreshCatalogAddButtons();
+
   return typeof docId === "string" ? docId : "";
+}
+
+/**
+ * Releases the «Añadir» button that triggered a write: it is never
+ * disabled and its text is «En biblioteca» when the in-memory truth
+ * already holds the item, or the original label otherwise (REQ-SAS-01,
+ * D-SAS-01, D-SAS-02).
+ *
+ * The release never throws: a failing lookup falls back to the
+ * original label (D-SAS-02).
+ *
+ * @param {HTMLElement} button Button captured before the write.
+ * @param {string} idleText Original label of the button.
+ */
+function releaseAddButton(button, idleText) {
+  try {
+    const item = catalogItems.get(button) ?? null;
+    const key = button.getAttribute(ADD_ITEM_KEY_ATTRIBUTE) ?? "";
+    const inLibrary = isInLibraryTruth(item, key);
+    button.disabled = false;
+    button.setAttribute(ADD_BUSY_ATTRIBUTE, "false");
+    setText(button, inLibrary ? IN_LIBRARY_LABEL : idleText);
+  } catch (error) {
+    // The button is always usable, even if the lookup failed
+    // (D-SAS-02).
+    button.disabled = false;
+    button.setAttribute(ADD_BUSY_ATTRIBUTE, "false");
+    setText(button, idleText);
+  }
 }
 
 /**
  * Adds a catalog book to the library with `status:"to_read"`
  * (ALG-B12, AC-B38).
+ *
+ * The write is always wrapped in `try/catch/finally`: the button that
+ * triggered it is captured before the first `await` and released in the
+ * `finally`, so the UI is never left busy (REQ-SAS-01, D-SAS-01,
+ * NFR-SAS-01).
+ *
  * @param {HTMLElement} button
  */
 async function handleAddToLibrary(button) {
   const item = catalogItems.get(button);
   if (!item || !button) return;
 
-  button.disabled = true;
-  setText(button, ADDING_LABEL);
+  // The trigger button and its label are captured before the first
+  // `await`: the card can be re-rendered meanwhile and the `finally`
+  // never re-queries the button (D-SAS-01).
+  const trigger = button;
+  const idleText = trigger.getAttribute(ADD_LABEL_ATTRIBUTE) ?? ADD_LABEL;
+
+  trigger.disabled = true;
+  trigger.setAttribute(ADD_BUSY_ATTRIBUTE, "true");
+  setText(trigger, ADDING_LABEL);
 
   try {
     await addCatalogItemToLibrary(item);
     showStatusNotice(ADD_SUCCESS_MESSAGE);
   } catch (error) {
     showAlertNotice(ADD_ERROR_MESSAGE);
-    button.disabled = false;
-    setText(button, ADD_LABEL);
+  } finally {
+    // The button is always released: success, error or cancellation
+    // (REQ-SAS-01, D-SAS-02).
+    releaseAddButton(trigger, idleText);
+    refreshCatalogAddButtons();
   }
 }
 
 /**
- * Refreshes the «Añadir» buttons of the visible catalog cards (AC-B38).
+ * Refreshes the state of the «Añadir» buttons of the section: the grid
+ * of results and the detail dialog (REQ-SAS-03, UI-SAS-01).
+ *
+ * The root is resolved by the view (never a global query): the refresh
+ * only touches the state of the buttons, so the cards and the dialog
+ * keep their focus, their scroll and their listeners (D-SAS-06,
+ * D-SAS-07, AC-SAS-03d). A button with a write in flight is never
+ * released here (D-SAS-08).
  */
 function refreshCatalogAddButtons() {
-  if (!els.catalogGrid) return;
-  const buttons = els.catalogGrid.querySelectorAll('[data-book-role="add"]');
+  const root = els.root;
+  if (!root) return;
+  const buttons = root.querySelectorAll(`[${ADD_BUTTON_ATTRIBUTE}]`);
   buttons.forEach((button) => {
-    const item = catalogItems.get(button);
-    if (!item) return;
-    const inLibrary = isInLibrary(item);
-    button.disabled = inLibrary;
-    setText(button, inLibrary ? IN_LIBRARY_LABEL : ADD_LABEL);
+    if (button.getAttribute(ADD_BUSY_ATTRIBUTE) === "true") return;
+    const item = catalogItems.get(button) ?? null;
+    const key = button.getAttribute(ADD_ITEM_KEY_ATTRIBUTE) ?? "";
+    const inLibrary = isInLibraryTruth(item, key);
+    button.disabled = false;
+    setText(
+      button,
+      inLibrary
+        ? IN_LIBRARY_LABEL
+        : (button.getAttribute(ADD_LABEL_ATTRIBUTE) ?? ADD_LABEL)
+    );
+    if (inLibrary) {
+      button.setAttribute(ADD_IN_LIBRARY_ATTRIBUTE, "true");
+      button.classList.add(ADD_IN_LIBRARY_CLASS);
+    } else {
+      button.removeAttribute(ADD_IN_LIBRARY_ATTRIBUTE);
+      button.classList.remove(ADD_IN_LIBRARY_CLASS);
+    }
   });
 }
 
@@ -1926,6 +2118,12 @@ function ensureDetailHeaderAddButton() {
   button.textContent = DETAIL_ADD_LABEL;
   button.hidden = true;
 
+  // The button of the dialog is refreshed with the state of the
+  // section, like the buttons of the cards (REQ-SAS-03, UI-SAS-01).
+  button.setAttribute(ADD_BUTTON_ATTRIBUTE, "");
+  button.setAttribute(ADD_LABEL_ATTRIBUTE, DETAIL_ADD_LABEL);
+  button.setAttribute(ADD_BUSY_ATTRIBUTE, "false");
+
   // First child of the header: the button accompanies the title
   // (UI-CX02).
   header.insertBefore(button, header.firstChild);
@@ -1933,6 +2131,32 @@ function ensureDetailHeaderAddButton() {
   els.detailAdd = button;
   cleanups.push(() => button.remove());
   return button;
+}
+
+/**
+ * Label of the «Añadir a biblioteca» button of the dialog: it follows
+ * the in-memory truth, so the dialog and the cards show the same state
+ * for the same item (REQ-SAS-03, UI-SAS-01).
+ * @returns {string}
+ */
+function detailAddLabel() {
+  const button = els.detailAdd;
+  const key = button ? (button.getAttribute(ADD_ITEM_KEY_ATTRIBUTE) ?? "") : "";
+  const inLibrary = isInLibraryTruth(detail.source, key);
+  return inLibrary ? IN_LIBRARY_LABEL : DETAIL_ADD_LABEL;
+}
+
+/**
+ * Syncs the «Añadir a biblioteca» button of the dialog with the
+ * in-memory truth before the first paint of the modal (REQ-SAS-03,
+ * AC-SAS-03b).
+ */
+function syncModalAddButton() {
+  const button = els.detailAdd;
+  if (!button) return;
+  button.setAttribute(ADD_ITEM_KEY_ATTRIBUTE, catalogItemKey(detail.source));
+  button.disabled = false;
+  setText(button, detailAddLabel());
 }
 
 /**
@@ -1947,7 +2171,7 @@ function setDetailHintVisible(visible) {
   if (button) {
     setVisible(button, visible);
     button.disabled = false;
-    setText(button, DETAIL_ADD_LABEL);
+    setText(button, detailAddLabel());
   }
   if (!hint) return;
   setVisible(hint, visible);
@@ -3006,6 +3230,9 @@ async function openBookDetail(item, mode, trigger) {
   ensureDetailMessageNodes();
   ensureDetailHintNode();
   ensureDetailHeaderAddButton();
+  // The button of the dialog is synced with the in-memory truth
+  // before the first paint of the modal (REQ-SAS-03, AC-SAS-03b).
+  syncModalAddButton();
   clearDetailError();
   clearDetailDirty();
 
