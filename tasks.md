@@ -1708,3 +1708,16 @@ T-SAS-03=#347, T-SAS-04=#350, T-SAS-05=#348, T-SAS-06=#352, T-SAS-07=#351.
 Etiqueta `ready`: #346, #347, #348, #349, #350 (las 5 vistas, sin
 dependencias); `blocked`: #352 (T-SAS-06, depende de las 5 vistas) y #351
 (T-SAS-07, depende de T-SAS-06); se liberan cerrando su dependencia.
+
+### Estado (fix-search-add-sync)
+
+- Delta completado (30/12/2026): T-SAS-01..T-SAS-07 `done` en las dos tablas;
+  issues #346-#352 creadas y cerradas (mapa: T-SAS-01=#346, T-SAS-02=#349,
+  T-SAS-03=#347, T-SAS-04=#350, T-SAS-05=#348, T-SAS-06=#352, T-SAS-07=#351).
+  Batería completa 753/753 en verde (`node --test
+  --experimental-test-module-mocks "tests/**/*.test.mjs"`); suites del delta
+  43/43 (movies 9, series 10, games 9, books 7, vinyls 8). Auditoría única
+  T-SAS-07: APPROVED sin rondas de fix (cero defectos bloqueantes; vistas 5/5
+  conformes con REQ-SAS-01..03/D-SAS-01..09; anidación de los 5 `<dialog>`
+  verificada; skim de suites sin aserciones de contrato incorrecto).
+  Commit `7217f23` en `dev` (14 ficheros, +4214/−159), sin `git push`.
