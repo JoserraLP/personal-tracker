@@ -264,6 +264,32 @@ function normalizeSearchText(value) {
     .trim();
 }
 
+/**
+ * Normalización compartida por los stores para los campos de persona
+ * (D-SBC-1b): `String(value ?? "").trim().toLowerCase()`. Tolerante a
+ * `null`, `undefined` y valores no textuales; puro dato de comparación
+ * (SEC-SBC-1).
+ *
+ * @param {unknown} value
+ * @returns {string}
+ */
+function normalizePersonText(value) {
+  return String(value ?? "").trim().toLowerCase();
+}
+
+/**
+ * `true` si el campo de persona contiene la query normalizada como
+ * subcadena sin distinguir mayúsculas (ALG-SBC-1, D-SBC-1a/b).
+ *
+ * @param {unknown} personField
+ * @param {string} normalizedQuery
+ * @returns {boolean}
+ */
+function matchesPersonField(personField, normalizedQuery) {
+  if (normalizedQuery === "") return false;
+  return normalizePersonText(personField).includes(normalizedQuery);
+}
+
 /** Título no vacío o `null` (los títulos vacíos también van al final). */
 function normalizeTitle(value) {
   if (typeof value !== "string") return null;
@@ -488,6 +514,7 @@ export function filterMovies(movies, filters = {}) {
   const input = isPlainObject(filters) ? filters : {};
 
   const query = normalizeSearchText(input.query);
+  const personQuery = normalizePersonText(input.query);
 
   const rawStatus =
     typeof input.status === "string" ? input.status.trim() : "";
@@ -543,7 +570,9 @@ export function filterMovies(movies, filters = {}) {
       const haystack = normalizeSearchText(
         `${movie.title ?? ""} ${movie.originalTitle ?? ""}`
       );
-      if (!haystack.includes(query)) return false;
+      const matchesTitle = haystack.includes(query);
+      const matchesDirector = matchesPersonField(movie.director, personQuery);
+      if (!matchesTitle && !matchesDirector) return false;
     }
 
     return true;

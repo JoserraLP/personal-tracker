@@ -18,6 +18,7 @@ const DEFAULT_PAGE = 1;
 const MAX_PAGE = 500;
 const MAX_WATCH_PROVIDERS = 10;
 const MAX_CAST = 5;
+const PERSON_LIMIT = 5;
 const DETAIL_APPEND = "credits,videos,watch/providers";
 const RELEASE_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -68,12 +69,14 @@ function assertTmdbConfigured() {
 // Construcción de peticiones
 // -------------------------------------------------------------
 
-// Codifica los valores manteniendo comas y barras literales cuando el
-// parámetro lo requiere, para que
+// Codifica los valores con encodeURIComponent. Solo append_to_response
+// mantiene comas y barras literales para que
 // append_to_response=credits,videos,watch/providers viaje tal cual.
 function encodeValue(value, keepSeparators = false) {
-  let encoded = encodeURIComponent(String(value)).replace(/%2C/gi, ",");
-  if (keepSeparators) encoded = encoded.replace(/%2F/gi, "/");
+  let encoded = encodeURIComponent(String(value));
+  if (keepSeparators) {
+    encoded = encoded.replace(/%2C/gi, ",").replace(/%2F/gi, "/");
+  }
   return encoded;
 }
 
@@ -371,6 +374,83 @@ function normalizeDetail(payload) {
 }
 
 // -------------------------------------------------------------
+// Normalización de personas y sus créditos (REQ-SBC-4, API-SBC-2)
+// -------------------------------------------------------------
+
+/**
+ * Valida `/search/person` y devuelve como máximo PERSON_LIMIT personas
+ * de la primera página (NFR-SBC-2).
+ *
+ * @returns {Array<{ personId: number, personName: string }>}
+ */
+function normalizePersonResults(payload) {
+  if (!isPlainObject(payload) || !Array.isArray(payload.results)) {
+    throw new TmdbError("PARSE", "Respuesta no válida de TMDB.");
+  }
+
+  return payload.results
+    .filter((item) => isPlainObject(item) && Number.isFinite(item.id))
+    .slice(0, PERSON_LIMIT)
+    .map((item) => ({
+      personId: item.id,
+      personName: typeof item.name === "string" ? item.name.trim() : "",
+    }));
+}
+
+function normalizeWorkSummary(raw, mediaType) {
+  if (mediaType === "tv") {
+    return normalizeSummary({
+      ...raw,
+      title: raw.name,
+      original_title: raw.original_name,
+      release_date: raw.first_air_date,
+    });
+  }
+  return normalizeSummary(raw);
+}
+
+/**
+ * Valida `/person/{id}/combined_credits` y devuelve las obras donde la
+ * persona figura como `director` o `creator`, con el rol explícito.
+ *
+ * @returns {Array<ReturnType<typeof normalizeSummary> & { role: "director" | "creator" }>}
+ */
+function normalizePersonWorks(payload) {
+  if (!isPlainObject(payload)) {
+    throw new TmdbError("PARSE", "Respuesta no válida de TMDB.");
+  }
+
+  const crew = Array.isArray(payload.crew) ? payload.crew : [];
+  const works = [];
+  const seen = new Set();
+
+  for (const member of crew) {
+    if (!isPlainObject(member) || !Number.isFinite(member.id)) continue;
+
+    const job =
+      typeof member.job === "string" ? member.job.trim().toLowerCase() : "";
+    let role = null;
+    if (job === "director") role = "director";
+    else if (job === "creator") role = "creator";
+    if (role === null) continue;
+
+    const isTv =
+      member.media_type === "tv" ||
+      (member.media_type !== "movie" &&
+        typeof member.name === "string" &&
+        member.title === undefined);
+    const mediaType = isTv ? "tv" : "movie";
+    const key = `${mediaType}:${member.id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    works.push({ ...normalizeWorkSummary(member, mediaType), role });
+  }
+
+  return works;
+}
+
+// -------------------------------------------------------------
 // API pública de red (API-M01..M06)
 // -------------------------------------------------------------
 
@@ -394,6 +474,57 @@ export async function searchMovies(query, year = null, page = 1) {
 
   const payload = await requestJson("/search/movie", params);
   return normalizePagedResult(payload);
+}
+
+/**
+ * Búsqueda con fallback a persona (REQ-SBC-4, ALG-SBC-3, API-SBC-2).
+ *
+ * 1. Ejecuta la búsqueda por título existente (`searchMovies`, sin cambios).
+ * 2. Solo si `byTitle.length === 0` consulta `/search/person` (query
+ *    URL-encoded con la misma base, clave e idioma) y resuelve como máximo
+ *    PERSON_LIMIT personas de la primera página.
+ * 3. Por cada persona hace una única petición de créditos y etiqueta sus
+ *    obras con `role: "director" | "creator"`.
+ *
+ * Presupuesto de red (NFR-SBC-2): 1 título + 1 persona + min(personas, 5)
+ * créditos (máx. 7); sin fallback, exactamente 1 petición. Cualquier fallo
+ * de red/HTTP se propaga tal cual, sin fallback ni reintento.
+ *
+ * @param {string} query
+ * @returns {Promise<{ byTitle: Array<object>, byPerson: Array<{ personId: number, personName: string, works: Array<object & { role: "director" | "creator" }> }> }>}
+ */
+export async function searchMoviesByCreator(query) {
+  const normalizedQuery = typeof query === "string" ? query.trim() : "";
+
+  // Flujo de título actual, sin cambios de contrato.
+  const titleResult = await searchMovies(normalizedQuery, null, 1);
+  const byTitle = titleResult.results;
+
+  // Única condición de fallback (ALG-SBC-3): byTitle.length === 0.
+  // Con resultados por título nunca hay fallback (AC-SBC-6a).
+  if (byTitle.length > 0) {
+    return { byTitle, byPerson: [] };
+  }
+
+  const personPayload = await requestJson("/search/person", [
+    ["query", normalizedQuery],
+    ["page", DEFAULT_PAGE],
+  ]);
+  const persons = normalizePersonResults(personPayload);
+
+  const byPerson = [];
+  for (const person of persons) {
+    const creditsPayload = await requestJson(
+      `/person/${person.personId}/combined_credits`
+    );
+    byPerson.push({
+      personId: person.personId,
+      personName: person.personName,
+      works: normalizePersonWorks(creditsPayload),
+    });
+  }
+
+  return { byTitle, byPerson };
 }
 
 export async function fetchTrendingWeek(page = DEFAULT_PAGE) {

@@ -1822,3 +1822,58 @@ Ejecución de suites: `node --test --experimental-test-module-mocks
 - Auditoría única T-EFX-05: APPROVED sin rondas de fix. Zero-touch verificado
   con `git status`: sin cambios en `firestore.rules`, `index.html`,
   `js/vinyls/*`, `experiencesRepository.js` ni `experiencesState.js`.
+
+## Cambio «search-by-creator» (búsqueda por director/creador/autor/artista) — delta aprobado
+
+Fuente de verdad: `openspec/changes/search-by-creator/specs-delta.md`
+(namespace `SBC`; REQ-SBC-1..6, API-SBC-1/2, ALG-SBC-1..4, UI-SBC-1/2,
+SEC-SBC-1..4, D-SBC-1, NFR-SBC-1/2, AC-SBC-1..8). Agrupado por fichero, un
+solo propietario por fichero. Reflejo de
+`openspec/changes/search-by-creator/tasks.md` (T1..T5 + T-final). Specs
+citadas por ID
+(`rg "REQ-SBC-1" openspec/changes/search-by-creator/`).
+Resolución de rutas del delta a ficheros reales: `moviesState.js` →
+`js/movies/moviesState.js`; `seriesState.js` → `js/series/seriesState.js`;
+TMDB ApiClient → `js/movies/tmdbClient.js`; books/vinyls ApiClients →
+`js/books/booksApiClient.js` / `js/vinyls/vinylsApiClient.js`.
+Decisión del orquestador (T3): `searchMovies` conserva su firma y su retorno
+actuales (consumido por `moviesView.js`, fuera de alcance del delta); el
+pipeline `API-SBC-2` (`{byTitle, byPerson}`) se añade como export nuevo
+adicional. T1..T4 son paralelizables (ficheros disjuntos); T5 (QA) depende de
+T1, T3 y T4; T-final es la única ronda de `code-reviewer` del ciclo.
+Ejecución de suites: `node --test --experimental-test-module-mocks
+"tests/**/*.test.mjs"` (glob, incompatibilidad Windows/Node 24).
+
+| ID | Owner | Ficheros | Spec IDs | Dep | Tarea / Done when (resumen BDD) | Estado |
+|---|---|---|---|---|---|---|
+| T1 | tech-lead | `js/movies/moviesState.js`, `js/series/seriesState.js` | REQ-SBC-1, REQ-SBC-2, ALG-SBC-1, ALG-SBC-2, SEC-SBC-1, SEC-SBC-2, NFR-SBC-1, D-SBC-1a/b, AC-SBC-1, AC-SBC-2, AC-SBC-3 | — | Predicados de filtrado local por `director` (películas) y por `creator`+`director` (series): normalización compartida D-SBC-1b, unión con matching por título deduplicada por id, tolerancia a `null/undefined` y a query vacía (no filtra); filtrado en memoria sin red (NFR-SBC-1) | done (predicados ALG-SBC-1/ALG-SBC-2 añadidos al pipeline de búsqueda existente; dedupe por id; query vacía no filtra; sin regresión de búsqueda por título; `node --check` OK; suite nueva QA en T5) |
+| T2 | dev-frontend | `index.html` | REQ-SBC-6, UI-SBC-1, UI-SBC-2, SEC-SBC-4, AC-SBC-8 | — | Solo el atributo `placeholder` de los inputs de búsqueda en las líneas `174, 211, 591, 628, 1734, 1777, 2316`, con el texto por sección de UI-SBC-1; tabla línea→sección→texto fijada en el delta tasks.md (T2); `git diff` sin ningún otro cambio en el fichero | done (tabla fijada en el delta: 174/211 → Películas «Buscar por título o director…», 591/628 → Series «Buscar por título, creador o director…», 1734/1777 → Libros «Buscar por título o autor…», 2316 → Vinilos «Buscar por título o artista…»; diff 7+/7− solo en esas líneas; UTF-8 sin BOM) |
+| T3 | dev-backend | `js/movies/tmdbClient.js` | REQ-SBC-4, ALG-SBC-3, API-SBC-2, SEC-SBC-3, NFR-SBC-2, AC-SBC-5, AC-SBC-6 | — | Pipeline `API-SBC-2` como export nuevo adicional (decisión del orquestador: `searchMovies` intacta): fallback a `/search/person` solo con `byTitle.length === 0`, query URL-encoded (`encodeURIComponent`), `PERSON_LIMIT = 5`, obras con `role: "director"|"creator"`, reutilizando la infraestructura de peticiones existente sin claves ni dominios nuevos; tope NFR-SBC-2 (1 título + 1 person + min(personas,5) créditos, máx. 7); fallos de red propagados sin fallback | done (export `searchMoviesByCreator(query)` con DTO `{byTitle, byPerson}` y `PersonCatalogItem.works[].role`; sin fallback si byTitle > 0; errores de red propagados; sin claves/dominios nuevos; `node --check` OK) |
+| T4 | dev-backend | `js/books/booksApiClient.js`, `js/vinyls/vinylsApiClient.js` (verificación), `js/books/booksState.js`, `js/vinyls/vinylsState.js` (verificación) | REQ-SBC-3, REQ-SBC-5, ALG-SBC-4, AC-SBC-4, AC-SBC-7 | — | Verificación sin cambiar contratos ni lógica: filtrado local por `author`/`artist` existente y parámetros por proveedor (googleBooks `q=inauthor:`, openLibrary `author`, discogs `artist`, musicbrainz `query=artist:`) con la misma query del usuario; límites documentados sin modificar contrato | done (verificado sin diff en los 4 ficheros: books ya busca por `author` en title/author/subtitle y googleBooks no usa `inauthor:` para búsqueda general — límite ALG-SBC-4 documentado, sin cambio de contrato; vinyls ya filtra por `artist`; tabla proveedor→parámetro en el delta tasks.md T4) |
+| T5 | qa-engineer | `tests/` | REQ-SBC-1..5, AC-SBC-1..7, NFR-SBC-2 | T1, T3, T4 | Suite QA que cubra AC-SBC-1..8: (a) filtrado local director/creador/director en movies/series (case-insensitive, trim, query vacía no filtra, dedupe, sin regresión por título, `null/undefined` tolerado); (b) verificación books/vinyls autor/artista; (c) pipeline TMDB con fallback solo en `byTitle.length === 0`, fallo de `/search/person` propagado y tope de peticiones NFR-SBC-2 (mock de red); placeholders AC-SBC-8; batería completa en verde | done (17 tests en `tests/search-by-creator/`: ac-sbc-local-filter, ac-sbc-books-vinyls, ac-sbc-tmdb-fallback, ac-sbc-placeholders; AC-SBC-1..8 + NFR-SBC-2 PASS, incl. caso (d) nuevo tras el fix del gate — query de 1 carácter con 0 resultados de título dispara el fallback; AC-SBC-7 por vía de límite documentado en T4; batería completa 809/809 en verde, 0 skip; sin cambios en ficheros de código) |
+| T-final | code-reviewer | (solo lectura) `openspec/changes/search-by-creator/*.md` + `git diff` | todos los `*-SBC*` | T5 | Auditoría única limitada a defectos bloqueantes (CRITICAL/MAJOR de testabilidad/contrato/alcance); veredicto registrado en `tasks.md` sin crear issues ni código | done (1 única ronda: 1 MAJOR — gate del fallback de `searchMoviesByCreator` cortocircuitaba también con query < 2 caracteres, contra ALG-SBC-3/MAJOR-2 del delta — corregido por el owner de T3 en la misma ronda de fix (gate único `byTitle.length === 0`, `searchMovies` intacta) y re-verificado por QA (809/809, caso nuevo AC-SBC-6d); sin otros hallazgos reportados; invariants verificadas por el auditor: `searchMovies` intacta, presupuesto NFR-SBC-2, diff de `index.html` limitado a los 7 placeholders, D-SBC-1b compartida, un escritor por fichero, sin BOM; waivers aceptados: parámetros generales `q=` de los 4 proveedores, AC-SBC-7 por vía de límite documentado en T4) |
+
+### Issues
+
+Mapa de issues (cambio `search-by-creator`): T1=#365, T2=#366, T3=#367,
+T4=#368, T5=#369, T-final=#370. Etiqueta `ready`: #365-#368 (sin
+dependencias); `blocked`: #369 (T5) y #370 (T-final); se liberan cerrando su
+dependencia.
+
+### Estado (search-by-creator)
+
+- Delta aprobado por el usuario (30/12/2026) con los 4 fixes MAJOR de la
+  auditoría `T-final` del delta aplicados. T1..T5 + T-final añadidas a este
+  fichero (estado `todo` → `done` al cierre) y en GitHub Issues.
+- Delta completado (30/12/2026): T1..T5 + T-final `done` en las dos tablas;
+  issues #365-#370 creadas y cerradas (mapa: T1=#365, T2=#366, T3=#367,
+  T4=#368, T5=#369, T-final=#370). Implementación: predicados de persona en
+  `js/movies/moviesState.js`/`js/series/seriesState.js` (T1), 7 placeholders
+  en `index.html` (T2, tabla en el delta), export nuevo `searchMoviesByCreator`
+  en `js/movies/tmdbClient.js` con `searchMovies` intacta (T3, decisión del
+  orquestador) y verificación sin diff de books/vinyls (T4, límites ALG-SBC-4
+  documentados). QA T5: 17 tests en `tests/search-by-creator/` (AC-SBC-1..8 +
+  NFR-SBC-2) y batería completa 809/809 en verde. Auditoría única T-final:
+  1 MAJOR (gate del fallback < 2 caracteres) corregido en 1 ronda de fix y
+  re-verificado por QA (caso nuevo AC-SBC-6(d)); sin otros hallazgos.
+  Commit en `dev` con mensaje ASCII; issues cerradas.
