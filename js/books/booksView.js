@@ -32,6 +32,10 @@
 //     «Mi Biblioteca»: one-tap toggle wired to `booksState.js`
 //     (`togglePendingFilter` / `subscribePendingFilter`), composed
 //     with the combinable filters through `isPending`.
+//   - T-SAS-03 (REQ-SAS-01..03, ALG-SAS-01, UI-SAS-01, D-SAS-01..09):
+//     busy release determinista del «Añadir» del catálogo, verdad en
+//     memoria con claves `String(...)` y refresh de los botones de la
+//     sección (grilla de resultados + ficha de detalle).
 //
 // Conventions: ESM module, English identifiers and comments, Spanish
 // (es-ES) user-facing strings, UTF-8 without BOM. Every listener
@@ -63,6 +67,7 @@ import {
   findDuplicateBook,
   getPendingFilter,
   isPending,
+  mergeCatalogWithLibraryItem,
   parsePageNumber,
   parseUserRating,
   setStatus as planStatusChange,
@@ -388,6 +393,36 @@ const ADDING_LABEL = "Añadiendo…";
 /** Label of the «Añadir» button when the book is already in the library. */
 const IN_LIBRARY_LABEL = "En biblioteca";
 
+/**
+ * Attribute that marks an «Añadir» button of the section (REQ-SAS-03,
+ * D-SAS-07). The refresh looks for it inside the root of the view.
+ */
+const ADD_BUTTON_ATTRIBUTE = "data-add-button";
+
+/**
+ * Attribute with the original label of an «Añadir» button (D-SAS-09):
+ * the refresh never hardcodes «Añadir» over a contextualized label.
+ */
+const ADD_LABEL_ATTRIBUTE = "data-add-label";
+
+/**
+ * Attribute with the `String` key of the item of an «Añadir» button
+ * (ALG-SAS-01, REQ-SAS-02).
+ */
+const ADD_ITEM_KEY_ATTRIBUTE = "data-item-key";
+
+/**
+ * Attribute that marks an «Añadir» button with a write in flight
+ * (D-SAS-08): the refresh never releases it.
+ */
+const ADD_BUSY_ATTRIBUTE = "data-busy";
+
+/** Attribute that marks an «Añadir» button of an item in the library. */
+const ADD_IN_LIBRARY_ATTRIBUTE = "data-in-library";
+
+/** Class of an «Añadir» button of an item in the library (D-SAS-06). */
+const ADD_IN_LIBRARY_CLASS = "is-in-library";
+
 /** Success notice after adding a book from the catalog. */
 const ADD_SUCCESS_MESSAGE = "Libro añadido a tu biblioteca.";
 
@@ -522,6 +557,28 @@ let cardCounter = 0;
  *   every «Añadir» button.
  */
 const catalogItems = new WeakMap();
+
+/**
+ * @type {WeakMap<HTMLElement, Record<string, unknown>>} Catalog item of
+ *   every card of the results grid. It allows the repaint of the
+ *   visible cards when the library snapshot arrives late (REQ-CSM-9)
+ *   without asking the catalog again.
+ */
+const catalogCards = new WeakMap();
+
+/**
+ * @type {string} Signature of the personal data of the library that is
+ *   already painted. It avoids repainting the cards when a snapshot
+ *   arrives without personal changes (D-CSM-6).
+ */
+let libraryPersonalSignature = "";
+
+/**
+ * @type {number} Monotonic guard of the openings of the detail dialog.
+ *   A detail opened (or closed) meanwhile invalidates a pending wait
+ *   for the library snapshot (REQ-CSM-2).
+ */
+let detailOpenToken = 0;
 
 /** @type {((...args: any[]) => void) & { cancel: () => void }|null} */
 let debouncedCatalogSearch = null;
@@ -929,6 +986,16 @@ function formatIntegerEs(value) {
  * @returns {string}
  */
 function formatExternalRating(value) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return EMPTY_VALUE;
+  return esDecimalFormatter.format(value);
+}
+
+/**
+ * Formats the personal rating in Spanish with one decimal («9,0»).
+ * @param {unknown} value
+ * @returns {string}
+ */
+function formatUserRating(value) {
   if (typeof value !== "number" || !Number.isFinite(value)) return EMPTY_VALUE;
   return esDecimalFormatter.format(value);
 }
@@ -1373,6 +1440,308 @@ function isInLibrary(item) {
 }
 
 /**
+ * `String` key of a catalog item: the Open Library key, the Google
+ * Books id, the ISBN-13 or the document id (ALG-SAS-01, REQ-SAS-02).
+ *
+ * The same normalization is used when the item is written in the
+ * in-memory truth and when it is read back, so the key of an item is
+ * always the same.
+ *
+ * @param {Record<string, unknown>} item Catalog item.
+ * @returns {string} The key, or "" when the item has no identifier.
+ */
+function catalogItemKey(item) {
+  const source = isPlainObject(item) ? item : {};
+  for (const key of ["openLibraryKey", "googleBooksId", "isbn13", "id"]) {
+    const value = source[key];
+    if (typeof value === "string" && value.trim() !== "") return value.trim();
+    if (typeof value === "number" && Number.isFinite(value)) {
+      return String(value);
+    }
+  }
+  return "";
+}
+
+/**
+ * `true` when the item is already in the in-memory truth: the snapshot
+ * of the library or the items added during the session (REQ-SAS-02).
+ *
+ * The lookup of the added items is normalized with `String(...)`
+ * (ALG-SAS-01). A failing lookup falls back to `false` (D-SAS-02).
+ *
+ * @param {Record<string, unknown>|null} item Item of the button.
+ * @param {string} key `String` key of the item.
+ * @returns {boolean}
+ */
+function isInLibraryTruth(item, key) {
+  try {
+    if (key !== "") {
+      const added = addedItems.some(
+        (entry) => String(entry.id ?? "") === key
+      );
+      if (added) return true;
+    }
+    if (item && isInLibrary(item)) return true;
+    return false;
+  } catch (error) {
+    // A defensive lookup never breaks the UI (D-SAS-02).
+    return false;
+  }
+}
+
+/**
+ * Marks an «Añadir» button of the section so the refresh can update its
+ * state without re-rendering the card or the dialog (REQ-SAS-03,
+ * D-SAS-06..09).
+ *
+ * @param {HTMLElement} button Button of the section.
+ * @param {Record<string, unknown>} item Item of the button.
+ * @param {string} label Original label of the button (D-SAS-09).
+ */
+function tagAddButton(button, item, label) {
+  button.setAttribute(ADD_BUTTON_ATTRIBUTE, "");
+  button.setAttribute(ADD_LABEL_ATTRIBUTE, label);
+  button.setAttribute(ADD_ITEM_KEY_ATTRIBUTE, catalogItemKey(item));
+  button.setAttribute(ADD_BUSY_ATTRIBUTE, "false");
+}
+
+/**
+ * Resolver de la entrada de biblioteca de un item del catálogo
+ * (tabla R1a, D-CSM-4).
+ *
+ * Books resuelve por el predicado `findDuplicateBook` (ALG-B10), NO por
+ * un `Map` con clave `String(...)`: la clave de un item del catálogo es
+ * compuesta (`isbn13` → `openLibraryKey` → `googleBooksId` → `title` +
+ * `author`). Por eso el resolver ignora el id externo y responde con
+ * la entrada del snapshot; el helper sí lo invoca siempre con
+ * `String(externalId)` (C-2).
+ *
+ * La entrada se resuelve una sola vez y se memoriza, de modo que la
+ * fusión y el modelo nunca ejecutan el predicado dos veces por item.
+ *
+ * @param {Record<string, unknown>} item Catalog item.
+ * @param {"catalog"|"library"} mode
+ * @returns {(externalId?: string) => Record<string, unknown>|undefined}
+ */
+function createLibraryEntryResolver(item, mode) {
+  if (mode === "library") {
+    // La tarjeta de la biblioteca ES el documento de la biblioteca.
+    return () => (isPlainObject(item) ? item : undefined);
+  }
+  let entry;
+  let resolved = false;
+  return () => {
+    if (!resolved) {
+      const found = findDuplicateBook(library, item);
+      entry = found === null || found === undefined ? undefined : found;
+      resolved = true;
+    }
+    return entry;
+  };
+}
+
+/**
+ * @typedef {Object} BookCardModel
+ * @property {string} status Clave del estado ("" si no hay estado).
+ * @property {boolean} isFavorite Marcador de favorito.
+ * @property {boolean} showFavorite Si se muestra el botón de favorito.
+ * @property {boolean} favoriteReadOnly `true` cuando el botón de
+ *   favorito es solo un marcador (catálogo): no escribe nunca.
+ * @property {string} favoriteLabel Texto del botón de favorito.
+ * @property {string} ratingText Texto de la valoración ("" si no hay).
+ * @property {boolean} showRating Si se muestra la valoración.
+ * @property {number|null} progressPercent Porcentaje de lectura.
+ */
+
+/**
+ * Modelo de una tarjeta: el item del catálogo fusionado con su entrada
+ * de la biblioteca (REQ-CSM-1, REQ-CSM-3).
+ *
+ * La fusión ocurre UNA vez por item, al construir el modelo, nunca en
+ * el repintado de una celda (REQ-CSM-3 C-1). La búsqueda nunca espera
+ * la barrera: un snapshot vacío significa simplemente «aún no hay datos
+ * personales» y la tarjeta se repinta cuando el snapshot llega
+ * (REQ-CSM-3 C-2, REQ-CSM-9).
+ *
+ * @param {Record<string, unknown>} item Catalog item or library document.
+ * @param {"catalog"|"library"} mode
+ * @returns {BookCardModel}
+ */
+function buildBookCardModel(item, mode) {
+  const catalog = isPlainObject(item) ? item : {};
+  const libraryMode = mode === "library";
+  const resolver = createLibraryEntryResolver(catalog, mode);
+  const merged = mergeCatalogWithLibraryItem(catalog, resolver);
+  const entry = resolver();
+  const libraryItem = merged.libraryItem;
+
+  // Estado: gana la biblioteca (C-3). En la biblioteca la tarjeta ES el
+  // documento, así que el valor es el mismo que antes del cambio.
+  const status =
+    libraryItem && typeof libraryItem.status === "string" ? libraryItem.status : "";
+
+  // Favorito: gana la biblioteca (C-3). En el catálogo el botón es solo
+  // un marcador de LECTURA: nunca escribe (REQ-CSM-3), así que su
+  // estado refleja «en la biblioteca y favorito».
+  const isFavorite = libraryItem
+    ? merged.isTracked && libraryItem.isFavorite === true
+    : false;
+  const favoriteReadOnly = !libraryMode;
+
+  // Valoración: la personal gana sobre la externa (C-3, R1b). La
+  // biblioteca conserva su representación actual (valoración externa).
+  const externalRating =
+    typeof catalog.externalRating === "number" && Number.isFinite(catalog.externalRating)
+      ? catalog.externalRating
+      : null;
+  const count = formatRatingsCount(catalog.ratingsCount);
+  const userRating = libraryItem ? libraryItem.rating : null;
+  const showUserRating = !libraryMode && userRating !== null;
+  let ratingText = "";
+  if (showUserRating) {
+    ratingText = `★ ${formatUserRating(userRating)}`;
+  } else if (externalRating !== null) {
+    ratingText =
+      count === ""
+        ? `★ ${formatExternalRating(externalRating)}`
+        : `★ ${formatExternalRating(externalRating)} (${count})`;
+  }
+
+  // Progreso: la página actual de la biblioteca (R1c). La biblioteca
+  // conserva su barra actual (porcentaje ya normalizado).
+  let progressPercent = null;
+  if (libraryMode) {
+    progressPercent =
+      typeof catalog.progressPercent === "number" && Number.isFinite(catalog.progressPercent)
+        ? Math.min(Math.max(Math.round(catalog.progressPercent), 0), 100)
+        : null;
+  } else if (libraryItem && typeof libraryItem.progress === "number" && libraryItem.progress > 0) {
+    const totalPages = entry ? entry.totalPages ?? catalog.totalPages : catalog.totalPages;
+    progressPercent = computeProgressPercent(libraryItem.progress, totalPages);
+  }
+
+  return {
+    status,
+    isFavorite,
+    // El marcador del catálogo solo aparece si el libro está en la
+    // biblioteca y es favorito (REQ-CSM-3); el de la biblioteca conserva
+    // su comportamiento actual.
+    showFavorite: libraryMode || (merged.isTracked && isFavorite),
+    favoriteReadOnly,
+    favoriteLabel: favoriteReadOnly
+      ? "Favorito"
+      : isFavorite
+        ? "Quitar favorito"
+        : "Favorito",
+    ratingText,
+    showRating: ratingText !== "",
+    progressPercent,
+  };
+}
+
+/**
+ * Pinta los datos personales de una tarjeta (badge de estado, favorito,
+ * valoración y progreso) desde el modelo (REQ-CSM-3).
+ *
+ * El repintado no vuelve a fusionar: solo aplica los valores del
+ * modelo, de modo que la fusión sigue siendo una por item
+ * (REQ-CSM-3 C-1).
+ *
+ * @param {HTMLElement|null} card
+ * @param {BookCardModel} model
+ */
+function paintCardPersonalData(card, model) {
+  if (!card || !model) return;
+
+  const statusElement = findRole(card, "status");
+  if (statusElement) {
+    const label = model.status && STATUS_LABELS[model.status] ? STATUS_LABELS[model.status] : "";
+    setText(statusElement, label);
+    setVisible(statusElement, label !== "");
+    if (model.status) {
+      statusElement.setAttribute("data-status", model.status);
+    } else {
+      statusElement.removeAttribute("data-status");
+    }
+  }
+
+  const ratingElement = findRole(card, "rating");
+  if (ratingElement) {
+    setText(ratingElement, model.ratingText);
+    setVisible(ratingElement, model.showRating);
+  }
+
+  const progressElement = findRole(card, "progress");
+  if (progressElement) {
+    const percent = model.progressPercent;
+    setVisible(progressElement, percent !== null);
+    if (percent !== null) {
+      const progressBar = findRole(card, "progress-bar");
+      const progressFill = findRole(card, "progress-fill");
+      const progressText = findRole(card, "progress-text");
+      if (progressBar) progressBar.setAttribute("aria-valuenow", String(percent));
+      if (progressFill) progressFill.style.width = `${percent}%`;
+      if (progressText) setText(progressText, `${percent} %`);
+    }
+  }
+
+  const favoriteElement = findRole(card, "favorite");
+  if (favoriteElement && favoriteElement.tagName === "BUTTON") {
+    favoriteElement.setAttribute("aria-pressed", model.isFavorite ? "true" : "false");
+    const favoriteLabel = findRole(card, "favorite-label");
+    if (favoriteLabel) {
+      setText(favoriteLabel, model.favoriteLabel);
+    }
+    // El marcador del catálogo es de solo lectura: nunca escribe
+    // (REQ-CSM-3). El de la biblioteca sigue siendo interactivo.
+    favoriteElement.disabled = model.favoriteReadOnly;
+    setVisible(favoriteElement, model.showFavorite);
+  }
+}
+
+/**
+ * Repinta las tarjetas visibles del catálogo cuando el snapshot de la
+ * biblioteca llega después del primer render (REQ-CSM-9, D-CSM-6).
+ *
+ * No se pide nada al catálogo: solo se aplica la fusión a los items ya
+ * pintados (la búsqueda nunca se bloquea, D-CSM-5).
+ */
+function rerenderCatalogCards() {
+  const grid = els.catalogGrid;
+  if (!grid) return;
+  const cards = grid.querySelectorAll('[data-book-role="card"]');
+  if (cards.length === 0) return;
+  cards.forEach((card) => {
+    const item = catalogCards.get(card);
+    if (!item) return;
+    paintCardPersonalData(card, buildBookCardModel(item, "catalog"));
+  });
+}
+
+/**
+ * Firma de los datos personales de la biblioteca: si no cambia, las
+ * tarjetas visibles ya están pintadas y no hay que repintarlas
+ * (D-CSM-6).
+ * @param {Array<Record<string, unknown>>} snapshot
+ * @returns {string}
+ */
+function computeLibraryPersonalSignature(snapshot) {
+  const list = Array.isArray(snapshot) ? snapshot.filter(isPlainObject) : [];
+  return list
+    .map((book) => {
+      const id = bookIdOf(book);
+      return [
+        id,
+        typeof book.status === "string" ? book.status : "",
+        book.isFavorite === true ? "1" : "0",
+        book.userRating === null || book.userRating === undefined ? "" : String(book.userRating),
+        book.currentPage === null || book.currentPage === undefined ? "" : String(book.currentPage),
+      ].join("|");
+    })
+    .join(";");
+}
+
+/**
  * Creates a book card for the catalog or the library.
  * @param {Record<string, unknown>} item Catalog item or library document.
  * @param {"catalog"|"library"} mode
@@ -1395,18 +1764,11 @@ function createBookCard(item, mode) {
   const titleElement = findRole(root, "title");
   const authorElement = findRole(root, "author");
   const yearElement = findRole(root, "year");
-  const ratingElement = findRole(root, "rating");
   const coverElement = findRole(root, "cover");
-  const statusElement = findRole(root, "status");
   const ownedElement = findRole(root, "owned");
-  const progressElement = findRole(root, "progress");
-  const progressBar = findRole(root, "progress-bar");
-  const progressFill = findRole(root, "progress-fill");
-  const progressText = findRole(root, "progress-text");
   const openElement = findRole(root, "open");
   const addElement = findRole(root, "add");
   const favoriteElement = findRole(root, "favorite");
-  const favoriteLabel = findRole(root, "favorite-label");
   const pageField = findRole(root, "page-field");
   const pageInput = findRole(root, "page");
   const pageApply = findRole(root, "page-apply");
@@ -1452,36 +1814,18 @@ function createBookCard(item, mode) {
     }
   }
 
-  // External rating (UI-B04): «★ 4,3 (1.205)» when there is a rating.
-  if (ratingElement) {
-    const rating =
-      typeof source.externalRating === "number" &&
-      Number.isFinite(source.externalRating)
-        ? source.externalRating
-        : null;
-    const count = formatRatingsCount(source.ratingsCount);
-    if (rating === null) {
-      setText(ratingElement, "");
-      setVisible(ratingElement, false);
-    } else {
-      setText(
-        ratingElement,
-        count === "" ? `★ ${formatExternalRating(rating)}` : `★ ${formatExternalRating(rating)} (${count})`
-      );
-      setVisible(ratingElement, true);
-    }
-  }
+  // Model of the card: the item of the catalog merged with its entry of
+  // the library (REQ-CSM-1, REQ-CSM-3). The merge happens ONCE per
+  // item, when the model is built, never in the repaint of a cell
+  // (REQ-CSM-3 C-1). The badge, the favourite marker, the rating and
+  // the progress are painted from the model in EVERY mode.
+  const model = buildBookCardModel(source, mode);
+  paintCardPersonalData(card, model);
 
-  // Status badge in Spanish (UI-B11). In the catalog it only appears
-  // when the book is already in the library.
-  if (statusElement) {
-    const entry = mode === "library" ? source : findDuplicateBook(library, item);
-    const statusKey =
-      isPlainObject(entry) && typeof entry.status === "string" ? entry.status : "";
-    const label = statusKey && STATUS_LABELS[statusKey] ? STATUS_LABELS[statusKey] : "";
-    setText(statusElement, label);
-    setVisible(statusElement, label !== "");
-    if (statusKey) statusElement.setAttribute("data-status", statusKey);
+  if (mode === "catalog") {
+    // The item of every visible card: the repaint of a late snapshot
+    // applies the merge to the items already painted (REQ-CSM-9).
+    catalogCards.set(card, source);
   }
 
   // «En propiedad» badge (UI-B04).
@@ -1489,21 +1833,6 @@ function createBookCard(item, mode) {
     const owned = source.owned === true;
     setText(ownedElement, owned ? "En propiedad" : "");
     setVisible(ownedElement, owned);
-  }
-
-  // Progress bar (AC-B12): hidden when the total pages are unknown.
-  if (progressElement) {
-    const percent =
-      typeof source.progressPercent === "number" &&
-      Number.isFinite(source.progressPercent)
-        ? Math.min(Math.max(Math.round(source.progressPercent), 0), 100)
-        : null;
-    setVisible(progressElement, percent !== null);
-    if (percent !== null) {
-      if (progressBar) progressBar.setAttribute("aria-valuenow", String(percent));
-      if (progressFill) progressFill.style.width = `${percent}%`;
-      if (progressText) setText(progressText, `${percent} %`);
-    }
   }
 
   if (openElement) {
@@ -1521,6 +1850,9 @@ function createBookCard(item, mode) {
     setVisible(addElement, mode === "catalog");
     if (mode === "catalog") {
       catalogItems.set(addElement, item);
+      // The button is refreshed by state, never by a re-render of the
+      // card (REQ-SAS-03, D-SAS-06..09).
+      tagAddButton(addElement, item, ADD_LABEL);
       on(addElement, "click", () => {
         void handleAddToLibrary(addElement);
       }, scope);
@@ -1530,12 +1862,6 @@ function createBookCard(item, mode) {
   if (favoriteElement) {
     if (favoriteElement.tagName === "BUTTON") {
       favoriteElement.type = "button";
-      const favorite = source.isFavorite === true;
-      favoriteElement.setAttribute("aria-pressed", favorite ? "true" : "false");
-      if (favoriteLabel) {
-        setText(favoriteLabel, favorite ? "Quitar favorito" : "Favorito");
-      }
-      setVisible(favoriteElement, mode === "library");
       if (mode === "library") {
         // The favorite toggle writes immediately (UI-B04, ALG-B12).
         libraryBooks.set(card, source);
@@ -1543,6 +1869,8 @@ function createBookCard(item, mode) {
           void handleToggleFavorite(favoriteElement);
         }, scope);
       }
+      // In the catalog the favorite is only a read-only marker: no
+      // listener and no write from a search card (REQ-CSM-3).
     }
   }
 
@@ -1763,6 +2091,24 @@ async function ensureLibrarySnapshot() {
 }
 
 /**
+ * Writes the item in the in-memory truth of the session.
+ *
+ * The write is a single synchronous block and the push is idempotent:
+ * the same `String` key is never duplicated (D-SAS-04, D-SAS-05,
+ * ALG-SAS-01).
+ *
+ * @param {Record<string, unknown>} item Catalog item.
+ */
+function commitAddedItem(item) {
+  const key = catalogItemKey(item);
+  if (key !== "") {
+    const exists = addedItems.some((entry) => String(entry.id ?? "") === key);
+    if (exists) return;
+  }
+  addedItems.push({ ...item, id: key });
+}
+
+/**
  * Adds a catalog item to the library with the default status
  * `to_read` (ALG-B12, AC-B38).
  *
@@ -1778,45 +2124,116 @@ async function ensureLibrarySnapshot() {
 async function addCatalogItemToLibrary(item) {
   const snapshot = await ensureLibrarySnapshot();
   const docId = await addFromCatalog(item, snapshot);
-  addedItems.push(item);
+
+  // The truth in memory is updated at once, without an intermediate
+  // `await`: the buttons of the section are painted with the new state
+  // in the same tick (D-SAS-04, NFR-SAS-02).
+  commitAddedItem(item);
   refreshCatalogAddButtons();
+
   return typeof docId === "string" ? docId : "";
+}
+
+/**
+ * Releases the «Añadir» button that triggered a write: it is never
+ * disabled and its text is «En biblioteca» when the in-memory truth
+ * already holds the item, or the original label otherwise (REQ-SAS-01,
+ * D-SAS-01, D-SAS-02).
+ *
+ * The release never throws: a failing lookup falls back to the
+ * original label (D-SAS-02).
+ *
+ * @param {HTMLElement} button Button captured before the write.
+ * @param {string} idleText Original label of the button.
+ */
+function releaseAddButton(button, idleText) {
+  try {
+    const item = catalogItems.get(button) ?? null;
+    const key = button.getAttribute(ADD_ITEM_KEY_ATTRIBUTE) ?? "";
+    const inLibrary = isInLibraryTruth(item, key);
+    button.disabled = false;
+    button.setAttribute(ADD_BUSY_ATTRIBUTE, "false");
+    setText(button, inLibrary ? IN_LIBRARY_LABEL : idleText);
+  } catch (error) {
+    // The button is always usable, even if the lookup failed
+    // (D-SAS-02).
+    button.disabled = false;
+    button.setAttribute(ADD_BUSY_ATTRIBUTE, "false");
+    setText(button, idleText);
+  }
 }
 
 /**
  * Adds a catalog book to the library with `status:"to_read"`
  * (ALG-B12, AC-B38).
+ *
+ * The write is always wrapped in `try/catch/finally`: the button that
+ * triggered it is captured before the first `await` and released in the
+ * `finally`, so the UI is never left busy (REQ-SAS-01, D-SAS-01,
+ * NFR-SAS-01).
+ *
  * @param {HTMLElement} button
  */
 async function handleAddToLibrary(button) {
   const item = catalogItems.get(button);
   if (!item || !button) return;
 
-  button.disabled = true;
-  setText(button, ADDING_LABEL);
+  // The trigger button and its label are captured before the first
+  // `await`: the card can be re-rendered meanwhile and the `finally`
+  // never re-queries the button (D-SAS-01).
+  const trigger = button;
+  const idleText = trigger.getAttribute(ADD_LABEL_ATTRIBUTE) ?? ADD_LABEL;
+
+  trigger.disabled = true;
+  trigger.setAttribute(ADD_BUSY_ATTRIBUTE, "true");
+  setText(trigger, ADDING_LABEL);
 
   try {
     await addCatalogItemToLibrary(item);
     showStatusNotice(ADD_SUCCESS_MESSAGE);
   } catch (error) {
     showAlertNotice(ADD_ERROR_MESSAGE);
-    button.disabled = false;
-    setText(button, ADD_LABEL);
+  } finally {
+    // The button is always released: success, error or cancellation
+    // (REQ-SAS-01, D-SAS-02).
+    releaseAddButton(trigger, idleText);
+    refreshCatalogAddButtons();
   }
 }
 
 /**
- * Refreshes the «Añadir» buttons of the visible catalog cards (AC-B38).
+ * Refreshes the state of the «Añadir» buttons of the section: the grid
+ * of results and the detail dialog (REQ-SAS-03, UI-SAS-01).
+ *
+ * The root is resolved by the view (never a global query): the refresh
+ * only touches the state of the buttons, so the cards and the dialog
+ * keep their focus, their scroll and their listeners (D-SAS-06,
+ * D-SAS-07, AC-SAS-03d). A button with a write in flight is never
+ * released here (D-SAS-08).
  */
 function refreshCatalogAddButtons() {
-  if (!els.catalogGrid) return;
-  const buttons = els.catalogGrid.querySelectorAll('[data-book-role="add"]');
+  const root = els.root;
+  if (!root) return;
+  const buttons = root.querySelectorAll(`[${ADD_BUTTON_ATTRIBUTE}]`);
   buttons.forEach((button) => {
-    const item = catalogItems.get(button);
-    if (!item) return;
-    const inLibrary = isInLibrary(item);
-    button.disabled = inLibrary;
-    setText(button, inLibrary ? IN_LIBRARY_LABEL : ADD_LABEL);
+    if (button.getAttribute(ADD_BUSY_ATTRIBUTE) === "true") return;
+    const item = catalogItems.get(button) ?? null;
+    const key = button.getAttribute(ADD_ITEM_KEY_ATTRIBUTE) ?? "";
+    const inLibrary = isInLibraryTruth(item, key);
+    button.disabled = false;
+    setText(
+      button,
+      inLibrary
+        ? IN_LIBRARY_LABEL
+        : (button.getAttribute(ADD_LABEL_ATTRIBUTE) ?? ADD_LABEL)
+    );
+    if (inLibrary) {
+      button.setAttribute(ADD_IN_LIBRARY_ATTRIBUTE, "true");
+      button.classList.add(ADD_IN_LIBRARY_CLASS);
+    } else {
+      button.removeAttribute(ADD_IN_LIBRARY_ATTRIBUTE);
+      button.classList.remove(ADD_IN_LIBRARY_CLASS);
+    }
   });
 }
 
@@ -1926,6 +2343,12 @@ function ensureDetailHeaderAddButton() {
   button.textContent = DETAIL_ADD_LABEL;
   button.hidden = true;
 
+  // The button of the dialog is refreshed with the state of the
+  // section, like the buttons of the cards (REQ-SAS-03, UI-SAS-01).
+  button.setAttribute(ADD_BUTTON_ATTRIBUTE, "");
+  button.setAttribute(ADD_LABEL_ATTRIBUTE, DETAIL_ADD_LABEL);
+  button.setAttribute(ADD_BUSY_ATTRIBUTE, "false");
+
   // First child of the header: the button accompanies the title
   // (UI-CX02).
   header.insertBefore(button, header.firstChild);
@@ -1933,6 +2356,32 @@ function ensureDetailHeaderAddButton() {
   els.detailAdd = button;
   cleanups.push(() => button.remove());
   return button;
+}
+
+/**
+ * Label of the «Añadir a biblioteca» button of the dialog: it follows
+ * the in-memory truth, so the dialog and the cards show the same state
+ * for the same item (REQ-SAS-03, UI-SAS-01).
+ * @returns {string}
+ */
+function detailAddLabel() {
+  const button = els.detailAdd;
+  const key = button ? (button.getAttribute(ADD_ITEM_KEY_ATTRIBUTE) ?? "") : "";
+  const inLibrary = isInLibraryTruth(detail.source, key);
+  return inLibrary ? IN_LIBRARY_LABEL : DETAIL_ADD_LABEL;
+}
+
+/**
+ * Syncs the «Añadir a biblioteca» button of the dialog with the
+ * in-memory truth before the first paint of the modal (REQ-SAS-03,
+ * AC-SAS-03b).
+ */
+function syncModalAddButton() {
+  const button = els.detailAdd;
+  if (!button) return;
+  button.setAttribute(ADD_ITEM_KEY_ATTRIBUTE, catalogItemKey(detail.source));
+  button.disabled = false;
+  setText(button, detailAddLabel());
 }
 
 /**
@@ -1947,7 +2396,7 @@ function setDetailHintVisible(visible) {
   if (button) {
     setVisible(button, visible);
     button.disabled = false;
-    setText(button, DETAIL_ADD_LABEL);
+    setText(button, detailAddLabel());
   }
   if (!hint) return;
   setVisible(hint, visible);
@@ -2979,6 +3428,25 @@ function focusDetailTitle() {
 }
 
 /**
+ * Awaits the snapshot of the library with the existing barrier
+ * (`ensureLibrarySnapshot`, bounded by `LIBRARY_READY_TIMEOUT_MS`).
+ *
+ * A failure never reaches the user: the detail falls back to the
+ * catalog without any visible error (REQ-CSM-2 C-2, NFR-CSM-2).
+ * @returns {Promise<Array<Record<string, unknown>>|null>}
+ */
+async function awaitLibrarySnapshot() {
+  try {
+    const snapshot = await ensureLibrarySnapshot();
+    return Array.isArray(snapshot) ? snapshot : null;
+  } catch (error) {
+    // The barrier failed: the catalog detail is shown instead (the
+    // failure is never visible for the user).
+    return null;
+  }
+}
+
+/**
  * Opens the detail dialog of a book (UI-B06, AC-B04, AC-B34).
  * @param {Record<string, unknown>} item
  * @param {"catalog"|"library"} mode
@@ -2990,8 +3458,16 @@ async function openBookDetail(item, mode, trigger) {
   if (!dialog) return;
 
   const source = isPlainObject(item) ? item : {};
-  const duplicate = mode === "library" ? source : findDuplicateBook(library, source);
-  const docId = bookIdOf(duplicate ?? {});
+  const libraryMode = mode === "library";
+  // Monotonic guard of the opening: a detail opened (or closed) while
+  // the barrier waits invalidates the pending wait (REQ-CSM-2).
+  const openToken = ++detailOpenToken;
+
+  // Library entry of the item (tabla R1a): in the library the card IS
+  // the document; in the catalog it is the duplicate of the snapshot.
+  const resolver = createLibraryEntryResolver(source, mode);
+  const merged = mergeCatalogWithLibraryItem(source, resolver);
+  let docId = merged.libraryItem ? merged.libraryItem.docId : "";
 
   detail = {
     ...createDetailState(),
@@ -3006,6 +3482,9 @@ async function openBookDetail(item, mode, trigger) {
   ensureDetailMessageNodes();
   ensureDetailHintNode();
   ensureDetailHeaderAddButton();
+  // The button of the dialog is synced with the in-memory truth
+  // before the first paint of the modal (REQ-SAS-03, AC-SAS-03b).
+  syncModalAddButton();
   clearDetailError();
   clearDetailDirty();
 
@@ -3035,6 +3514,33 @@ async function openBookDetail(item, mode, trigger) {
   // library yet (UI-U03a, UI-U03b): the button adds it with the
   // default status of the module.
   setDetailHintVisible(docId === "");
+
+  if (!libraryMode && docId === "") {
+    // The barrier of the library index (R2a): the snapshot may still be
+    // in flight when the detail is opened from the search. The wait is
+    // bounded by `LIBRARY_READY_TIMEOUT_MS` and, on timeout or when
+    // the book is not in the library, the detail falls back to the
+    // catalog without any visible error (REQ-CSM-2 C-2). The library
+    // mode never waits: same docId, same data, zero new requests.
+    const snapshot = await awaitLibrarySnapshot();
+    if (openToken !== detailOpenToken) return;
+    if (snapshot) {
+      const entry = findDuplicateBook(snapshot, source);
+      const resolvedId = bookIdOf(entry ?? {});
+      if (resolvedId !== "") {
+        // The book is in the library: the personal data replaces the
+        // raw data of the catalog (REQ-CSM-2, AC-CSM-4).
+        docId = resolvedId;
+        detail.docId = docId;
+        detail.inLibrary = true;
+        setDetailHintVisible(false);
+        renderDetailMetadata(entry);
+        renderDetailTracking(entry);
+        updateDetailControls();
+        syncModalAddButton();
+      }
+    }
+  }
 
   if (docId === "") {
     await loadDetailCollections();
@@ -3096,6 +3602,9 @@ function closeBookDetail() {
  * focus returns to the element that opened it (AC-B34, AC-B35).
  */
 function onDetailClosed() {
+  // A pending wait for the library snapshot is invalidated: the dialog
+  // is closed and no personal data can be painted (REQ-CSM-2).
+  detailOpenToken += 1;
   if (detailUnsubscribe) {
     detailUnsubscribe();
     detailUnsubscribe = null;
@@ -5668,6 +6177,16 @@ function handleLibrary(snapshot) {
   // The count of every shelf («N libros», REQ-B02) depends on the
   // library: it is repainted with every snapshot (T-B11).
   if (collectionsState.loaded) renderCollections(collectionsState.list);
+
+  // The snapshot may arrive after the first render of the results: the
+  // visible cards are repainted with the personal data of the library
+  // (REQ-CSM-9). The signature avoids a repaint when nothing personal
+  // changed (D-CSM-6) and no search request is ever issued.
+  const signature = computeLibraryPersonalSignature(library);
+  if (signature !== libraryPersonalSignature) {
+    libraryPersonalSignature = signature;
+    rerenderCatalogCards();
+  }
 }
 
 /**
@@ -5705,6 +6224,9 @@ export function mountBooks() {
   library = [];
   addedItems = [];
   libraryLoaded = false;
+  libraryPersonalSignature = "";
+  // A pending wait of a previous mount is invalidated (REQ-CSM-2).
+  detailOpenToken += 1;
   libraryReadyPromise = new Promise((resolve) => {
     libraryReadyResolve = resolve;
   });
@@ -5772,6 +6294,9 @@ export function unmountBooks() {
   library = [];
   addedItems = [];
   libraryLoaded = false;
+  libraryPersonalSignature = "";
+  // A pending wait of the unmounted view is invalidated (REQ-CSM-2).
+  detailOpenToken += 1;
   if (libraryReadyResolve) {
     const resolve = libraryReadyResolve;
     libraryReadyResolve = null;

@@ -147,6 +147,7 @@ import {
   getPendingFilter,
   isPending,
   isPlaceholderEpisode,
+  mergeCatalogWithLibraryItem,
   parseUserRating,
   sortSeries,
   subscribePendingFilter,
@@ -211,6 +212,12 @@ const MIN_SEARCH_CHARS = 2;
 
 /** Tamaño de póster de las tarjetas (API-S08). */
 const POSTER_SIZE = "w500";
+
+/**
+ * Cota de espera del índice de biblioteca (REQ-CSM-2, tabla R2a).
+ * Al vencer, la ficha cae al detalle de catálogo sin error visible.
+ */
+const LIBRARY_READY_TIMEOUT_MS = 4000;
 
 /**
  * Pestañas de la sección (UI-S01). Los ids son estables (REQ-C2) y
@@ -424,6 +431,18 @@ const DETAIL_CATALOG_HINT = "No está en tu biblioteca";
 
 /** Texto del botón «Añadir a biblioteca» de la ficha (UI-U03b). */
 const DETAIL_ADD_BUTTON_LABEL = "Añadir a biblioteca";
+
+/**
+ * Etiquetas del botón «Añadir» del catálogo (UI-S04, REQ-SAS-03):
+ * `ADD_BUTTON_LABEL` es la etiqueta original (se captura en
+ * `data-add-label` al pintar el botón) e `IN_LIBRARY_BUTTON_LABEL` la
+ * que se muestra cuando la serie ya está en la biblioteca.
+ */
+const ADD_BUTTON_LABEL = "Añadir";
+const IN_LIBRARY_BUTTON_LABEL = "En biblioteca";
+
+/** Etiqueta del botón mientras el alta está en curso (REQ-SAS-01). */
+const ADDING_BUTTON_LABEL = "Añadiendo…";
 
 /** Avisos de la ficha tras una acción correcta. */
 const DETAIL_SAVED_MESSAGE = "Cambios guardados.";
@@ -664,7 +683,8 @@ function clearNode(container) {
  *   loaded: boolean,
  *   loading: boolean,
  *   query: string,
- *   lists: Record<string, Array<Record<string, unknown>>>
+ *   lists: Record<string, Array<Record<string, unknown>>>,
+ *   results: Array<Record<string, unknown>>
  * }} catalog
  */
 
@@ -692,6 +712,7 @@ function createViewState() {
       loading: false,
       query: "",
       lists,
+      results: [],
     },
   };
 }
@@ -782,6 +803,15 @@ const catalogAddButtons = new Map();
 /** Nodos de estado vacío de cada lista del catálogo. */
 const catalogListEmptyNodes = new Map();
 
+/**
+ * Resolvers pendientes de la barrera del índice de biblioteca
+ * (REQ-CSM-2, tabla R2a). Cada ficha que espera al índice añade el
+ * suyo y se quita al resolverse o al vencer la cota.
+ *
+ * @type {Set<(ready: boolean) => void>}
+ */
+const libraryIndexWaiters = new Set();
+
 /** Escuchas de las pestañas, para poder retirarlas al desmontar. */
 const tabListeners = new Map();
 
@@ -868,7 +898,16 @@ export function describeRepositoryError(error) {
  * @property {number|null} rating Nota de TMDB.
  * @property {string|null} posterPath Ruta del póster en TMDB.
  * @property {string|null} status Estado interno (solo biblioteca).
+ * @property {string} statusLabel Etiqueta visible del estado (UI-S12).
  * @property {boolean} isFavorite Favorito (solo biblioteca).
+ * @property {boolean} isTracked `true` si el item del catálogo está en
+ *   la biblioteca del usuario (REQ-CSM-3).
+ * @property {string|null} libraryDocId Doc de la biblioteca del item
+ *   del catálogo (REQ-CSM-3).
+ * @property {number|null} libraryProgress Progreso de la biblioteca
+ *   (episodio actual) del item del catálogo (tabla R1c).
+ * @property {number|null} userRating Nota personal de la biblioteca
+ *   del item del catálogo (REQ-CSM-3).
  * @property {number} watchedEpisodes Episodios vistos (solo biblioteca).
  * @property {number|null} numberOfEpisodes Total de episodios.
  * @property {number} rewatchCount Revisionados (solo biblioteca).
@@ -918,11 +957,27 @@ function buildCardModel(series, context, gridKey = "") {
         : yearFromFirstAirDate(source.firstAirDate)
       : yearFromFirstAirDate(source.firstAirDate);
 
+  // Fusión con la biblioteca (REQ-CSM-3): una sola fusión por item,
+  // al construir el modelo de tarjeta (no por repintado). La búsqueda
+  // NUNCA espera a la barrera: si el índice aún no está poblado, la
+  // tarjeta se pinta sin datos personales y se repinta al llegar el
+  // snapshot (REQ-CSM-3 C-2, REQ-CSM-9).
+  const merge =
+    context === "catalog"
+      ? mergeCatalogWithLibraryItem(source, resolveSeriesLibraryEntry)
+      : { catalog: source, libraryItem: null, isTracked: false };
+  const libraryItem = merge.libraryItem;
+
+  // La nota personal de la biblioteca gana sobre la de TMDB (C-3); si
+  // no hay nota personal se muestra la de TMDB (metadato remoto).
+  const userRating = libraryItem?.rating ?? null;
   const rating =
     context === "catalog"
-      ? typeof source.voteAverage === "number"
-        ? source.voteAverage
-        : null
+      ? userRating !== null
+        ? userRating
+        : typeof source.voteAverage === "number"
+          ? source.voteAverage
+          : null
       : typeof source.tmdbRating === "number"
         ? source.tmdbRating
         : null;
@@ -940,6 +995,35 @@ function buildCardModel(series, context, gridKey = "") {
       ? Math.max(0, Math.trunc(source.watchedEpisodesCount))
       : 0;
 
+  // El estado y la marca de favorito los pone la biblioteca cuando el
+  // item está en ella (C-3). En «Mi biblioteca» el valor es el del
+  // propio documento: el camino no cambia (REQ-CSM-10).
+  const status =
+    context === "catalog"
+      ? (libraryItem?.status ?? null)
+      : typeof source.status === "string"
+        ? source.status
+        : null;
+
+  const isFavorite =
+    context === "catalog"
+      ? libraryItem?.isFavorite === true
+      : source.isFavorite === true;
+
+  // Etiqueta visible del badge de estado (UI-S12). En el catálogo, un
+  // estado fuera del vocabulario se muestra tal cual: la biblioteca
+  // manda y perder el dato sería peor que mostrarlo.
+  const statusLabel =
+    context === "catalog"
+      ? status === null || status === ""
+        ? ""
+        : Object.prototype.hasOwnProperty.call(STATUS_LABELS, status)
+          ? STATUS_LABELS[status]
+          : status
+      : status && Object.prototype.hasOwnProperty.call(STATUS_LABELS, status)
+        ? STATUS_LABELS[status]
+        : "";
+
   return {
     key:
       context === "catalog"
@@ -953,8 +1037,9 @@ function buildCardModel(series, context, gridKey = "") {
       typeof source.posterPath === "string" && source.posterPath.trim() !== ""
         ? source.posterPath
         : null,
-    status: typeof source.status === "string" ? source.status : null,
-    isFavorite: source.isFavorite === true,
+    status,
+    statusLabel,
+    isFavorite,
     watchedEpisodes,
     numberOfEpisodes,
     rewatchCount:
@@ -971,6 +1056,16 @@ function buildCardModel(series, context, gridKey = "") {
         : 1,
     tmdbId,
     docId,
+    // Datos personales fusionados (solo catálogo): el item está en la
+    // biblioteca del usuario (REQ-CSM-3).
+    isTracked: merge.isTracked === true,
+    libraryDocId:
+      context === "catalog" && typeof libraryItem?.docId === "string"
+        ? libraryItem.docId
+        : null,
+    libraryProgress:
+      context === "catalog" ? (libraryItem?.progress ?? null) : null,
+    userRating,
     raw: source,
   };
 }
@@ -1024,16 +1119,18 @@ function createSeriesCard(series, context, gridKey = "") {
     const text = formatRating(model.rating);
     ratingNode.textContent = text === null ? "" : `★ ${text}`;
     ratingNode.hidden = text === null;
+    // En el catálogo la nota puede ser la personal (la biblioteca
+    // gana sobre el dato remoto, C-3): el title lo aclara.
+    if (model.context === "catalog") {
+      ratingNode.title =
+        text === null ? "" : model.userRating !== null ? "Tu nota" : "Nota de TMDB";
+    }
   }
 
   // --- Badge de estado en español (UI-S12) ------------------------
   const statusNode = card.querySelector('[data-series-role="status"]');
   if (statusNode) {
-    const label =
-      model.status &&
-      Object.prototype.hasOwnProperty.call(STATUS_LABELS, model.status)
-        ? STATUS_LABELS[model.status]
-        : "";
+    const label = model.statusLabel;
     statusNode.textContent = label;
     if (model.status) statusNode.dataset.status = model.status;
     else delete statusNode.dataset.status;
@@ -1066,13 +1163,23 @@ function createSeriesCard(series, context, gridKey = "") {
     if (model.context !== "catalog") {
       addButton.hidden = true;
     } else {
-      const alreadyInLibrary =
-        model.tmdbId !== null && state.libraryByTmdbId.has(model.tmdbId);
+      // El botón se localiza por `[data-add-button]` en el refresco a
+      // nivel de sección (REQ-SAS-03, D-SAS-07) y su etiqueta original
+      // queda capturada en `data-add-label` (D-SAS-09).
+      addButton.dataset.addButton = "";
+      addButton.dataset.addLabel = ADD_BUTTON_LABEL;
+      addButton.dataset.busy = "false";
+      if (model.tmdbId !== null) {
+        addButton.dataset.tmdbId = String(model.tmdbId);
+      }
+      // La sonda se normaliza con `String(...)`: el índice de la
+      // biblioteca se guarda por clave de texto (D-SAS-03).
+      const alreadyInLibrary = isSeriesInLibrary(model.tmdbId);
       updateAddButton(addButton, model, alreadyInLibrary);
       if (model.tmdbId !== null) {
         catalogAddButtons.set(model.key, {
           button: addButton,
-          tmdbId: model.tmdbId,
+          tmdbId: String(model.tmdbId),
         });
       }
     }
@@ -1082,7 +1189,26 @@ function createSeriesCard(series, context, gridKey = "") {
   const favoriteButton = card.querySelector('[data-series-role="favorite"]');
   if (favoriteButton instanceof HTMLElement) {
     favoriteButton.id = `series-card-favorite-${model.key}`;
-    if (model.context !== "library") {
+    if (model.context === "catalog") {
+      // En el catálogo el favorito es un marcador de solo lectura: el
+      // alta y la edición se hacen en «Mi biblioteca» (REQ-CSM-3), así
+      // que el botón no dispara escrituras.
+      const marked = model.isTracked && model.isFavorite;
+      favoriteButton.hidden = !marked;
+      favoriteButton.disabled = true;
+      favoriteButton.setAttribute("aria-pressed", marked ? "true" : "false");
+      const favoriteLabel = favoriteButton.querySelector(
+        '[data-series-role="favorite-label"]'
+      );
+      if (favoriteLabel) favoriteLabel.textContent = "Favorita";
+      favoriteButton.setAttribute(
+        "aria-label",
+        marked
+          ? `${model.title} está marcada como favorita en tu biblioteca`
+          : `${model.title} está en tu biblioteca`
+      );
+      favoriteButton.title = "Gestiónalo en «Mi biblioteca»";
+    } else if (model.context !== "library") {
       favoriteButton.hidden = true;
     } else {
       // La plantilla lo trae oculto: en la biblioteca sí se muestra.
@@ -1121,6 +1247,13 @@ function renderCardProgress(card, model) {
   // se oculta: si no, cada tarjeta clonada repetiría
   // `id="series-card-progress"` (ids duplicados en el DOM).
   progress.id = `series-card-progress-${model.key}`;
+
+  // En el catálogo no se conoce el total de episodios: se muestra el
+  // episodio actual de la biblioteca (tabla R1c, REQ-CSM-3).
+  if (model.context === "catalog") {
+    renderCatalogCardProgress(progress, model);
+    return;
+  }
 
   const total = model.numberOfEpisodes;
   const watched = model.watchedEpisodes;
@@ -1161,16 +1294,146 @@ function renderCardProgress(card, model) {
 }
 
 /**
+ * Progreso de una tarjeta del catálogo: el episodio actual de la
+ * biblioteca (tabla R1c). Sin total de episodios no hay barra ni
+ * porcentaje: el atributo `hidden` no basta porque la hoja de estilo
+ * fija `display: block` en la barra, así que se oculta con el estilo
+ * en línea.
+ *
+ * @param {HTMLElement} progress
+ * @param {CardModel} model
+ */
+function renderCatalogCardProgress(progress, model) {
+  const episode = model.libraryProgress;
+
+  if (episode === null) {
+    progress.hidden = true;
+    return;
+  }
+
+  const labelNode = progress.querySelector('[data-series-role="progress-label"]');
+  const bar = progress.querySelector('[data-series-role="progress-bar"]');
+  const percentNode = progress.querySelector('[data-series-role="progress-percent"]');
+
+  progress.hidden = false;
+  if (labelNode) labelNode.textContent = `Episodio ${episode}`;
+
+  if (bar) {
+    bar.hidden = true;
+    bar.style.display = "none";
+  }
+  if (percentNode) {
+    percentNode.hidden = true;
+    percentNode.style.display = "none";
+  }
+}
+
+/**
+ * Etiqueta original de un botón «Añadir»: la capturada al pintarlo
+ * (`data-add-label`). Si no existe, se usa la etiqueta por defecto
+ * (D-SAS-09).
+ *
+ * @param {HTMLElement|null} button
+ * @returns {string}
+ */
+function addButtonLabel(button) {
+  const label = button?.dataset?.addLabel;
+  return typeof label === "string" && label.trim() !== ""
+    ? label
+    : ADD_BUTTON_LABEL;
+}
+
+/**
+ * Resolvedor sobre el índice de biblioteca por id externo de TMDB
+ * (tabla R1a). La clave del índice es textual: se normaliza con
+ * `String(...)` para no comparar `Number` con `String` (C-2,
+ * D-CSM-01). Un lookup defensivo falla hacia `undefined`.
+ *
+ * @param {string|number|null|undefined} externalId
+ * @returns {Record<string, unknown>|undefined}
+ */
+function resolveSeriesLibraryEntry(externalId) {
+  if (externalId === null || externalId === undefined) return undefined;
+
+  const key = String(externalId);
+  if (key === "" || key === "null" || key === "undefined") return undefined;
+
+  try {
+    return state.libraryByTmdbId.get(key);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * ¿Está la serie en la biblioteca según la verdad en memoria? La
+ * sonda se normaliza con `String(...)` porque el índice se guarda por
+ * clave de texto (D-SAS-03). Un lookup defensivo falla hacia `false`
+ * (D-SAS-02).
+ *
+ * @param {number|string|null|undefined} tmdbId
+ * @returns {boolean}
+ */
+function isSeriesInLibrary(tmdbId) {
+  if (tmdbId === null || tmdbId === undefined) return false;
+
+  const key = String(tmdbId);
+  if (key === "" || key === "null" || key === "undefined") return false;
+
+  try {
+    return state.libraryByTmdbId.has(key);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Commit atómico de la verdad en memoria: la serie recién añadida
+ * entra en el índice de la biblioteca con la clave `String(tmdbId)`
+ * (REQ-SAS-02, ALG-SAS-02). Es un único bloque síncrono —sin `await`
+ * entre la escritura y el refresco de los botones— para que el
+ * `finally` del alta vea ya la serie en la biblioteca (D-SAS-04).
+ *
+ * @param {number|string|null|undefined} tmdbId
+ * @param {Record<string, unknown>} entry
+ * @returns {boolean} `true` si la entrada se ha escrito.
+ */
+function commitSeriesInLibrary(tmdbId, entry) {
+  if (tmdbId === null || tmdbId === undefined) return false;
+
+  const key = String(tmdbId);
+  if (key === "" || key === "null" || key === "undefined") return false;
+
+  state.libraryByTmdbId.set(key, entry);
+  return true;
+}
+
+/**
  * Estado del botón «Añadir»: «Añadir» o «En biblioteca»
- * (desactivado) (UI-S04).
+ * (REQ-SAS-03, AC-SAS-01a, UI-SAS-01).
+ *
+ * Estar en la biblioteca NO deshabilita el botón: solo cambia su
+ * etiqueta y su marca `data-in-library`. Un alta en curso
+ * (`data-busy="true"`) no se toca en absoluto: de él solo se ocupa el
+ * `finally` del alta (D-SAS-08).
  *
  * @param {HTMLElement} button
  * @param {CardModel} model
  * @param {boolean} inLibrary
  */
 function updateAddButton(button, model, inLibrary) {
-  button.disabled = inLibrary;
-  button.textContent = inLibrary ? "En biblioteca" : "Añadir";
+  // D-SAS-08: un alta en curso no se libera ni se reetiqueta.
+  const busy =
+    typeof button.getAttribute === "function" &&
+    button.getAttribute("data-busy") === "true";
+  if (busy) return;
+
+  // REQ-SAS-03 / AC-SAS-01a: la biblioteca no deshabilita el botón.
+  button.disabled = false;
+  button.textContent = inLibrary
+    ? IN_LIBRARY_BUTTON_LABEL
+    : addButtonLabel(button);
+  button.toggleAttribute("data-in-library", inLibrary);
   button.setAttribute(
     "aria-label",
     inLibrary
@@ -1259,20 +1522,44 @@ function renderCards(container, series, context) {
 }
 
 /**
- * Refleja en los botones del catálogo las series que ya están en la
- * biblioteca (UI-S04: «En biblioteca», botón desactivado).
+ * Refleja en los botones del catálogo —la rejilla de resultados y la
+ * ficha de detalle— las series que ya están en la biblioteca (UI-S04:
+ * «En biblioteca», botón desactivado).
+ *
+ * El recorrido es único sobre el root de la vista (`#series-section`),
+ * que abarca la rejilla y la ficha: un solo
+ * `querySelectorAll("[data-add-button]")` (D-SAS-07). Solo se toca el
+ * estado del botón —sin repintar tarjetas ni la ficha, para no perder
+ * el foco, el scroll ni los escuchas— (D-SAS-06) y se omiten los
+ * botones con un alta en curso (`data-busy="true"`), que solo libera
+ * el `finally` del alta (D-SAS-08).
  */
 function syncCatalogAddButtons() {
-  for (const [key, entry] of catalogAddButtons) {
-    const { button, tmdbId } = entry;
+  const root = dom?.section ?? null;
+  if (!root) return;
+
+  root.querySelectorAll("[data-add-button]").forEach((button) => {
+    // D-SAS-08: un alta en curso no se libera ni cambia de texto.
+    if (button.dataset.busy === "true") return;
+
+    const rawId = button.dataset.tmdbId ?? "";
+    const inLibrary = isSeriesInLibrary(rawId === "" ? null : rawId);
+
     const card = button.closest('[data-series-role="card"]');
     const model = card ? cardModels.get(card) : null;
-    if (!model) {
-      catalogAddButtons.delete(key);
-      continue;
+    if (model) {
+      updateAddButton(button, model, inLibrary);
+      return;
     }
-    updateAddButton(button, model, state.libraryByTmdbId.has(tmdbId));
-  }
+
+    // Botón de la ficha de detalle: no hay modelo de tarjeta, pero su
+    // etiqueta original también se conserva (D-SAS-09) y la biblioteca
+    // tampoco lo deshabilita (REQ-SAS-03).
+    const label = addButtonLabel(button);
+    button.disabled = false;
+    button.textContent = inLibrary ? IN_LIBRARY_BUTTON_LABEL : label;
+    button.toggleAttribute("data-in-library", inLibrary);
+  });
 }
 
 // -------------------------------------------------------------
@@ -1434,6 +1721,7 @@ function onCatalogSearchInput() {
     // Búsqueda cancelada: se descarta cualquier respuesta en vuelo.
     searchToken += 1;
     state.catalog.query = "";
+    state.catalog.results = [];
     setMessage(dom?.catalog?.error, "");
     showCatalogSections();
     return;
@@ -1465,6 +1753,9 @@ async function runCatalogSearch(query) {
     if (token !== searchToken) return;
 
     const series = Array.isArray(result?.results) ? result.results : [];
+    // Los resultados se guardan: si el snapshot de biblioteca llega
+    // tarde, las tarjetas se repintan sin volver a buscar (REQ-CSM-9).
+    state.catalog.results = series;
     renderCards(grid, series, "catalog");
 
     const emptyNode = dom?.catalog?.empty;
@@ -1477,6 +1768,7 @@ async function runCatalogSearch(query) {
   } catch (error) {
     if (token !== searchToken) return;
 
+    state.catalog.results = [];
     clearNode(grid);
     setVisible(dom?.catalog?.empty, false);
     const message = describeTmdbError(error);
@@ -1487,6 +1779,42 @@ async function runCatalogSearch(query) {
   } finally {
     if (token === searchToken && grid) grid.removeAttribute("aria-busy");
   }
+}
+
+/**
+ * Repinta las tarjetas del catálogo con los datos personales de la
+ * biblioteca (REQ-CSM-9).
+ *
+ * Solo repinta: no hace ninguna petición de búsqueda ni de red. Se
+ * llama cuando llega el snapshot de biblioteca después del primer
+ * pintado de los resultados, para que las tarjetas visibles muestren
+ * el estado, el favorito, la nota y el progreso (REQ-CSM-3).
+ *
+ * @returns {void}
+ */
+function refreshCatalogCards() {
+  let repainted = false;
+
+  // Resultados de la búsqueda en curso.
+  const resultsGrid = dom?.catalog?.resultsGrid ?? null;
+  const results = state.catalog.results;
+  if (resultsGrid && Array.isArray(results) && results.length > 0) {
+    renderCards(resultsGrid, results, "catalog");
+    repainted = true;
+  }
+
+  // Listas del catálogo (página 1 de cada lista).
+  const grids = dom?.catalog?.grids ?? {};
+  for (const list of CATALOG_LISTS) {
+    const grid = grids[list.key] ?? null;
+    const items = state.catalog.lists[list.key];
+    if (!grid || !Array.isArray(items) || items.length === 0) continue;
+    renderCards(grid, items, "catalog");
+    repainted = true;
+  }
+
+  // Los botones «Añadir» se refrescan con la verdad en memoria.
+  if (repainted) syncCatalogAddButtons();
 }
 
 // -------------------------------------------------------------
@@ -1950,6 +2278,68 @@ function onLibrarySearchInput() {
 // -------------------------------------------------------------
 
 /**
+ * Libera a las fichas que esperaban el índice de biblioteca
+ * (REQ-CSM-2, tabla R2a). Se invoca cuando el snapshot ya ha
+ * poblado el índice: el detalle puede decidir con verdad.
+ */
+function notifyLibraryIndexReady() {
+  if (libraryIndexWaiters.size === 0) return;
+
+  const waiters = [...libraryIndexWaiters];
+  libraryIndexWaiters.clear();
+  for (const waiter of waiters) waiter(true);
+}
+
+/**
+ * Barrera de espera del índice de biblioteca (REQ-CSM-2, tabla R2a).
+ *
+ * Devuelve `true` si el índice en memoria está poblado (o si el
+ * snapshot acaba de llegar) y `false` si vence la cota de espera. La
+ * búsqueda NUNCA espera a esta barrera: la pintan ya y se repintan
+ * cuando llega el snapshot (REQ-CSM-3 C-2, D-CSM-05).
+ *
+ * @param {number} [timeoutMs] Cota de espera; por defecto
+ *   `LIBRARY_READY_TIMEOUT_MS`.
+ * @returns {Promise<boolean>}
+ */
+function ensureLibraryIndexReady(timeoutMs = LIBRARY_READY_TIMEOUT_MS) {
+  // El índice ya está poblado: no hace falta esperar.
+  if (state.libraryByTmdbId.size > 0) return Promise.resolve(true);
+
+  const limit =
+    typeof timeoutMs === "number" &&
+    Number.isFinite(timeoutMs) &&
+    timeoutMs > 0
+      ? timeoutMs
+      : LIBRARY_READY_TIMEOUT_MS;
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer = null;
+    /** @type {(ready: boolean) => void} */
+    let waiter = null;
+
+    const finish = (ready) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (waiter) libraryIndexWaiters.delete(waiter);
+      resolve(ready);
+    };
+
+    waiter = (ready) => finish(ready);
+    libraryIndexWaiters.add(waiter);
+
+    // Al vencer la cota se cae al detalle de catálogo: nunca se ve un
+    // error (REQ-CSM-2 C-2).
+    timer = setTimeout(() => finish(false), limit);
+  });
+}
+
+/**
  * Recibe el snapshot de la biblioteca **sin** filtros: alimenta la
  * barra de estadísticas (UI-S02) y el índice de series ya añadidas
  * que usa el catálogo.
@@ -1985,6 +2375,13 @@ function onLibraryStatsSnapshot(series) {
   if (libraryFilteredLoaded) {
     updateLibraryEmptyState();
   }
+
+  // REQ-CSM-9: si el snapshot llega tarde, las tarjetas del catálogo ya
+  // pintadas se repintan con los datos personales (sin peticiones).
+  refreshCatalogCards();
+
+  // La barrera del índice se resuelve al poblar el índice (tabla R2a).
+  notifyLibraryIndexReady();
 }
 
 /**
@@ -2430,6 +2827,16 @@ function ensureDetailNodes() {
     detailAddButton &&
     detailAddButton.isConnected
   ) {
+    // El botón ya existe: solo se refrescan sus metadatos de estado.
+    // Un alta en curso (`data-busy="true"`) NO se toca: solo lo libera
+    // el `finally` del alta (D-SAS-08).
+    detailAddButton.dataset.addLabel = DETAIL_ADD_BUTTON_LABEL;
+    if (detailAddButton.dataset.busy !== "true") {
+      detailAddButton.dataset.busy = "false";
+    }
+    if (detailState.tmdbId !== null && detailState.tmdbId !== undefined) {
+      detailAddButton.dataset.tmdbId = String(detailState.tmdbId);
+    }
     return;
   }
 
@@ -2459,6 +2866,15 @@ function ensureDetailNodes() {
   addButton.className = "btn btn--secondary";
   addButton.type = "button";
   addButton.textContent = DETAIL_ADD_BUTTON_LABEL;
+  // El botón se localiza por `[data-add-button]` en el refresco a
+  // nivel de sección (REQ-SAS-03, D-SAS-07) y su etiqueta original
+  // queda capturada en `data-add-label` (D-SAS-09).
+  addButton.dataset.addButton = "";
+  addButton.dataset.addLabel = addButton.textContent;
+  addButton.dataset.busy = "false";
+  if (detailState.tmdbId !== null && detailState.tmdbId !== undefined) {
+    addButton.dataset.tmdbId = String(detailState.tmdbId);
+  }
   addButton.hidden = true;
   addButton.addEventListener("click", handleDetailAddSeries);
 
@@ -2484,16 +2900,63 @@ function ensureDetailNodes() {
  * `editable`: así el aviso no reaparece mientras hay una escritura en
  * curso y desaparece en cuanto la serie entra en la biblioteca.
  *
- * @param {boolean} inLibrary
+ * Si no se pasa el estado, se deduce de la verdad en memoria
+ * (`isSeriesInLibrary`), de modo que la ficha nunca muestra un estado
+ * cacheado (REQ-SAS-02, AC-SAS-03b).
+ *
+ * @param {boolean} [inLibrary]
  */
 function updateDetailHint(inLibrary) {
-  const show = inLibrary !== true;
+  const truth =
+    typeof inLibrary === "boolean"
+      ? inLibrary
+      : isSeriesInLibrary(detailState.tmdbId);
+  const show = truth !== true;
 
   if (detailHintNode) detailHintNode.hidden = !show;
-  if (detailAddButton) {
-    detailAddButton.hidden = !show;
-    detailAddButton.disabled = detailAddPending;
-  }
+  if (!detailAddButton) return;
+
+  detailAddButton.hidden = !show;
+  detailAddButton.toggleAttribute("data-in-library", truth);
+  // La etiqueta original del botón se conserva (D-SAS-09).
+  detailAddButton.dataset.addLabel = DETAIL_ADD_BUTTON_LABEL;
+
+  // Un alta en curso (`data-busy="true"`) no se toca: solo lo libera
+  // el `finally` del alta (D-SAS-08).
+  if (detailAddButton.dataset.busy === "true") return;
+
+  detailAddButton.disabled = truth === true ? false : detailAddPending;
+  detailAddButton.textContent = truth
+    ? IN_LIBRARY_BUTTON_LABEL
+    : DETAIL_ADD_BUTTON_LABEL;
+}
+
+/**
+ * Sincroniza el botón «Añadir a biblioteca» de la ficha con la verdad
+ * en memoria: «En biblioteca» si la serie ya está en la biblioteca y
+ * «Añadir a biblioteca» si no (AC-SAS-03b, UI-SAS-01).
+ *
+ * Equivale al `syncModalAddButtonOnOpen` del delta: se invoca al abrir
+ * la ficha, antes del primer pintado, para que el botón derive de
+ * `isSeriesInLibrary` y no de un estado cacheado. Un alta en curso
+ * (`data-busy="true"`) no se toca (D-SAS-08).
+ */
+function syncDetailAddButton() {
+  const button =
+    detailAddButton ??
+    dom?.detail?.dialog?.querySelector("#series-detail-add") ??
+    null;
+  if (!button) return;
+  if (button.dataset.busy === "true") return;
+
+  const inLibrary = isSeriesInLibrary(detailState.tmdbId);
+
+  button.disabled = detailAddPending === true;
+  button.textContent = inLibrary
+    ? IN_LIBRARY_BUTTON_LABEL
+    : DETAIL_ADD_BUTTON_LABEL;
+  button.dataset.addLabel = DETAIL_ADD_BUTTON_LABEL;
+  button.toggleAttribute("data-in-library", inLibrary);
 }
 
 /**
@@ -3428,6 +3891,10 @@ async function openSeriesDetailDialog(model) {
   renderDetailSkeleton();
   clearDetailMessages();
 
+  // La verdad en memoria manda en el botón de la ficha: se sincroniza
+  // ANTES del primer pintado del modal (AC-SAS-03b, UI-SAS-01).
+  syncDetailAddButton();
+
   if (!d.dialog.open) {
     try {
       d.dialog.showModal();
@@ -3445,6 +3912,37 @@ async function openSeriesDetailDialog(model) {
     return;
   }
 
+  // Desde el catálogo la ficha puede ser la de la biblioteca: se
+  // espera a que el índice esté listo (REQ-CSM-5, tabla R2a) ANTES de
+  // bifurcar. Hasta ahora la bifurcación ocurría sobre un índice
+  // posiblemente vacío, así que la serie acababa siempre en el
+  // detalle de catálogo.
+  let indexReady = false;
+  try {
+    indexReady = await ensureLibraryIndexReady();
+  } catch {
+    // La barrera nunca rechaza, pero un fallo inesperado no puede
+    // dejar la ficha a medias: se cae al detalle de catálogo.
+    indexReady = false;
+  }
+
+  const entry = indexReady
+    ? resolveSeriesLibraryEntry(model?.tmdbId ?? null)
+    : undefined;
+  const libraryDocId =
+    entry && typeof entry.id === "string" && entry.id !== "" ? entry.id : null;
+
+  if (libraryDocId) {
+    detailState.docId = libraryDocId;
+    detailState.inLibrary = true;
+    // El botón de la ficha refleja la verdad en memoria (UI-SAS-01).
+    syncDetailAddButton();
+    await loadLibraryDetail(libraryDocId, false);
+    return;
+  }
+
+  // Sin índice, o con la cota vencida, se carga el detalle de
+  // catálogo: nunca se ve un error (REQ-CSM-2 C-2).
   await loadCatalogDetail(model?.tmdbId ?? null);
 }
 
@@ -6414,30 +6912,29 @@ function openSeriesDetail(model) {
  * botón «Añadir a biblioteca» de la ficha (UI-U03b, AC-U07).
  *
  * El alta usa el estado por defecto del módulo (`status:"watchlist"`)
- * y avisa en español tanto si funciona como si falla (DB-S04,
- * AC-S07).
+ * y avisa en español cuando funciona (DB-S04, AC-S07). El fallo se
+ * propaga a quien la invoca: cada vista muestra su propio feedback y
+ * libera el botón en su `finally` (REQ-SAS-01).
  *
  * @param {Record<string, unknown>} payload Datos de TMDB de la serie.
  * @param {string} title Título visible de la serie.
- * @returns {Promise<{ ok: boolean, message: string }>} `ok` indica si el
- *   alta ha sido correcta; `message` lleva el error en español.
+ * @returns {Promise<string>} Id del documento creado (`String(tmdbId)`).
  */
 async function addSeriesToLibrary(payload, title) {
-  try {
-    await addFromTmdb(payload);
-    setMessage(dom?.messages?.error, "");
-    showNotice(`«${title}» añadida a tu biblioteca.`);
-    return { ok: true, message: "" };
-  } catch (error) {
-    const message = describeRepositoryError(error);
-    setMessage(dom?.messages?.error, message);
-    return { ok: false, message };
-  }
+  const docId = await addFromTmdb(payload);
+  setMessage(dom?.messages?.error, "");
+  showNotice(`«${title}» añadida a tu biblioteca.`);
+  return docId;
 }
 
 /**
  * «Añadir»: alta inmediata con `status:"watchlist"` (DB-S04,
  * AC-S07).
+ *
+ * El botón que dispara la acción y su etiqueta original se capturan
+ * ANTES del primer `await` (D-SAS-01): el `finally` los restaura
+ * siempre, sin timers (NFR-SAS-01). El commit de la verdad en memoria
+ * es un único bloque síncrono (D-SAS-04).
  *
  * @param {HTMLElement} button
  */
@@ -6446,16 +6943,39 @@ async function handleAddSeries(button) {
   const model = card ? cardModels.get(card) : null;
   if (!model || model.context !== "catalog") return;
 
+  // Captura previa al primer `await`: el `finally` no vuelve a
+  // consultar el botón, porque la tarjeta puede haberse repintado
+  // (D-SAS-01).
+  const idleLabel = button.getAttribute("data-add-label") || ADD_BUTTON_LABEL;
+
+  button.setAttribute("data-busy", "true");
   button.disabled = true;
-  button.textContent = "Añadiendo…";
+  button.textContent = ADDING_BUTTON_LABEL;
 
-  const result = await addSeriesToLibrary(model.raw, model.title);
+  try {
+    const docId = await addSeriesToLibrary(model.raw, model.title);
 
-  if (result.ok) {
-    updateAddButton(button, model, true);
-  } else {
+    // Commit atómico de la verdad en memoria: un único bloque
+    // síncrono, sin `await` entre la escritura y el refresco de los
+    // botones (REQ-SAS-02, D-SAS-04).
+    commitSeriesInLibrary(String(docId ?? model.tmdbId ?? ""), {
+      id: String(docId ?? ""),
+      tmdbId: model.tmdbId,
+      name: model.title,
+    });
+  } catch (error) {
+    // La verdad en memoria NO se modifica: el botón recupera su
+    // etiqueta original (AC-SAS-01b, AC-SAS-03c).
+    setMessage(dom?.messages?.error, describeRepositoryError(error));
+  } finally {
+    // Liberación determinista del botón capturado (D-SAS-01,
+    // D-SAS-02): sin timers y sin excepciones.
     button.disabled = false;
-    button.textContent = "Añadir";
+    button.setAttribute("data-busy", "false");
+    button.textContent = isSeriesInLibrary(model.tmdbId)
+      ? IN_LIBRARY_BUTTON_LABEL
+      : idleLabel;
+    syncCatalogAddButtons();
   }
 }
 
@@ -6485,6 +7005,10 @@ function buildDetailAddPayload() {
  * «Añadir a biblioteca» de la ficha: usa el mismo flujo de alta que el
  * botón «Añadir» de la tarjeta (UI-U03b, AC-U07). Cuando la serie ya
  * está en la biblioteca el botón está oculto.
+ *
+ * El botón de la ficha se captura ANTES del primer `await` y se
+ * libera siempre en el `finally` (D-SAS-01): solo se suelta ese
+ * botón, nunca el resto de la interfaz (AC-SAS-01c).
  */
 async function handleDetailAddSeries() {
   if (detailAddPending) return;
@@ -6501,22 +7025,53 @@ async function handleDetailAddSeries() {
       ? detailState.series.name.trim()
       : "la serie";
 
+  // Captura previa al primer `await` (D-SAS-01).
+  const button =
+    detailAddButton ??
+    dom?.detail?.dialog?.querySelector("#series-detail-add") ??
+    null;
+  const idleLabel = button?.getAttribute("data-add-label") || DETAIL_ADD_BUTTON_LABEL;
+
   detailAddPending = true;
+  if (button) {
+    button.setAttribute("data-busy", "true");
+    button.disabled = true;
+    button.textContent = ADDING_BUTTON_LABEL;
+  }
   updateDetailHint(detailState.inLibrary);
 
-  const result = await addSeriesToLibrary(payload, title);
+  try {
+    const docId = await addSeriesToLibrary(payload, title);
 
-  detailAddPending = false;
-
-  if (result.ok) {
-    // La serie ya está en la biblioteca: el aviso compacto desaparece
-    // y la ficha pasa a modo biblioteca. El id del documento es el
-    // mismo que usa `addFromTmdb` (`String(tmdbId)`) (DB-S04).
+    // Commit atómico de la verdad en memoria: un único bloque
+    // síncrono (REQ-SAS-02, D-SAS-04). El id del documento es el mismo
+    // que usa `addFromTmdb` (`String(tmdbId)`) (DB-S04).
+    commitSeriesInLibrary(String(docId ?? detailState.tmdbId ?? ""), {
+      id: String(docId ?? ""),
+      tmdbId: detailState.tmdbId,
+      name: title,
+    });
     detailState.docId = String(detailState.tmdbId);
     detailState.inLibrary = true;
     initEpisodeBlock();
-  } else {
-    showDetailError(result.message);
+  } catch (error) {
+    // La verdad en memoria NO se modifica (AC-SAS-03c).
+    const message = describeRepositoryError(error);
+    setMessage(dom?.messages?.error, message);
+    showDetailError(message);
+  } finally {
+    detailAddPending = false;
+
+    // Liberación determinista: solo se suelta el botón capturado
+    // (D-SAS-01, AC-SAS-01c).
+    if (button) {
+      button.disabled = false;
+      button.setAttribute("data-busy", "false");
+      button.textContent = isSeriesInLibrary(detailState.tmdbId)
+        ? IN_LIBRARY_BUTTON_LABEL
+        : idleLabel;
+    }
+    syncCatalogAddButtons();
   }
 
   updateDetailHint(detailState.inLibrary);

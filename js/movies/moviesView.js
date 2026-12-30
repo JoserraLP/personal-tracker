@@ -95,6 +95,7 @@ import {
   getPendingFilter,
   hasActiveLibraryFilters,
   isPending,
+  mergeCatalogWithLibraryItem,
   parseUserRating,
   sortMovies,
   subscribePendingFilter,
@@ -148,6 +149,13 @@ const MIN_SEARCH_CHARS = 2;
 
 /** Tamaño de póster de las tarjetas (API-M07). */
 const POSTER_SIZE = "w500";
+
+/**
+ * Cota de espera del índice de biblioteca antes de abrir la ficha
+ * desde el catálogo (R2a, C-2 de REQ-CSM-2). Al vencer, la ficha cae
+ * al detalle de catálogo: nunca se ve un error.
+ */
+const LIBRARY_READY_TIMEOUT_MS = 4000;
 
 /**
  * Mensajes de error de TMDB en español (ALG-M05). Se exportan para
@@ -541,6 +549,19 @@ const catalogAddButtons = new Map();
 /** Nodos de estado vacío de cada lista del catálogo. */
 const catalogListEmptyNodes = new Map();
 
+/**
+ * Esperadores de la barrera del índice de biblioteca (R2a). Cada
+ * espera se limpia al resolverse (por el snapshot o por el timeout):
+ * no queda ninguna suscripción viva.
+ */
+const libraryIndexWaiters = new Set();
+
+/**
+ * `true` cuando ya llegó el snapshot sin filtros de la biblioteca: el
+ * índice se considera «listo» aunque esté vacío (D-CSM-5).
+ */
+let libraryStatsReceived = false;
+
 /** Escuchas de las pestañas, para poder retirarlas al desmontar. */
 const tabListeners = new Map();
 
@@ -885,9 +906,12 @@ export function describeRepositoryError(error) {
  * @property {string|null} posterPath Ruta del póster en TMDB.
  * @property {string|null} status Estado interno (solo biblioteca).
  * @property {boolean} isFavorite Favorito (solo biblioteca).
+ * @property {boolean} isTracked `true` si la película está en la
+ *   biblioteca (fusión catálogo + biblioteca, REQ-CSM-1).
  * @property {number} watchCount Visionados (solo biblioteca).
  * @property {string|null} tmdbId Id de TMDB.
  * @property {string|null} docId Id del documento de Firestore.
+ * @property {string} gridKey Rejilla que hospeda la tarjeta.
  * @property {Record<string, unknown>} raw Objeto original.
  */
 
@@ -905,6 +929,7 @@ export function describeRepositoryError(error) {
  */
 function buildCardModel(movie, context, gridKey = "") {
   const source = movie && typeof movie === "object" ? movie : {};
+  const isCatalog = context === "catalog";
 
   const tmdbId =
     context === "catalog"
@@ -927,19 +952,57 @@ function buildCardModel(movie, context, gridKey = "") {
       ? source.releaseYear
       : yearFromReleaseDate(source.releaseDate);
 
-  const rating =
-    context === "catalog"
-      ? typeof source.voteAverage === "number"
+  // Fusión catálogo + biblioteca (REQ-CSM-1, REQ-CSM-3): se hace una
+  // sola vez por item, al construir el modelo de la tarjeta (C-1 de
+  // REQ-CSM-3). El catálogo nunca se muta (C-4) y la búsqueda nunca
+  // espera a la barrera: si el índice aún está vacío, la tarjeta se
+  // pinta sin datos personales y se repinta cuando llegue el snapshot
+  // (REQ-CSM-9).
+  const merge = isCatalog
+    ? mergeCatalogWithLibraryItem(source, resolveMovieLibraryEntry)
+    : null;
+  const libraryItem = merge?.libraryItem ?? null;
+  const isTracked = merge?.isTracked === true;
+
+  // La nota personal gana sobre la de TMDB cuando la película está en
+  // la biblioteca; si no, se muestra la de TMDB (C-3, C-7).
+  const rating = isCatalog
+    ? libraryItem && typeof libraryItem.rating === "number"
+      ? libraryItem.rating
+      : typeof source.voteAverage === "number"
         ? source.voteAverage
         : null
-      : typeof source.tmdbRating === "number"
-        ? source.tmdbRating
-        : null;
+    : typeof source.tmdbRating === "number"
+      ? source.tmdbRating
+      : null;
 
-  const watchCount =
-    typeof source.watchCount === "number" && Number.isFinite(source.watchCount)
+  const watchCount = isCatalog
+    ? libraryItem && typeof libraryItem.watchCount === "number"
+      ? libraryItem.watchCount
+      : 0
+    : typeof source.watchCount === "number" && Number.isFinite(source.watchCount)
       ? source.watchCount
       : 0;
+
+  // El estado interno se propaga verbatim desde la biblioteca (C-7).
+  const status = isCatalog
+    ? libraryItem && libraryItem.status !== ""
+      ? libraryItem.status
+      : null
+    : typeof source.status === "string"
+      ? source.status
+      : null;
+
+  const isFavorite = isCatalog
+    ? libraryItem?.isFavorite === true
+    : source.isFavorite === true;
+
+  // En catálogo, el documento de la biblioteca permite abrir la ficha
+  // con los datos personales (REQ-CSM-2).
+  const mergedDocId =
+    isCatalog && libraryItem && libraryItem.docId !== ""
+      ? libraryItem.docId
+      : null;
 
   return {
     key:
@@ -947,6 +1010,7 @@ function buildCardModel(movie, context, gridKey = "") {
         ? `tmdb-${safeIdPart(gridKey || "catalogo")}-${safeIdPart(tmdbId ?? "sin-id")}`
         : `doc-${safeIdPart(docId ?? "sin-id")}`,
     context,
+    gridKey,
     title,
     year: typeof year === "number" && Number.isFinite(year) ? year : null,
     rating: typeof rating === "number" && Number.isFinite(rating) ? rating : null,
@@ -954,13 +1018,30 @@ function buildCardModel(movie, context, gridKey = "") {
       typeof source.posterPath === "string" && source.posterPath.trim() !== ""
         ? source.posterPath
         : null,
-    status: typeof source.status === "string" ? source.status : null,
-    isFavorite: source.isFavorite === true,
+    status,
+    isFavorite,
+    isTracked,
     watchCount,
     tmdbId,
-    docId,
+    docId: docId ?? mergedDocId,
     raw: source,
   };
+}
+
+/**
+ * Resolver de la biblioteca para la fusión con el catálogo (REQ-CSM-1,
+ * tabla R1a): el índice `libraryByTmdbId` se busca siempre con
+ * `String(tmdbId)` (D-CSM-1).
+ *
+ * @param {string} externalId Id externo ya normalizado a string.
+ * @returns {Record<string, unknown>|undefined}
+ */
+function resolveMovieLibraryEntry(externalId) {
+  try {
+    return state.libraryByTmdbId.get(String(externalId));
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -1014,28 +1095,6 @@ function createMovieCard(movie, context, gridKey = "") {
     ratingNode.hidden = text === null;
   }
 
-  // --- Badge de estado en español (UI-M09) ------------------------
-  const statusNode = card.querySelector('[data-movie-role="status"]');
-  if (statusNode) {
-    const label =
-      model.status && Object.prototype.hasOwnProperty.call(STATUS_LABELS, model.status)
-        ? STATUS_LABELS[model.status]
-        : "";
-    statusNode.textContent = label;
-    if (model.status) statusNode.dataset.status = model.status;
-    else delete statusNode.dataset.status;
-    statusNode.hidden = label === "";
-  }
-
-  // --- Visionados: «×N» solo si se ha visto más de una vez --------
-  const watchNode = card.querySelector('[data-movie-role="watchcount"]');
-  if (watchNode) {
-    const show = model.context === "library" && model.watchCount > 1;
-    watchNode.textContent = show ? `×${model.watchCount}` : "";
-    watchNode.id = `movie-card-watchcount-${model.key}`;
-    watchNode.hidden = !show;
-  }
-
   // --- Botón «Abrir» ----------------------------------------------
   const openButton = card.querySelector('[data-movie-role="open"]');
   if (openButton instanceof HTMLElement) {
@@ -1050,44 +1109,171 @@ function createMovieCard(movie, context, gridKey = "") {
   const addButton = card.querySelector('[data-movie-role="add"]');
   if (addButton instanceof HTMLElement) {
     addButton.id = `movie-card-add-${model.key}`;
+    // El botón se marca para el refresco de sección (REQ-SAS-03): la
+    // etiqueta original se captura al pintar la tarjeta (D-SAS-09).
+    addButton.dataset.addButton = "";
+    addButton.dataset.addLabel = addButton.textContent.trim();
+    addButton.dataset.busy = "false";
     if (model.context !== "catalog") {
       addButton.hidden = true;
-    } else {
-      const alreadyInLibrary =
-        model.tmdbId !== null && state.libraryByTmdbId.has(model.tmdbId);
-      updateAddButton(addButton, model, alreadyInLibrary);
-      if (model.tmdbId !== null) {
-        catalogAddButtons.set(model.key, { button: addButton, tmdbId: model.tmdbId });
-      }
+    } else if (model.tmdbId !== null) {
+      addButton.dataset.tmdbId = String(model.tmdbId);
+      catalogAddButtons.set(model.key, { button: addButton, tmdbId: model.tmdbId });
     }
   }
 
-  // --- Favorito (solo biblioteca) ---------------------------------
+  // --- Favorito ----------------------------------------------------
   const favoriteButton = card.querySelector('[data-movie-role="favorite"]');
   if (favoriteButton instanceof HTMLElement) {
     favoriteButton.id = `movie-card-favorite-${model.key}`;
-    if (model.context !== "library") {
-      favoriteButton.hidden = true;
-    } else {
-      // La plantilla lo trae oculto: en la biblioteca sí se muestra.
-      favoriteButton.hidden = false;
-      updateFavoriteButton(favoriteButton, model.isFavorite);
-    }
+    // En catálogo el botón es un marcador de estado: no alterna nada
+    // (el manejador solo actúa sobre tarjetas de la biblioteca).
+    favoriteButton.hidden = model.context !== "library";
   }
+
+  // --- Datos de biblioteca (REQ-CSM-3) ----------------------------
+  // Badge de estado, favorito, nota, visionados e indicador «En
+  // biblioteca»: salen del modelo ya fusionado con la biblioteca.
+  applyCardLibraryData(card, model);
 
   return card;
 }
 
 /**
- * Estado del botón «Añadir»: «Añadir» o «En biblioteca» (desactivado).
+ * Aplica a una tarjeta los datos personales de la biblioteca: badge
+ * de estado, marcador de favorito, nota, visionados e indicador «En
+ * biblioteca» (REQ-CSM-3).
+ *
+ * Se aplica una vez por tarjeta al crearla y otra vez cuando llega el
+ * snapshot tardío (REQ-CSM-9): la fusión, en cambio, se hace solo al
+ * construir el modelo (C-1 de REQ-CSM-3).
+ *
+ * @param {HTMLElement} card
+ * @param {CardModel} model
+ */
+function applyCardLibraryData(card, model) {
+  if (!(card instanceof HTMLElement) || !model) return;
+
+  // --- Badge de estado en español (UI-M09) ------------------------
+  const statusNode = card.querySelector('[data-movie-role="status"]');
+  if (statusNode) {
+    const label =
+      model.status && Object.prototype.hasOwnProperty.call(STATUS_LABELS, model.status)
+        ? STATUS_LABELS[model.status]
+        : "";
+    statusNode.textContent = label;
+    if (model.status) statusNode.dataset.status = model.status;
+    else delete statusNode.dataset.status;
+    statusNode.hidden = label === "";
+  }
+
+  // --- Nota: la personal si la película está en la biblioteca ------
+  const ratingNode = card.querySelector('[data-movie-role="rating"]');
+  if (ratingNode) {
+    const text = formatRating(model.rating);
+    ratingNode.textContent = text === null ? "" : `★ ${text}`;
+    ratingNode.hidden = text === null;
+  }
+
+  // --- Visionados: «×N» solo si se ha visto más de una vez --------
+  const watchNode = card.querySelector('[data-movie-role="watchcount"]');
+  if (watchNode) {
+    const tracked = model.context === "library" || model.isTracked === true;
+    const show = tracked && model.watchCount > 1;
+    watchNode.textContent = show ? `×${model.watchCount}` : "";
+    watchNode.id = `movie-card-watchcount-${model.key}`;
+    watchNode.hidden = !show;
+  }
+
+  // --- Indicador «En biblioteca» (prevención de duplicados) -------
+  const addButton = card.querySelector('[data-movie-role="add"]');
+  if (addButton instanceof HTMLElement && model.context === "catalog") {
+    // Un alta en curso no se toca (D-SAS-08).
+    if (addButton.dataset.busy !== "true") {
+      const inLibrary = model.isTracked === true || isTmdbIdInLibrary(model.tmdbId);
+      updateAddButton(addButton, model, inLibrary);
+    }
+  }
+
+  // --- Favorito ----------------------------------------------------
+  const favoriteButton = card.querySelector('[data-movie-role="favorite"]');
+  if (favoriteButton instanceof HTMLElement) {
+    if (model.context === "library") {
+      favoriteButton.hidden = false;
+      favoriteButton.disabled = false;
+      updateFavoriteButton(favoriteButton, model.isFavorite === true);
+    } else {
+      // En catálogo solo se marca: el botón no alterna el favorito.
+      const marker = model.isTracked === true && model.isFavorite === true;
+      favoriteButton.hidden = !marker;
+      favoriteButton.disabled = marker;
+      if (marker) updateFavoriteButton(favoriteButton, true);
+    }
+  }
+}
+
+/**
+ * ¿Está la película en la biblioteca según la verdad en memoria?
+ *
+ * Las claves de `state.libraryByTmdbId` son siempre `String(tmdbId)`
+ * (D-SAS-03, ALG-SAS-01). La consulta es defensiva: si algo falla se
+ * asume que la película no está (D-SAS-02).
+ *
+ * @param {string|number|null|undefined} tmdbId
+ * @returns {boolean}
+ */
+function isTmdbIdInLibrary(tmdbId) {
+  if (tmdbId === null || tmdbId === undefined || tmdbId === "") return false;
+  try {
+    return state.libraryByTmdbId.has(String(tmdbId));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Entrada de biblioteca de una película recién añadida: el documento
+ * creado con los datos de TMDB (REQ-SAS-02).
+ *
+ * @param {{ raw?: Record<string, unknown>|null, tmdbId?: string|number|null, title?: string }} source
+ * @param {string} docId Id del documento de la biblioteca.
+ * @returns {Record<string, unknown>}
+ */
+function buildLibraryEntry(source, docId) {
+  const raw = source?.raw && typeof source.raw === "object" ? source.raw : {};
+  const tmdbId = Number(source?.tmdbId);
+  const title =
+    typeof source?.title === "string" && source.title !== ""
+      ? source.title
+      : typeof raw.title === "string"
+        ? raw.title
+        : "";
+
+  return {
+    ...raw,
+    id: typeof docId === "string" && docId !== "" ? docId : "",
+    tmdbId: Number.isFinite(tmdbId) ? tmdbId : null,
+    title,
+    status: DEFAULT_LIBRARY_STATUS,
+    isFavorite: false,
+    watchCount: 0,
+  };
+}
+
+/**
+ * Estado del botón «Añadir»: «Añadir» o «En biblioteca» (REQ-SAS-01,
+ * UI-SAS-01).
  *
  * @param {HTMLElement} button
  * @param {CardModel} model
  * @param {boolean} inLibrary
  */
 function updateAddButton(button, model, inLibrary) {
-  button.disabled = inLibrary;
-  button.textContent = inLibrary ? "En biblioteca" : "Añadir";
+  button.disabled = false;
+  button.textContent = inLibrary
+    ? "En biblioteca"
+    : button.dataset.addLabel || "Añadir";
+  button.toggleAttribute("data-in-library", inLibrary === true);
   button.setAttribute(
     "aria-label",
     inLibrary
@@ -1151,20 +1337,41 @@ function renderCards(container, movies, context) {
 }
 
 /**
- * Refleja en los botones del catálogo las películas que ya están en la
- * biblioteca (UI-M04: «En biblioteca», botón desactivado).
+ * Refleja en los botones «Añadir» de la sección (rejilla de resultados y
+ * ficha de detalle) las películas que ya están en la biblioteca (UI-M04,
+ * UI-SAS-01, REQ-SAS-03).
+ *
+ * Solo se toca el estado del botón: no se repintan tarjetas ni ficha
+ * (D-SAS-06). Los botones con un alta en curso se saltan (D-SAS-08) y
+ * la etiqueta original del botón se conserva (D-SAS-09).
+ *
+ * @param {HTMLElement|null} [root] Raíz de la vista; por defecto, la sección.
  */
-function syncCatalogAddButtons() {
-  for (const [key, entry] of catalogAddButtons) {
-    const { button, tmdbId } = entry;
+function syncCatalogAddButtons(root = null) {
+  const scope = root ?? dom?.section;
+  if (!scope) return;
+
+  const buttons = scope.querySelectorAll("[data-add-button]");
+  buttons.forEach((button) => {
+    // Un alta en curso no se libera aquí (D-SAS-08).
+    if (button.dataset.busy === "true") return;
+
+    const key = String(button.dataset.tmdbId ?? "");
+    const inLibrary = isTmdbIdInLibrary(key);
+
     const card = button.closest('[data-movie-role="card"]');
     const model = card ? cardModels.get(card) : null;
-    if (!model) {
-      catalogAddButtons.delete(key);
-      continue;
+    if (model) {
+      updateAddButton(button, model, inLibrary);
+      return;
     }
-    updateAddButton(button, model, state.libraryByTmdbId.has(tmdbId));
-  }
+
+    button.disabled = false;
+    button.textContent = inLibrary
+      ? "En biblioteca"
+      : button.dataset.addLabel || "Añadir";
+    button.toggleAttribute("data-in-library", inLibrary);
+  });
 }
 
 // -------------------------------------------------------------
@@ -1891,6 +2098,93 @@ function restoreLibraryFavoriteFocus(docId) {
 }
 
 /**
+ * Avisa a la ficha que el índice de biblioteca ya está listo (R2a).
+ * Cada espera se resuelve una sola vez y se limpia: no queda ninguna
+ * suscripción viva (D-CSM-5).
+ */
+function notifyLibraryIndexReady() {
+  if (libraryIndexWaiters.size === 0) return;
+
+  // Un snapshot vacío confirma que no hay entradas: la ficha caerá al
+  // detalle de catálogo sin esperar al timeout.
+  const ready = state.libraryByTmdbId.size > 0;
+  for (const finish of [...libraryIndexWaiters]) finish(ready);
+}
+
+/**
+ * Barrera de espera del índice de biblioteca (R2a, D-CSM-5).
+ *
+ * Devuelve `true` si el índice en memoria está poblado y `false` si
+ * el snapshot confirma que la biblioteca está vacía o si vence el
+ * timeout. La búsqueda NUNCA espera a esta barrera: solo la ficha.
+ *
+ * @param {number} [timeoutMs] Cota de espera.
+ * @returns {Promise<boolean>}
+ */
+function ensureLibraryIndexReady(timeoutMs = LIBRARY_READY_TIMEOUT_MS) {
+  if (state.libraryByTmdbId && state.libraryByTmdbId.size > 0) {
+    return Promise.resolve(true);
+  }
+
+  // El snapshot ya llegó y el índice está vacío: no hay nada que
+  // esperar.
+  if (libraryStatsReceived) return Promise.resolve(false);
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer = null;
+
+    const finish = (ready) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      libraryIndexWaiters.delete(finish);
+      resolve(ready === true);
+    };
+
+    timer = setTimeout(() => finish(false), Math.max(0, timeoutMs));
+    libraryIndexWaiters.add(finish);
+  });
+}
+
+/**
+ * Repinta las tarjetas de catálogo visibles con los datos personales
+ * que acaba de llegar en el snapshot (REQ-CSM-9).
+ *
+ * No se hace ninguna petición nueva: solo se reconstruye el modelo
+ * de cada tarjeta visible (una fusión por item) y se vuelven a
+ * aplicar sus datos. Las tarjetas de la biblioteca no se tocan
+ * (REQ-CSM-10).
+ */
+function refreshCatalogCardsWithLibrary() {
+  const grids = [];
+
+  const resultsGrid = dom?.catalog?.resultsGrid;
+  if (resultsGrid) grids.push(resultsGrid);
+
+  const catalogGrids = dom?.catalog?.grids ?? {};
+  for (const key of Object.keys(catalogGrids)) {
+    const grid = catalogGrids[key];
+    if (grid) grids.push(grid);
+  }
+
+  for (const grid of grids) {
+    const cards = grid.querySelectorAll('[data-movie-role="card"]');
+    for (const card of cards) {
+      const model = cardModels.get(card);
+      if (!model || model.context !== "catalog") continue;
+
+      const merged = buildCardModel(model.raw, "catalog", model.gridKey);
+      cardModels.set(card, merged);
+      applyCardLibraryData(card, merged);
+    }
+  }
+}
+
+/**
  * Recibe el snapshot de la biblioteca **sin** filtros: alimenta la
  * barra de estadísticas (UI-M02) y el índice de películas ya añadidas
  * que usa el catálogo.
@@ -1913,8 +2207,18 @@ function onLibraryStatsSnapshot(movies) {
     }
   }
 
+  // El índice ya está listo: se desbloquea la ficha que lo esperaba
+  // (R2a).
+  libraryStatsReceived = true;
+  notifyLibraryIndexReady();
+
   renderStats(list);
   syncCatalogAddButtons();
+
+  // Si el snapshot llega después del primer render de resultados,
+  // las tarjetas visibles se repintan con los datos personales
+  // (REQ-CSM-9). No hay ninguna petición de búsqueda nueva.
+  refreshCatalogCardsWithLibrary();
 
   // El recuento de películas de cada colección sale de la biblioteca
   // completa (DB-M02, AC-M16).
@@ -2120,24 +2424,63 @@ function addCatalogMovie(raw) {
 /**
  * «Añadir»: alta inmediata con `status:"watchlist"` (DB-M03).
  *
+ * El botón disparador se captura antes del primer `await` y se
+ * restaura SIEMPRE en el `finally` (REQ-SAS-01, D-SAS-01, D-SAS-02).
+ *
  * @param {HTMLElement} button
  */
 async function handleAddMovie(button) {
-  const card = button.closest('[data-movie-role="card"]');
+  const trigger = button;
+  const card = trigger.closest('[data-movie-role="card"]');
   const model = card ? cardModels.get(card) : null;
   if (!model || model.context !== "catalog") return;
 
-  button.disabled = true;
-  button.textContent = "Añadiendo…";
+  // Etiqueta original del botón, capturada antes del primer `await`
+  // (D-SAS-01, D-SAS-09).
+  const idleText = trigger.dataset.addLabel || trigger.textContent || "Añadir";
+
+  trigger.disabled = true;
+  trigger.textContent = "Añadiendo…";
+  trigger.dataset.busy = "true";
 
   try {
-    await addCatalogMovie(model.raw);
-    updateAddButton(button, model, true);
+    const docId = await addCatalogMovie(model.raw);
+
+    // Commit atómico de la verdad en memoria (REQ-SAS-02, D-SAS-04): un
+    // único bloque síncrono, sin awaits intermedios, para que el
+    // `finally` ya vea el estado actualizado.
+    if (model.tmdbId !== null && model.tmdbId !== undefined && model.tmdbId !== "") {
+      state.libraryByTmdbId.set(
+        String(model.tmdbId),
+        buildLibraryEntry(
+          { raw: model.raw, tmdbId: model.tmdbId, title: model.title },
+          docId
+        )
+      );
+    }
+
+    updateAddButton(trigger, model, true);
     setMessage(dom?.messages?.error, "");
   } catch (error) {
-    button.disabled = false;
-    button.textContent = "Añadir";
     setMessage(dom?.messages?.error, describeRepositoryError(error));
+  } finally {
+    // Liberación determinista: el `finally` nunca lanza (D-SAS-02) ni
+    // usa temporizadores (NFR-SAS-01).
+    try {
+      const inLibrary = isTmdbIdInLibrary(String(model.tmdbId));
+      trigger.disabled = false;
+      trigger.textContent = inLibrary ? "En biblioteca" : idleText;
+      trigger.dataset.busy = "false";
+      trigger.toggleAttribute("data-in-library", inLibrary);
+    } catch {
+      // El `finally` no propaga errores (D-SAS-02).
+    }
+
+    try {
+      syncCatalogAddButtons(dom?.section);
+    } catch {
+      // Un fallo del refresco no debe impedir la liberación.
+    }
   }
 }
 
@@ -2222,6 +2565,8 @@ function onSectionClick(event) {
 
   const addButton = target.closest('[data-movie-role="add"]');
   if (addButton instanceof HTMLElement && !addButton.disabled) {
+    // Una película ya en la biblioteca no se vuelve a añadir (D-SAS-09).
+    if (addButton.dataset.inLibrary === "true") return;
     void handleAddMovie(addButton);
     return;
   }
@@ -2570,6 +2915,11 @@ function ensureDetailHeaderAddButton() {
   addButton.type = "button";
   addButton.className = "movie-detail__add";
   addButton.textContent = DETAIL_ADD_BUTTON_LABEL;
+  // El botón se marca para el refresco de sección (REQ-SAS-03): la
+  // etiqueta original se captura al crearlo (D-SAS-09).
+  addButton.dataset.addButton = "";
+  addButton.dataset.addLabel = DETAIL_ADD_BUTTON_LABEL;
+  addButton.dataset.busy = "false";
   addButton.hidden = true;
   addButton.addEventListener("click", handleDetailAddClick);
 
@@ -2583,7 +2933,8 @@ function ensureDetailHeaderAddButton() {
 /**
  * Estado del botón «Añadir a biblioteca» de la ficha: visible solo si
  * la película todavía no está en la biblioteca y se dispone de los
- * datos de TMDB para el alta (UI-U03b).
+ * datos de TMDB para el alta (UI-U03b). Si ya está, refleja el mismo
+ * estado que la tarjeta del catálogo (UI-SAS-01).
  */
 function updateDetailAddButton() {
   const button = detailAddButton;
@@ -2591,16 +2942,22 @@ function updateDetailAddButton() {
 
   const tmdbId = detailState.tmdbId;
   const alreadyInLibrary =
-    detailState.inLibrary === true ||
-    (typeof tmdbId === "string" &&
-      tmdbId !== "" &&
-      state.libraryByTmdbId.has(tmdbId));
+    detailState.inLibrary === true || isTmdbIdInLibrary(String(tmdbId ?? ""));
 
   const canAdd = !alreadyInLibrary && Boolean(detailState.raw);
-  button.hidden = !canAdd;
 
-  if (canAdd && !button.disabled) {
-    button.textContent = DETAIL_ADD_BUTTON_LABEL;
+  if (alreadyInLibrary) {
+    button.hidden = false;
+    button.disabled = false;
+    button.textContent = "En biblioteca";
+    button.toggleAttribute("data-in-library", true);
+  } else {
+    button.hidden = !canAdd;
+    button.toggleAttribute("data-in-library", false);
+
+    if (canAdd && !button.disabled) {
+      button.textContent = DETAIL_ADD_BUTTON_LABEL;
+    }
   }
 
   const title =
@@ -2610,7 +2967,9 @@ function updateDetailAddButton() {
   if (title !== "") {
     button.setAttribute(
       "aria-label",
-      `Añadir ${title} a tu biblioteca`
+      alreadyInLibrary
+        ? `${title} ya está en tu biblioteca`
+        : `Añadir ${title} a tu biblioteca`
     );
   } else {
     button.removeAttribute("aria-label");
@@ -2638,15 +2997,39 @@ function setDetailHintVisible(inLibrary) {
 async function handleDetailAddClick() {
   const button = detailAddButton;
   if (!button || button.disabled) return;
+  if (button.dataset.inLibrary === "true") return;
 
   const raw = detailState.raw;
   if (!raw) return;
 
-  button.disabled = true;
-  button.textContent = DETAIL_ADDING_BUTTON_LABEL;
+  // El botón disparador se captura antes del primer `await` y se
+  // restaura SIEMPRE en el `finally` (REQ-SAS-01, D-SAS-01).
+  const trigger = button;
+  const idleText = trigger.dataset.addLabel || DETAIL_ADD_BUTTON_LABEL;
+
+  trigger.disabled = true;
+  trigger.textContent = DETAIL_ADDING_BUTTON_LABEL;
+  trigger.dataset.busy = "true";
 
   try {
     const docId = await addCatalogMovie(raw);
+
+    // Commit atómico de la verdad en memoria (REQ-SAS-02, D-SAS-04): un
+    // único bloque síncrono, sin awaits intermedios, para que el
+    // `finally` ya vea el estado actualizado.
+    if (detailState.tmdbId !== null && detailState.tmdbId !== undefined && detailState.tmdbId !== "") {
+      state.libraryByTmdbId.set(
+        String(detailState.tmdbId),
+        buildLibraryEntry(
+          {
+            raw,
+            tmdbId: detailState.tmdbId,
+            title: detailState.movie?.title,
+          },
+          docId
+        )
+      );
+    }
 
     // La película ya está en la biblioteca: se retira el aviso y el
     // bloque de seguimiento queda operativo.
@@ -2664,11 +3047,27 @@ async function handleDetailAddClick() {
     setMessage(dom?.messages?.error, "");
     showToast({ message: DETAIL_ADDED_MESSAGE, kind: "success" });
   } catch (error) {
-    button.disabled = false;
-    button.textContent = DETAIL_ADD_BUTTON_LABEL;
     const message = describeRepositoryError(error);
     setMessage(dom?.messages?.error, message);
     showToast({ message, kind: "error" });
+  } finally {
+    // Liberación determinista: el `finally` nunca lanza (D-SAS-02) ni
+    // usa temporizadores (NFR-SAS-01).
+    try {
+      const inLibrary = isTmdbIdInLibrary(String(detailState.tmdbId ?? ""));
+      trigger.disabled = false;
+      trigger.textContent = inLibrary ? "En biblioteca" : idleText;
+      trigger.dataset.busy = "false";
+      trigger.toggleAttribute("data-in-library", inLibrary);
+    } catch {
+      // El `finally` no propaga errores (D-SAS-02).
+    }
+
+    try {
+      syncCatalogAddButtons(dom?.section);
+    } catch {
+      // Un fallo del refresco no debe impedir la liberación.
+    }
   }
 }
 
@@ -3447,7 +3846,7 @@ function resolveDetailDocId(model) {
   if (model?.docId) return model.docId;
 
   if (model?.tmdbId) {
-    const movie = state.libraryByTmdbId.get(model.tmdbId);
+    const movie = state.libraryByTmdbId.get(String(model.tmdbId));
     if (movie && typeof movie.id === "string") return movie.id;
   }
 
@@ -3498,6 +3897,23 @@ function renderDetailSkeleton() {
 }
 
 /**
+ * Sincroniza el botón «Añadir a biblioteca» de la ficha con la verdad
+ * en memoria antes del primer paint (REQ-SAS-03, AC-SAS-03b, UI-SAS-01).
+ *
+ * @returns {void}
+ */
+function syncModalAddButtonOnOpen() {
+  const button = ensureDetailHeaderAddButton();
+  if (!button) return;
+
+  const tmdbId = detailState.tmdbId;
+  button.dataset.tmdbId =
+    tmdbId === null || tmdbId === undefined ? "" : String(tmdbId);
+
+  syncCatalogAddButtons(dom?.section);
+}
+
+/**
  * Abre la ficha de una película (UI-M06).
  *
  * @param {CardModel} model
@@ -3507,20 +3923,27 @@ async function openMovieDetailDialog(model) {
   const d = dom?.detail;
   if (!d?.dialog) return;
 
-  const docId = resolveDetailDocId(model);
+  // En la biblioteca el documento ya es conocido: el mismo `docId` que
+  // antes del cambio (REQ-CSM-10, C-3 de REQ-CSM-2).
+  const knownDocId = model?.context === "library" ? (model?.docId ?? null) : null;
+
   const trigger =
     document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
   detailState = {
     ...createDetailState(),
-    docId,
+    docId: knownDocId,
     tmdbId: model?.tmdbId ?? null,
     raw: model?.context === "catalog" ? model.raw : null,
-    inLibrary: Boolean(docId),
+    inLibrary: Boolean(knownDocId),
     trigger,
   };
 
   renderDetailSkeleton();
+
+  // El botón «Añadir a biblioteca» de la ficha se sincroniza con la
+  // verdad en memoria antes del primer paint (REQ-SAS-03, AC-SAS-03b).
+  syncModalAddButtonOnOpen();
 
   if (!d.dialog.open) {
     try {
@@ -3534,12 +3957,40 @@ async function openMovieDetailDialog(model) {
   // Foco inicial en el título del diálogo (UI-M10, NFR-M02).
   d.title?.focus?.();
 
-  if (docId) {
-    await loadLibraryDetail(docId, false);
-    return;
-  }
+  // La ficha espera a que el índice de biblioteca esté listo (R2a): la
+  // película de un resultado de búsqueda puede estar en la biblioteca.
+  const indexReady = await ensureLibraryIndexReady();
 
-  await loadCatalogDetail(model?.tmdbId ?? null);
+  // Fusión con la biblioteca para resolver el documento (REQ-CSM-2):
+  // el resolver busca siempre con `String(tmdbId)` (D-CSM-1).
+  const merge =
+    model?.context === "catalog"
+      ? mergeCatalogWithLibraryItem(model?.raw, resolveMovieLibraryEntry)
+      : null;
+  const libraryDocId = merge?.libraryItem?.docId ?? null;
+
+  const docId =
+    model?.context === "library"
+      ? resolveDetailDocId(model)
+      : indexReady
+        ? libraryDocId || resolveDetailDocId(model)
+        : null;
+
+  detailState.docId = docId;
+  detailState.inLibrary = Boolean(docId);
+
+  try {
+    if (docId) {
+      await loadLibraryDetail(docId, false);
+      return;
+    }
+
+    await loadCatalogDetail(model?.tmdbId ?? null);
+  } catch (error) {
+    // La ficha nunca lanza un error visible (NFR-CSM-2): se avisa en
+    // español y se queda en el catálogo.
+    showDetailError(describeDetailError(error));
+  }
 }
 
 /**

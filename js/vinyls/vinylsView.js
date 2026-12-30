@@ -77,6 +77,7 @@ import {
   filterVinyls,
   findDuplicateVinyl,
   isPending,
+  mergeCatalogWithLibraryItem,
   parsePrice,
   parseReleaseYear,
   parseRpm,
@@ -273,6 +274,18 @@ const ADDING_LABEL = "Añadiendo…";
 
 /** Label of the add button of a release already in the collection (AC-V38). */
 const IN_COLLECTION_LABEL = "En colección";
+
+/**
+ * Star of the favorite marker of the catalog cards (REQ-CSM-3): the
+ * marker of the tracked releases shows the state of the favorite.
+ */
+const FAVORITE_STAR = "★";
+
+/**
+ * Scale of the rating of `vinyls` (0-10), shown on the catalog cards
+ * of the tracked releases (REQ-CSM-3, tabla R1b).
+ */
+const RATING_MAX_LABEL = "/10";
 
 /** Notice shown after a successful add (ALG-V12, AC-V38). */
 const ADD_SUCCESS_MESSAGE = "Vinilo añadido a tu colección.";
@@ -692,6 +705,15 @@ let cardScopes = new Map();
 /** @type {Map<HTMLElement, VinylCatalogItem>} */
 let catalogItems = new Map();
 
+/**
+ * Repintado de los datos personales de las tarjetas visibles del
+ * catálogo (REQ-CSM-9): cuando el snapshot de la biblioteca llega
+ * tarde, cada tarjeta registrada vuelve a aplicar la fusión, sin
+ * ninguna petición de búsqueda nueva (D-CSM-6).
+ * @type {Map<HTMLElement, () => void>}
+ */
+let catalogCardUpdaters = new Map();
+
 /** @type {VinylDocument[]} */
 let library = [];
 
@@ -986,6 +1008,7 @@ function clearCards(container) {
     const scope = cardScopes.get(card);
     if (scope) disposeScope(scope);
     cardScopes.delete(card);
+    catalogCardUpdaters.delete(card);
   }
   for (const button of catalogItems.keys()) {
     if (button && container.contains(button)) catalogItems.delete(button);
@@ -1566,6 +1589,141 @@ function isInCollection(item) {
 }
 
 /**
+ * Resolver de la biblioteca para el catálogo (tabla R1a, D-CSM-4):
+ * el predicado de deduplicación `findDuplicateVinyl` (ALG-V10)
+ * decide la entrada, primero en el snapshot y después en los discos
+ * añadidos durante la sesión (AC-V38).
+ *
+ * El helper puro del estado invoca al resolver como
+ * `resolveLibraryEntry(String(externalId), catalogItem)`: el primer
+ * argumento es el identificador de catálogo canónico y el segundo es
+ * el item remoto, que es lo que necesita el predicado.
+ *
+ * @param {Record<string, unknown>} candidate
+ * @returns {Record<string, unknown>|undefined}
+ */
+function resolveLibraryEntry(candidate) {
+  const inLibrary = findDuplicateVinyl(library, candidate);
+  if (inLibrary) return inLibrary;
+  const inAdded = findDuplicateVinyl(addedItems, candidate);
+  return inAdded === null ? undefined : inAdded;
+}
+
+/**
+ * `docId` del documento de la biblioteca que corresponde a un item del
+ * catálogo (REQ-CSM-2): solo el snapshot persistido tiene id de
+ * documento; los discos añadidos durante la sesión todavía no lo
+ * tienen.
+ *
+ * @param {Record<string, unknown>} candidate
+ * @returns {string}
+ */
+function resolveLibraryDocId(candidate) {
+  const entry = findDuplicateVinyl(library, candidate);
+  if (entry === null) return "";
+  return trimmedText(entry.id);
+}
+
+/**
+ * Datos personales de la biblioteca para un item del catálogo
+ * (REQ-CSM-3, AC-CSM-5): la fusión se hace UNA vez por item, al
+ * construir el modelo de la tarjeta, y nunca por repintado (C-1).
+ *
+ * @param {Record<string, unknown>} candidate
+ * @returns {{ tracked: boolean, status: string|null, rating: number|null, isFavorite: boolean, docId: string }}
+ */
+function mergeCatalogPersonalData(candidate) {
+  const merged = mergeCatalogWithLibraryItem(candidate, (externalId, item) =>
+    resolveLibraryEntry(item)
+  );
+  const entry = merged.libraryItem;
+  if (entry === null) {
+    return {
+      tracked: false,
+      status: null,
+      rating: null,
+      isFavorite: false,
+      docId: "",
+    };
+  }
+  return {
+    tracked: merged.isTracked,
+    status: typeof entry.status === "string" ? entry.status : null,
+    rating: typeof entry.rating === "number" ? entry.rating : null,
+    isFavorite: entry.isFavorite === true,
+    docId: typeof entry.docId === "string" ? entry.docId : "",
+  };
+}
+
+/**
+ * Elemento del rating de una tarjeta del catálogo (REQ-CSM-3): la
+ * plantilla de `index.html` no lo trae, así que la vista lo crea con
+ * el estilo de las insignias ya existente.
+ *
+ * @param {HTMLElement|null} root
+ * @param {HTMLElement|null} anchor
+ * @returns {HTMLElement|null}
+ */
+function ensureCatalogRatingElement(root, anchor) {
+  if (!root) return null;
+  const existing = findRole(root, "rating");
+  if (existing) return existing;
+  const node = document.createElement("span");
+  node.className = "vinyl-card__price vinyl-card__rating";
+  node.setAttribute("data-vinyl-role", "rating");
+  node.hidden = true;
+  const host = anchor && anchor.parentElement ? anchor.parentElement : root;
+  host.appendChild(node);
+  return node;
+}
+
+/**
+ * Aplica los datos personales de la biblioteca a una tarjeta del
+ * catálogo (REQ-CSM-3, AC-CSM-5): badge de estado, rating y marcador
+ * de favorito. El indicador «en tu biblioteca» lo repinta
+ * `refreshCatalogAddButtons` (el botón «Añadir»).
+ *
+ * @param {{ status: HTMLElement|null, rating: HTMLElement|null, favorite: HTMLElement|null }} elements
+ * @param {{ tracked: boolean, status: string|null, rating: number|null, isFavorite: boolean, docId: string }} personal
+ * @returns {void}
+ */
+function applyCatalogPersonalData(elements, personal) {
+  const statusElement = elements.status;
+  if (statusElement) {
+    const label = ownershipLabel(personal.status);
+    setText(statusElement, label);
+    setVisible(statusElement, label !== EMPTY_VALUE);
+    if (label !== EMPTY_VALUE) {
+      statusElement.setAttribute("data-status", String(personal.status));
+    } else {
+      statusElement.removeAttribute("data-status");
+    }
+  }
+
+  const ratingElement = elements.rating;
+  if (ratingElement) {
+    const rating = personal.rating;
+    const text =
+      typeof rating === "number" && Number.isFinite(rating)
+        ? `${FAVORITE_STAR} ${rating}${RATING_MAX_LABEL}`
+        : "";
+    setText(ratingElement, text);
+    setVisible(ratingElement, text !== "");
+  }
+
+  const favoriteElement = elements.favorite;
+  if (favoriteElement) {
+    // The marker of the favorite is READ-ONLY in the catalog (the
+    // accepted decision of REQ-CSM-3): it shows the state of the
+    // tracked release and it never writes on Firestore.
+    const marker = personal.tracked && personal.isFavorite;
+    setVisible(favoriteElement, marker);
+    favoriteElement.disabled = true;
+    applyFavoriteState(favoriteElement, marker);
+  }
+}
+
+/**
  * Label of the format badge (UI-V12).
  * @param {string|null} format
  * @returns {string}
@@ -1685,6 +1843,13 @@ function createVinylCard(item, mode) {
   const addElement = findRole(root, "add");
   const favoriteElement = findRole(root, "favorite");
 
+  // Personal data of the library for the cards of the catalog
+  // (REQ-CSM-3, AC-CSM-5): the merge happens ONCE, when the model of
+  // the card is built, and never per repaint (C-1).
+  const personal = mode === "catalog" ? mergeCatalogPersonalData(source) : null;
+  const ratingElement =
+    mode === "catalog" ? ensureCatalogRatingElement(root, statusElement) : null;
+
   const title = trimmedText(source.title) || EMPTY_VALUE;
   const artist = trimmedText(source.artist);
   const releaseYear =
@@ -1719,8 +1884,10 @@ function createVinylCard(item, mode) {
   }
 
   // Badges (UI-V04, UI-V12): the state and the price only exist in
-  // the collection; the format is metadata of the release.
-  if (statusElement) {
+  // the collection; the format is metadata of the release. In the
+  // catalog the badge shows the state of the tracked release
+  // (REQ-CSM-3).
+  if (statusElement && mode !== "catalog") {
     const label = ownershipLabel(source.ownershipStatus);
     setText(statusElement, label);
     setVisible(statusElement, mode === "collection" && label !== EMPTY_VALUE);
@@ -1751,7 +1918,17 @@ function createVinylCard(item, mode) {
     const inCollection = isInCollection(source);
     addElement.disabled = inCollection;
     setText(addElement, inCollection ? IN_COLLECTION_LABEL : ADD_LABEL);
-    if (mode === "catalog") catalogItems.set(addElement, source);
+    if (mode === "catalog") {
+      catalogItems.set(addElement, source);
+      // The state of the button is exposed through data attributes: the
+      // marker of the add button, its idle label, the release and the
+      // busy state (D-SAS-05). The cards of the collection never write
+      // on them (T-V08).
+      addElement.setAttribute("data-add-button", "");
+      addElement.setAttribute("data-add-label", ADD_LABEL);
+      addElement.setAttribute("data-item-key", String(cardKey(item)));
+      addElement.setAttribute("data-busy", "false");
+    }
     on(
       addElement,
       "click",
@@ -1766,19 +1943,35 @@ function createVinylCard(item, mode) {
   // toggle with `aria-pressed` and its label announces the next
   // action («Favorito» / «Quitar favorito»).
   if (favoriteElement) {
-    const isFavorite = source.isFavorite === true;
-    setVisible(favoriteElement, mode === "collection");
-    applyFavoriteState(favoriteElement, isFavorite);
-    if (mode === "collection") {
-      on(
-        favoriteElement,
-        "click",
-        () => {
-          void handleFavoriteToggle(source, favoriteElement);
-        },
-        scope
-      );
+    if (mode === "catalog") {
+      // The favorite of the cards of the catalog is a READ-ONLY
+      // marker (REQ-CSM-3, decisión aceptada): the button is disabled
+      // and it never writes on Firestore from a search card.
+      favoriteElement.disabled = true;
+    } else {
+      const isFavorite = source.isFavorite === true;
+      setVisible(favoriteElement, mode === "collection");
+      applyFavoriteState(favoriteElement, isFavorite);
+      if (mode === "collection") {
+        on(
+          favoriteElement,
+          "click",
+          () => {
+            void handleFavoriteToggle(source, favoriteElement);
+          },
+          scope
+        );
+      }
     }
+  }
+
+  // The personal data of the library is painted from the first render
+  // of the card (REQ-CSM-3, AC-CSM-5).
+  if (mode === "catalog" && personal) {
+    applyCatalogPersonalData(
+      { status: statusElement, rating: ratingElement, favorite: favoriteElement },
+      personal
+    );
   }
 
   // Opening the detail dialog is implemented by T-V09.
@@ -1793,22 +1986,89 @@ function createVinylCard(item, mode) {
     );
   }
 
+  if (mode === "catalog") {
+    // The card is registered to be repainted when the snapshot of the
+    // library arrives late (REQ-CSM-9): the merge is applied again
+    // and no search request is made.
+    catalogCardUpdaters.set(card, () => {
+      applyCatalogPersonalData(
+        {
+          status: statusElement,
+          rating: ratingElement,
+          favorite: favoriteElement,
+        },
+        mergeCatalogPersonalData(source)
+      );
+    });
+  }
+
   return card;
 }
 
 /**
- * Refreshes the «Añadir» buttons of the visible catalog cards
- * (AC-V38).
+ * Repaints the visible cards of the catalog when the snapshot of the
+ * library arrives late (REQ-CSM-9): the fusion is applied again to
+ * the registered cards and NO new search request is made (D-CSM-5,
+ * D-CSM-6). The repaint never writes on the library, so it cannot
+ * feed itself.
+ *
+ * @returns {void}
  */
-function refreshCatalogAddButtons() {
-  if (!els.catalogGrid) return;
-  const buttons = els.catalogGrid.querySelectorAll('[data-vinyl-role="add"]');
+function refreshCatalogCards() {
+  if (catalogCardUpdaters.size === 0) return;
+  for (const update of Array.from(catalogCardUpdaters.values())) {
+    try {
+      update();
+    } catch (error) {
+      // A failed repaint never breaks the subscription.
+    }
+  }
+}
+
+/**
+ * Refreshes the «Añadir» buttons of the visible catalog cards
+ * (AC-V38, D-SAS-05): the buttons are found by their marker and
+ * their state is read from the data attributes, so the refresh never
+ * re-renders the grid.
+ * @param {HTMLElement} [root] Scope of the search.
+ * @returns {void}
+ */
+function refreshCatalogAddButtons(root = els.root) {
+  const scope = root || els.root;
+  if (!scope) return;
+  const buttons = scope.querySelectorAll("[data-add-button]");
   buttons.forEach((button) => {
+    // A button with a write in flight is not touched (AC-SAS-01c).
+    if (button.getAttribute("data-busy") === "true") return;
     const item = catalogItems.get(button);
-    if (!item) return;
-    const inCollection = isInCollection(item);
-    button.disabled = inCollection;
-    setText(button, inCollection ? IN_COLLECTION_LABEL : ADD_LABEL);
+    let inCollection = false;
+    try {
+      if (item !== undefined) {
+        // The cards of the catalog decide with the dedup predicate
+        // (ALG-V10): the key of a catalog item is not the id of the
+        // document of the library.
+        inCollection = isInCollection(item);
+      } else {
+        const key = String(button.getAttribute("data-item-key") || "");
+        const inAdded =
+          Array.isArray(addedItems) &&
+          addedItems.some((it) => String(it.id) === key);
+        const inLibrary =
+          Array.isArray(library) && library.some((it) => String(it.id) === key);
+        inCollection = key !== "" && (inAdded || inLibrary);
+      }
+    } catch (error) {
+      inCollection = false;
+    }
+    // The button is always operative again once the write is
+    // resolved (AC-SAS-01a): the label carries the state of the
+    // release («En colección»).
+    button.disabled = false;
+    button.textContent = inCollection
+      ? IN_COLLECTION_LABEL
+      : button.getAttribute("data-add-label") || ADD_LABEL;
+    if (inCollection) button.setAttribute("data-in-library", "");
+    else button.removeAttribute("data-in-library");
   });
 }
 
@@ -1839,8 +2099,13 @@ async function handleAddToCollection(button, options = {}) {
   const item = catalogItems.get(button);
   if (!item || !button) return "";
 
+  // The button that triggered the write is captured before the first
+  // await: only it is released when the write ends (AC-SAS-01c).
+  const trigger = button;
   const idleLabel =
-    typeof options.idleLabel === "string" ? options.idleLabel : ADD_LABEL;
+    typeof options.idleLabel === "string"
+      ? options.idleLabel
+      : trigger.getAttribute("data-add-label") || trigger.textContent || ADD_LABEL;
   const busyLabel =
     typeof options.busyLabel === "string" ? options.busyLabel : ADDING_LABEL;
   const reportError =
@@ -1851,8 +2116,9 @@ async function handleAddToCollection(button, options = {}) {
     return "";
   }
 
-  button.disabled = true;
-  setText(button, busyLabel);
+  trigger.setAttribute("data-busy", "true");
+  trigger.disabled = true;
+  trigger.textContent = busyLabel;
 
   try {
     // The snapshot must be loaded before the add (D-V04, AC-V38):
@@ -1860,17 +2126,40 @@ async function handleAddToCollection(button, options = {}) {
     // an empty one.
     const snapshot = await ensureLibrarySnapshot();
     const docId = await addFromCatalog(item, snapshot);
-    addedItems.push(item);
+    // The release is registered once: the push is idempotent, because
+    // the shared handler may have registered it already (D-SAS-05).
+    const key = String(cardKey(item));
+    if (!addedItems.some((it) => String(it.id) === key)) {
+      addedItems.push({ id: key, ...item });
+    }
     showStatusNotice(ADD_SUCCESS_MESSAGE);
-    refreshCatalogAddButtons();
+    refreshCatalogAddButtons(els.root);
     const id = typeof docId === "string" ? docId : "";
     if (typeof options.onSuccess === "function") options.onSuccess(id);
     return id;
   } catch (error) {
     reportError(ADD_ERROR_MESSAGE);
-    button.disabled = false;
-    setText(button, idleLabel);
     return "";
+  } finally {
+    // Only the captured button is released, and it never throws
+    // (AC-SAS-01c).
+    try {
+      trigger.disabled = false;
+      trigger.setAttribute("data-busy", "false");
+      let inCollection = false;
+      try {
+        // The dedup predicate decides (ALG-V10): the key of a catalog
+        // item is not the id of the document of the library.
+        inCollection = isInCollection(item);
+      } catch (error) {
+        inCollection = false;
+      }
+      trigger.textContent = inCollection ? IN_COLLECTION_LABEL : idleLabel;
+      refreshCatalogAddButtons(els.root);
+    } catch (error) {
+      // The release of the button must never break the flow.
+      void error;
+    }
   }
 }
 
@@ -2235,6 +2524,10 @@ function handleLibrary(snapshot) {
   }
   renderStats(computeVinylsStats(library));
   refreshCatalogAddButtons();
+  // The visible cards of the catalog are repainted with the personal
+  // data of the snapshot that has just arrived (REQ-CSM-9): no new
+  // search request is made.
+  refreshCatalogCards();
   // The collection panel paints its own cards (T-V08).
   renderCollection();
 }
@@ -2850,6 +3143,16 @@ function ensureDetailAddButton() {
     detailAddCreated = true;
   }
 
+  // The state of the button is exposed through data attributes: the
+  // idle label, the release and the busy state (UI-CX02).
+  button.setAttribute("data-add-button", "");
+  button.setAttribute("data-add-label", DETAIL_ADD_LABEL);
+  button.setAttribute(
+    "data-item-key",
+    detailAddItem !== null && detailAddItem.id != null ? String(detailAddItem.id) : ""
+  );
+  button.setAttribute("data-busy", "false");
+
   // The button is the first child of the header (UI-CX02). When the
   // header is missing, it is still the first child of the dialog.
   const host = header || els.detailDialog;
@@ -2910,26 +3213,70 @@ async function handleDetailAdd() {
   if (!button || !item) return;
   if (isInCollection(item)) return;
 
+  // The trigger and its idle label are captured before the first
+  // await: the state of the button stays deterministic (UI-CX02).
+  const trigger = button;
+  const idleLabel =
+    trigger.getAttribute("data-add-label") || trigger.textContent || DETAIL_ADD_LABEL;
+  const key = String(item.id);
+
+  // The button shows the busy state while the write is in flight.
+  trigger.setAttribute("data-busy", "true");
+  trigger.disabled = true;
+  trigger.textContent = ADDING_LABEL;
+
   // The registry of the «Añadir» buttons is shared: the handler of
   // the catalog cards resolves the release from it.
   catalogItems.set(button, item);
 
-  await handleAddToCollection(button, {
-    idleLabel: DETAIL_ADD_LABEL,
-    busyLabel: ADDING_LABEL,
-    onError: (message) => {
-      showDetailError(message);
-    },
-    onSuccess: (docId) => {
-      showToast({ message: ADD_SUCCESS_MESSAGE, kind: "success" });
-      updateDetailAddButton();
-      // The release is a vinyl of the collection now: the detail is
-      // reopened with its document, so the tracking is operative.
-      if (docId !== "" && (ensureDetailCached || getVinyl)) {
-        void openDetail(docId, detail.source, detail.trigger);
+  let succeeded = false;
+
+  try {
+    const docId = await handleAddToCollection(button, {
+      idleLabel: DETAIL_ADD_LABEL,
+      busyLabel: ADDING_LABEL,
+      onError: (message) => {
+        showDetailError(message);
+      },
+      onSuccess: (id) => {
+        succeeded = true;
+        showToast({ message: ADD_SUCCESS_MESSAGE, kind: "success" });
+        updateDetailAddButton();
+        // The release is a vinyl of the collection now: the detail is
+        // reopened with its document, so the tracking is operative.
+        if (id !== "" && (ensureDetailCached || getVinyl)) {
+          void openDetail(id, detail.source, detail.trigger);
+        }
+      },
+    });
+
+    // The release is in the collection now: the push is idempotent,
+    // because the shared handler may have registered it already.
+    if (succeeded || (typeof docId === "string" && docId !== "")) {
+      if (!addedItems.some((it) => String(it.id) === key)) {
+        addedItems.push({ id: key, ...item });
       }
-    },
-  });
+    }
+  } catch (error) {
+    // The error of the write is shown in the detail of the release.
+    showDetailError(
+      error instanceof Error && error.message !== "" ? error.message : ADD_ERROR_MESSAGE
+    );
+  } finally {
+    // Only the captured button is released, and it never throws.
+    try {
+      trigger.disabled = false;
+      trigger.setAttribute("data-busy", "false");
+      const inCollection = Array.isArray(addedItems)
+        ? addedItems.some((it) => String(it.id) === key) === true
+        : false;
+      trigger.textContent = inCollection ? IN_COLLECTION_LABEL : idleLabel;
+      refreshCatalogAddButtons(els.root);
+    } catch (error) {
+      // The release of the button must never break the detail.
+      void error;
+    }
+  }
 }
 
 /**
@@ -3457,12 +3804,11 @@ async function openDetail(vinylId, source, trigger) {
   showDetailNotice("");
   renderDetailSkeleton();
   setDetailTrackingEnabled(false);
-  openDetailDialog();
-
   // The button «Añadir a biblioteca» belongs to the releases of the
   // catalog that are not in the collection yet (UI-CX02).
   detailAddItem = null;
   updateDetailAddButton();
+  openDetailDialog();
 
   if (id === "") {
     // A release of the catalog that is not in the collection yet: only
@@ -3540,13 +3886,66 @@ async function openDetail(vinylId, source, trigger) {
 
 /**
  * Opens the detail dialog of a vinyl (UI-V06).
+ *
+ * From the catalog the release can already be in the collection, so
+ * the barrier of the index runs BEFORE the docId is resolved
+ * (REQ-CSM-2, R2a). The entry is looked up with the dedup predicate
+ * (ALG-V10, tabla R1a) and the modal shows the personal data. When
+ * the release is not in the collection, the catalog preview is shown
+ * without any visible error (C-2).
+ *
+ * In «Mi Colección» the docId is already known and the index is
+ * already loaded: the barrier is not needed and the path stays
+ * exactly as it was (REQ-CSM-10, cero peticiones nuevas).
+ *
  * @param {VinylCatalogItem|VinylDocument} item
  * @param {HTMLElement|null} trigger
  * @returns {void}
  */
 function openVinylDetail(item, trigger) {
   const source = isPlainObject(item) ? item : {};
-  void openDetail(trimmedText(source.id), source, trigger || null);
+  const knownDocId = trimmedText(source.id);
+  if (knownDocId !== "") {
+    // «Mi Colección»: the docId of the document is already known.
+    void openDetail(knownDocId, source, trigger || null);
+    return;
+  }
+  // The catalog: the barrier of the index runs before the docId is
+  // resolved (REQ-CSM-2).
+  void openVinylDetailFromCatalog(source, trigger || null);
+}
+
+/**
+ * Runs the barrier of the index and opens the detail of a release of
+ * the catalog (REQ-CSM-2, R2a).
+ *
+ * The barrier is the existing `ensureLibrarySnapshot()`: the
+ * collection is read once or the real-time snapshot is waited for,
+ * with the cap `LIBRARY_READY_TIMEOUT_MS`. When the cap expires the
+ * detail falls back to the catalog, never with a visible error (C-2).
+ *
+ * @param {Record<string, unknown>} source
+ * @param {HTMLElement|null} trigger
+ * @returns {Promise<void>}
+ */
+async function openVinylDetailFromCatalog(source, trigger) {
+  try {
+    await ensureLibrarySnapshot();
+  } catch (error) {
+    // The barrier never shows an error: the catalog preview is shown
+    // instead (C-2).
+  }
+
+  const docId = resolveLibraryDocId(source);
+  if (docId !== "") {
+    // The release is in the collection: the personal data is shown
+    // (the same path as a vinyl of «Mi Colección»).
+    void openDetail(docId, source, trigger);
+    return;
+  }
+  // The release is not in the collection: the catalog preview, with no
+  // visible error.
+  void openDetail("", source, trigger);
 }
 
 /**

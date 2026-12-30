@@ -1674,3 +1674,206 @@ T-CX-31=#342, T-CX-90=#343, T-CX-99=#344. Etiqueta `ready`: #307, #310, #317,
 #323, #324, #325 (sin dependencias); `blocked`: el resto, se liberan cerrando
 su dependencia. T-CX-17 (#323) se delega tras T-CX-01 (#307) por compartir
 `js/series/seriesState.js` (un escritor por fichero).
+
+## Cambio «fix-search-add-sync» (desbloqueo determinista del alta desde catálogo) — delta aprobado
+
+Fuente de verdad: `openspec/changes/fix-search-add-sync/specs-delta.md`
+(namespace `SAS`; REQ-SAS-01..03, ALG-SAS-01..02, UI-SAS-01, D-SAS-01..09,
+NFR-SAS-01..03, AC-SAS-01a..01c, AC-SAS-02a..02d, AC-SAS-03a..03e).
+Micro-tareas de 1 fichero, un solo escritor por fichero; las 5 tareas de vista
+son independientes entre sí (una por fichero). Reflejo de
+`openspec/changes/fix-search-add-sync/tasks.md` (T-SAS-01..T-SAS-07).
+Specs citadas por ID
+(`rg "REQ-SAS-01" openspec/changes/fix-search-add-sync/`).
+T-SAS-06 (QA) depende de T-SAS-01..T-SAS-05 y T-SAS-07 (REVIEW) de T-SAS-06.
+Fuera de alcance: backend, esquema de datos, otros flujos
+(editar/eliminar/exportar) y reescritura de las funciones de guardado.
+Ejecución de suites: `node --test --experimental-test-module-mocks
+"tests/**/*.test.mjs"` (glob, incompatibilidad Windows/Node 24).
+
+| ID | Owner | Ficheros | Spec IDs | Dep | Tarea / Done when (resumen BDD) | Estado |
+|---|---|---|---|---|---|---|
+| T-SAS-01 | dev-frontend | `js/movies/moviesView.js` | REQ-SAS-01, REQ-SAS-02, REQ-SAS-03, ALG-SAS-01, ALG-SAS-02, UI-SAS-01, D-SAS-01..09, NFR-SAS-01..03 | — | En `handleAddMovie`: capturar el botón en variable local antes del primer `await`; envolver en `try/catch/finally` (finally: `disabled=false`, texto «En biblioteca» u original, sin lanzar, sin timers); commit atómico `state.libraryByTmdbId.set(String(result.tmdbId), entry)` tras el `await` exitoso (sin awaits intermedios); normalizar TODOS los lookups con `String(model.tmdbId)` (incluye `moviesView.js:1057` y `:1166`, claves existentes en `:1912`); `syncCatalogAddButtons()` recibe el root de la vista (grilla + modal) vía `[data-add-button]`, omite botones `data-busy`, preserva `data-add-label` y no re-renderiza | done (botón capturado antes del primer `await` con `data-busy`; try/catch/finally determinista que jamás lanza y sin timers; commit atómico `state.libraryByTmdbId.set(String(...), entry)` tras el `await`; lookups normalizados en `updateAddButton`/`updateDetailAddButton`/`resolveDetailDocId` con `isTmdbIdInLibrary`; `syncCatalogAddButtons(dom.section)` con `[data-add-button]`, skip `data-busy`, `data-add-label`, sin re-render ni querySelector global; `syncModalAddButtonOnOpen` antes del primer paint; guard en `onSectionClick` contra re-alta; node --check OK; tests/ui 46/46 y ac-s23 7/7; sin BOM; issue #346) |
+| T-SAS-02 | dev-frontend | `js/series/seriesView.js` | REQ-SAS-01, REQ-SAS-02, REQ-SAS-03, ALG-SAS-01, ALG-SAS-02, UI-SAS-01, D-SAS-01..09, NFR-SAS-01..03 | — | En `handleAddSeries`: mismo patrón que T-SAS-01 (claves `String(series.tmdbId)` en `seriesView.js:1969`); `finally` determinista; commit atómico en `state.libraryByTmdbId`; lookups `String(...)`; `syncCatalogAddButtons()` a nivel de root de vista (grilla + modal) con skip de `data-busy` y `data-add-label` | done (botón capturado antes del primer `await` con `data-busy`; try/catch/finally determinista con `commitSeriesInLibrary(String(...), entry)` tras el `await`; lookups String en `createSeriesCard`/`updateAddButton`/`syncCatalogAddButtons`; `syncDetailAddButton()` antes de `showModal()`; `updateAddButton` con `disabled=false` + guard `data-busy="true"` según REQ-SAS-03/AC-SAS-01a; node --check OK; series 107/107; detail-dialogs 6/6; sin BOM; issue #349) |
+| T-SAS-03 | dev-frontend | `js/books/booksView.js` | REQ-SAS-01, REQ-SAS-02, REQ-SAS-03, ALG-SAS-01, UI-SAS-01, D-SAS-01, D-SAS-02, D-SAS-05..09, NFR-SAS-01..03 | — | En `handleAddToLibrary` → `addCatalogItemToLibrary`: `try/catch/finally` con liberación del botón; `addedItems.push` idempotente con clave `String(bookId)` (dedupe); ampliar `refreshCatalogAddButtons()` de `els.catalogGrid` al root de la vista (grilla + modal de detalle) vía `[data-add-button]`, omitiendo `data-busy` y preservando `data-add-label` | done (botón capturado antes del primer `await` con `data-busy`; try/catch/finally determinista con `releaseAddButton` que jamás lanza; `commitAddedItem` idempotente con clave `String(bookId)` tras el `await` en un bloque síncrono; `refreshCatalogAddButtons(els.root)` con `[data-add-button]`, skip `data-busy`, `data-add-label`, sin re-render ni querySelector global; `syncModalAddButton()` antes del primer paint en `openBookDetail`; node --check OK; suite books 66/66; sin BOM; issue #347) |
+| T-SAS-04 | dev-frontend | `js/games/gamesView.js` | REQ-SAS-01, REQ-SAS-02, REQ-SAS-03, ALG-SAS-01, UI-SAS-01, D-SAS-01, D-SAS-02, D-SAS-05..09, NFR-SAS-01..03 | — | En `handleAddToLibrary` → `addCatalogGameToLibrary`: `try/catch/finally` con liberación del botón; garantizar `tracked.set(String(rawgId), entry)` y lookups `String(...)`; ampliar `refreshCatalogAddButtons()` (hoy `els.root`) para abarcar grilla + modal con las reglas D-SAS-07..09 | done (botón capturado antes del primer `await` con `data-busy`; try/catch/finally determinista con `releaseAddButton`; commit atómico `tracked.set(String(rawgId), entry)` tras el `await`; `refreshCatalogAddButtons(els.root)` con `[data-add-button]`, skip `data-busy`, `data-add-label`; `syncDetailAddButton(doc)` antes del primer paint del modal; idempotencia AC-SAS-02c; node --check OK; suite games 87/87; sin BOM; issue #350) |
+| T-SAS-05 | dev-frontend | `js/vinyls/vinylsView.js` | REQ-SAS-01, REQ-SAS-02, REQ-SAS-03, ALG-SAS-01, UI-SAS-01, D-SAS-01..03, D-SAS-05..09, NFR-SAS-01..03 | — | En `handleAddToCollection` (compartido por tarjeta y detalle) → `ensureLibrarySnapshot` → `addFromCatalog`: capturar el botón disparador antes del `await` (evita liberar el botón equivocado); `try/catch/finally` determinista; `addedItems.push` idempotente con `String(vinylId)`; `refreshCatalogAddButtons()` sobre el root de la vista (grilla + modal) y `syncModalAddButtonOnOpen` al abrir el detalle | done (partes A y B: botón disparador capturado antes del primer `await` con `data-busy` —solo se libera el botón que disparó la acción, AC-SAS-01c—; try/catch/finally determinista sin timers; `addedItems.push({ id: String(cardKey/item.id), ...item })` idempotente; `refreshCatalogAddButtons(els.root)` con `[data-add-button]`, skip `data-busy`, `data-add-label`, lookup addedItems/library con String; `updateDetailAddButton()` antes de `openDetailDialog()` en `openDetail`; node --check OK; sin BOM; issue #348) |
+| T-SAS-06 | qa-engineer | `tests/` | AC-SAS-01a..01c, AC-SAS-02a..02d, AC-SAS-03a..03e | T-SAS-01..05 | Pruebas por vista (5 suites) verificando: (a) desbloqueo del botón (`disabled=false` + texto correcto) en éxito y en error, sin timers; (b) paridad tarjeta/modal «En biblioteca» en el mismo tick tras éxito; (c) `state.libraryByTmdbId`/`tracked`/`addedItems` con claves `String(...)` y sin duplicados; (d) en error, la verdad en memoria NO se marca como en biblioteca; (e) un botón `data-busy="true"` concurrente no es liberado por el refresh (AC-SAS-03e). Cobertura mínima: 1 caso éxito + 1 caso error por vista | done (5 suites nuevas en `tests/fix-search-add-sync/`: sas-movies 9/9, sas-series 10/10, sas-games 9/9, sas-books 7/7, sas-vinyls 8/8; AC-SAS-01a..01c, AC-SAS-02a..02d, AC-SAS-03a..03e con AC-SAS-02d/03b por inspección de fuente cuando procede y NFR-SAS-01 sin timers; AC-SAS-03e con botón `data-busy="true"` concurrente no liberado por el refresh en las 5; basillas de sección sin regresiones: ui 46/46, series 107/107, games 87/87, books 66/66, vinyls 93/93; issue #352) |
+| T-SAS-07 | code-reviewer | (solo lectura) `openspec/changes/fix-search-add-sync/` + `git diff` | REQ-SAS-01..03, AC-SAS-01a..03e | T-SAS-06 | Auditoría única limitada a defectos bloqueantes (CRITICAL/MAJOR): ambigüedad en specs, criterios no testeables y brechas entre delta y hallazgos factuales. Sin issues ni cambios de código de aplicación | done (APPROVED en 1 ronda única sin fixes: cero defectos bloqueantes CRITICAL/MAJOR; vistas 5/5 conformes con REQ-SAS-01..03/D-SAS-01..09/NFR-SAS-01..03 verificadas por línea (movies 1097/1222/2207; books 1443/1877/1924/1989; series 1233/1256/1370/6632/6704; games 1273/1291/1314/1395/3386/4095; vinyls 1817/1868/2980/3580/3601); anidación de los 5 `<dialog>` dentro de su sección verificada en index.html; skim de las 5 suites sin aserciones de contrato incorrecto (0 disabled=true en biblioteca, 0 re-search post-éxito, 0 timers); batería 753/753; no bloqueantes: source-inspection AC-SAS-02d/03b aprobada por el orquestador y lookup addedItems+library en vinyls por diseño) |
+
+### Issues
+
+Mapa de issues (cambio `fix-search-add-sync`): T-SAS-01=#346, T-SAS-02=#349,
+T-SAS-03=#347, T-SAS-04=#350, T-SAS-05=#348, T-SAS-06=#352, T-SAS-07=#351.
+Etiqueta `ready`: #346, #347, #348, #349, #350 (las 5 vistas, sin
+dependencias); `blocked`: #352 (T-SAS-06, depende de las 5 vistas) y #351
+(T-SAS-07, depende de T-SAS-06); se liberan cerrando su dependencia.
+
+### Estado (fix-search-add-sync)
+
+- Delta completado (30/12/2026): T-SAS-01..T-SAS-07 `done` en las dos tablas;
+  issues #346-#352 creadas y cerradas (mapa: T-SAS-01=#346, T-SAS-02=#349,
+  T-SAS-03=#347, T-SAS-04=#350, T-SAS-05=#348, T-SAS-06=#352, T-SAS-07=#351).
+  Batería completa 753/753 en verde (`node --test
+  --experimental-test-module-mocks "tests/**/*.test.mjs"`); suites del delta
+  43/43 (movies 9, series 10, games 9, books 7, vinyls 8). Auditoría única
+  T-SAS-07: APPROVED sin rondas de fix (cero defectos bloqueantes; vistas 5/5
+  conformes con REQ-SAS-01..03/D-SAS-01..09; anidación de los 5 `<dialog>`
+  verificada; skim de suites sin aserciones de contrato incorrecto).
+  Commit `7217f23` en `dev` (14 ficheros, +4214/−159), sin `git push`.
+
+## Cambio «fix-catalog-search-merge» (fusión búsqueda-catálogo + índice de biblioteca) — delta aprobado (rev. 2)
+
+Fuente de verdad:
+`openspec/changes/fix-catalog-search-merge/specs-delta.md` (namespace `CSM`;
+REQ-CSM-01..10, R1a/R1b/R1c, R2a, CSM-C-1..C-7, D-CSM-01..07, NFR-CSM-01..04,
+AC-CSM-1..7). Micro-tareas de 2 ficheros (par `*State.js` + `*View.js`), un
+solo escritor por fichero; T01..T05 son paralelizables entre sí (ficheros
+disjuntos). Reflejo de
+`openspec/changes/fix-catalog-search-merge/tasks.md` (T01..T07). Specs
+citadas por ID
+(`rg "REQ-CSM-1" openspec/changes/fix-catalog-search-merge/`).
+T06 (QA) depende de T01..T05; T07 es la única ronda de `code-reviewer` del
+ciclo. Prohibido: código fuera de los ficheros listados, mutaciones de
+esquema Firestore, escrituras de datos. Ejecución de suites:
+`node --test --experimental-test-module-mocks "tests/**/*.test.mjs"` (glob,
+incompatibilidad Windows/Node 24 de la forma de directorio).
+
+| ID | Owner | Ficheros | Spec IDs | Dep | Tarea / Done when (resumen BDD) | Estado |
+|---|---|---|---|---|---|---|
+| T01 | dev-frontend | `js/movies/moviesState.js`, `js/movies/moviesView.js` | REQ-CSM-1, REQ-CSM-2, REQ-CSM-3, REQ-CSM-4, REQ-CSM-9, AC-CSM-1, AC-CSM-6, D-CSM-1, D-CSM-2, D-CSM-4, D-CSM-5, D-CSM-7 | — | Helper puro `mergeCatalogWithLibraryItem` (resolver sobre `state.libraryByTmdbId`, clave `String(tmdbId)`, propagación verbatim de `status`/`rating`/`progress`/`watchCount`, C-1..C-7); `buildCardModel` fusiona (badge/favorito/rating/watchCount) en la construcción del modelo, no por repaint; barrera nueva `ensureLibraryIndexReady` en `moviesView.js` (Promise sobre `onLibraryStatsSnapshot`, cota `LIBRARY_READY_TIMEOUT_MS`); `openMovieDetailDialog` la ejecuta antes de `resolveDetailDocId`; re-render dirigido al snapshot tardío; sin regresión en `mode === "library"` (AC-CSM-7) | done (helper con aliases tolerantes `userRating`/`userReview`/`id`; `applyCardLibraryData` pinta badge/nota/«×N»/«En biblioteca»/favorito read-only; barrera + `notifyLibraryIndexReady`; `refreshCatalogCardsWithLibrary`; biblioteca intacta; issue #353) |
+| T02 | dev-frontend | `js/series/seriesState.js`, `js/series/seriesView.js` | REQ-CSM-1, REQ-CSM-2, REQ-CSM-3, REQ-CSM-5, REQ-CSM-9, AC-CSM-2, AC-CSM-6, D-CSM-1, D-CSM-2, D-CSM-4, D-CSM-5, D-CSM-7 | — | Helper puro (resolver sobre `libraryByTmdbId`, `String(tmdbId)`); tarjetas de búsqueda fusionadas (estado/progreso/favorito/rating); barrera nueva `ensureLibraryIndexReady` en `seriesView.js`; `openSeriesDetailDialog` espera la barrera ANTES de bifurcar `loadLibraryDetail` vs `loadCatalogDetail`; re-render al `onLibraryStatsSnapshot` tardío; biblioteca intacta | done (helper + `seriesExternalId`/`toSeriesLibraryItem` verbatim; `resolveSeriesLibraryEntry`; `renderCatalogCardProgress` «Episodio N» con ocultado inline; favorito de catálogo read-only; `openSeriesDetailDialog` await antes del fork con fallback silencioso; `refreshCatalogCards`; biblioteca byte-idéntica; issue #354) |
+| T03 | dev-frontend | `js/games/gamesState.js`, `js/games/gamesView.js` | REQ-CSM-1, REQ-CSM-2, REQ-CSM-3, REQ-CSM-6, REQ-CSM-9, AC-CSM-3, AC-CSM-6, D-CSM-1, D-CSM-2, D-CSM-4, D-CSM-5, D-CSM-7 | — | Helper puro (resolver sobre `tracked` Map, `String(rawgId)`); barrera nueva `ensureLibraryIndexReady` en `gamesView.js` (comprueba `tracked` tras `handleGames`); `resolveDetailDocId(doc, mode)` consulta `tracked` también con `mode === "catalog"`; `openGameDetail` hereda la resolución; tarjetas fusionadas (estado/progreso en unidad del dominio); re-render al snapshot tardío; biblioteca intacta | done (helper + `rawgExternalId`; progreso games = `playtimeMinutes` verbatim vía `hoursOf`, decisión del orquestador; favorito/rating en tarjetas de catálogo según REQ-CSM-3; barrera con waiters + `notifyLibraryIndexReady` tras `handleGames`; `resolveDetailDocId` sin discriminación por modo; re-render con guard de firma; `node --check` OK verificado por QA; issue #355) |
+| T04 | dev-frontend | `js/books/booksState.js`, `js/books/booksView.js` | REQ-CSM-1, REQ-CSM-2, REQ-CSM-3, REQ-CSM-7, REQ-CSM-9, AC-CSM-4, AC-CSM-6, D-CSM-1, D-CSM-2, D-CSM-4, D-CSM-5, D-CSM-7 | — | Helper puro con resolver `findDuplicateBook` (predicado, no Map, tabla R1a); badge de estado aplicado en TODOS los modos (no solo `mode === "library"`); `openBookDetail` reutiliza la barrera existente `ensureLibrarySnapshot` (cota `LIBRARY_READY_TIMEOUT_MS`) con fallback a catálogo sin error visible; re-render al snapshot tardío; biblioteca intacta | done (helper con mapeo docId←id, rating←userRating, progress←currentPage, notes←userReview; badge en todos los modos vía `buildBookCardModel`/`paintCardPersonalData`; `openBookDetail` con `awaitLibrarySnapshot` + `detailOpenToken` y fallback silencioso; `rerenderCatalogCards` con guard de firma; favorito de catálogo read-only (fix MAJOR del review); biblioteca intacta; issue #356) |
+| T05 | dev-frontend | `js/vinyls/vinylsState.js`, `js/vinyls/vinylsView.js` | REQ-CSM-1, REQ-CSM-2, REQ-CSM-3, REQ-CSM-8, REQ-CSM-9, AC-CSM-5, AC-CSM-6, D-CSM-1, D-CSM-2, D-CSM-4, D-CSM-5, D-CSM-7 | — | Helper puro contra `library`/`addedItems` (`ensureLibrarySnapshot`, `subscribeToLibrary`) con resolver de deduplicación; **fijar aquí el campo exacto de identificador de catálogo contra el fichero real** (tabla R1a); tarjetas de búsqueda fusionadas (badge/rating/«en tu biblioteca»); `openVinylDetail` ejecuta `ensureLibrarySnapshot` antes de resolver `docId`; `progress: null` (sin concepto de progreso); re-render al snapshot tardío; biblioteca intacta | done (`vinylCatalogIdentifier`: barcode → discogsReleaseId → mbid → id → artist|title según ALG-V10, decisión T05 documentada; tarjetas fusionadas con badge/rating/favorito read-only y «En colección»; `openVinylDetail` con barrera y docId vía dedupe (los items de catálogo no tienen `id`); `refreshCatalogCards` desde `handleLibrary`; 2 rondas de fixes: regresiones AC-SAS-01a/03a de `refreshCatalogAddButtons` y MAJOR del review (favorito de catálogo read-only, `handleCatalogFavoriteToggle` eliminado); issue #357) |
+| T06 | qa-engineer | `tests/` | AC-CSM-1, AC-CSM-2, AC-CSM-3, AC-CSM-4, AC-CSM-5, AC-CSM-6, AC-CSM-7 | T01..T05 | Suite BDD nueva (ficheros bajo `tests/`) verificando `AC-CSM-1..5` por dominio (tarjeta de búsqueda con item en biblioteca: status/favorito/rating/progreso/wacthCount sembrados verbatim C-7; modal de detalle desde búsqueda vía barrera) + pureza/determinismo/no-mutación (AC-CSM-6) + no regresión `mode === "library"` (AC-CSM-7: mismo `docId`, mismos datos, cero peticiones nuevas); batería completa `node --test --experimental-test-module-mocks "tests/**/*.test.mjs"` en verde | done (`tests/catalog-merge/catalogMerge.test.mjs` 28/28: contrato parametrizado C-2..C-7, semántica de progreso por dominio, aserciones de fuente AC-CSM-1..5, AC-CSM-7 acotado por dominio, sin BOM; triage de 3 fallos en `sas-vinyls.test.mjs` ⇒ 2 regresiones reales de T05 devueltas al owner; batería 781/781 —753 base + 28—; issue #358) |
+| T07 | code-reviewer | (read-only) `openspec/changes/fix-catalog-search-merge/*` + `git diff` | REQ-CSM-1..10, AC-CSM-1..7, NFR-CSM-1..4 | T06 | Única ronda de auditoría limitada a defectos bloqueantes (CRITICAL/MAJOR): contratos de fusión en los 5 dominios, barreras R2a, precedencia C-3, propagación verbatim C-7, un escritor por fichero, cero BOM/mojibake, cobertura AC-CSM-1..7 con tarea propietaria; veredicto en `tasks.md` sin crear issues ni código | done (APPROVED WITH FIXES: 2 MAJOR de favorito con escritura desde tarjetas de catálogo en books y vinyls —REQ-CSM-3/decisión aprobada—, corregidos en las rondas de fix de T04/T05; diff acotado a los 10 ficheros del delta + tasks.md + la suite nueva; sin BOM; sin cambios de exports; no bloqueantes anotados: resolver sin try/catch en series/vinyls, `catalogCardUpdaters` sin limpiar en unmount, duplicación de formato de rating en books; issue #359) |
+
+### Issues
+
+Mapa de issues (cambio `fix-catalog-search-merge`): T01=#353, T02=#354,
+T03=#355, T04=#356, T05=#357, T06=#358, T07=#359. Etiqueta `ready`: #353,
+#354, #355, #356, #357 (sin dependencias); `blocked`: #358 (T06, depende de
+#353..#357) y #359 (T07, depende de #358); se liberan cerrando su dependencia.
+
+### Estado (fix-catalog-search-merge)
+
+- Delta completado (30/12/2026): T01..T07 `done` en las dos tablas; issues
+  #353-#359 creadas y cerradas (mapa: T01=#353, T02=#354, T03=#355, T04=#356,
+  T05=#357, T06=#358, T07=#359). Helper puro `mergeCatalogWithLibraryItem` en
+  los 5 `*State.js`; barreras R2a nuevas en movies/series/games
+  (`ensureLibraryIndexReady`, cota `LIBRARY_READY_TIMEOUT_MS` = 4000) y
+  reutilizada en books/vinyls (`ensureLibrarySnapshot`); tarjetas de búsqueda
+  fusionadas con favorito read-only; `resolveDetailDocId` de games consulta
+  `tracked` en modo catálogo; decisión R1a de vinyls fijada
+  (`vinylCatalogIdentifier`: barcode → discogsReleaseId → mbid → id →
+  artist|title).
+- QA T06: suite `tests/catalog-merge/catalogMerge.test.mjs` 28/28
+  (AC-CSM-1..7, contrato C-2..C-7, semántica de progreso por dominio,
+  aserciones de fuente, AC-CSM-7 acotado). Batería completa 781/781 en verde
+  (`node --test --experimental-test-module-mocks "tests/**/*.test.mjs"`;
+  753 base + 28). Triage: 3 fallos en `sas-vinyls.test.mjs` ⇒ 2 regresiones
+  reales de T05 (`button.disabled` y skip de `els.detailAdd` en
+  `refreshCatalogAddButtons`), corregidas por el owner.
+- Auditoría única T07 (code-reviewer): APPROVED WITH FIXES tras la única
+  ronda del ciclo; 2 MAJOR (favorito con escritura desde tarjetas de catálogo
+  en books y vinyls, REQ-CSM-3), corregidos en T04/T05; diff acotado a los 10
+  ficheros del delta + `tasks.md` + la suite nueva; sin BOM; sin cambios de
+  exports. No bloqueantes anotados: resolver sin try/catch en series/vinyls,
+  `catalogCardUpdaters` sin limpiar en unmount, duplicación de formato de
+  rating en books.
+- Commit `6aa0595` en `dev` (13 ficheros, +3146/−167); issues #353-#359
+  cerradas; sin `git push` (pendiente de confirmación del usuario). Sin
+  commitear, por estar fuera del alcance de las tareas: los cambios locales
+  preexistentes en `proposal.md` y `specs-delta.md` del delta (rev. 2).
+
+## Cambio «fix-experiences-vinyls-artists» (búsqueda de artistas sin silencio) — delta aprobado
+
+Fuente de verdad:
+`openspec/changes/fix-experiences-vinyls-artists/specs-delta.md` (namespace
+`EFX`; REQ-EFX-01..06, ALG-EFX-01..03, UI-EFX-01..02, SEC-EFX-01..02,
+NFR-EFX-01..03, AC-EFX-01..12, D-EFX-01). Agrupado por fichero, un solo
+propietario por fichero. Specs citadas por ID
+(`rg "REQ-EFX-01" openspec/changes/fix-experiences-vinyls-artists/`).
+Fuera de alcance: `experiencesRepository.js`, `experiencesState.js`,
+`firestore.rules` (solo lectura, AC-EFX-10) y `index.html` (CSP ya correcto);
+no se crea ningún listado de vinilos en experiences (AC-EFX-11).
+Ejecución de suites: `node --test --experimental-test-module-mocks
+"tests/**/*.test.mjs"` (glob, incompatibilidad Windows/Node 24).
+
+| Task | Owner | Files | Spec refs | Depends | Done when (resumen BDD) | Status |
+|---|---|---|---|---|---|---|
+| T-EFX-01 | dev-frontend | `js/experiences/experiencesApiClient.js` | REQ-EFX-01, D-EFX-01, ALG-EFX-01, AC-EFX-01..03 | — | `searchArtists()` sin `catch { return []; }`: resultado discriminado `{ok:true, artists}` / `{ok:false, error, message}` con `NOT_CONFIGURED`/`NETWORK`/`HTTP_401/403/404/429`/`PARSE`, status desconocido ⇒ `NETWORK`; mensaje es-ES accionable sin detalles técnicos; query < 2 ⇒ `{ok:true, artists:[]}` sin red; la vista (único consumidor) se adapta en T-EFX-02 | done (issue #360; `ARTIST_SEARCH_ERROR_CODES` + `artistSearchErrorMessage`/`artistSearchHttpErrorCode`/`requestArtistPayload` con timeout 10 s; `node --check` OK; grep: únicos referencias a `vinyls` en `js/experiences/` son el import de `isDiscogsConfigured`/`discogsBaseUrl`) |
+| T-EFX-02 | dev-frontend | `js/experiences/experiencesView.js` | REQ-EFX-02..04, UI-EFX-01..02, ALG-EFX-02..03, AC-EFX-04..09, AC-EFX-12, NFR-EFX-01..02 | T-EFX-01 | `runArtistSearch()` con máquina `loading/empty/error/results`, `try/catch/finally` con `setLoading(false)` incondicional y catch defensivo ⇒ `error:"NETWORK"`; contenedor único `role="status"` `aria-live="polite"` con exactamente un estado y botón Reintentar que reusa la última query; `scheduleArtistSearch()` con guarda perezosa de `debouncedArtistSearch` (sin no-op silencioso) y dedupe de ventana; `bootstrap()` surfacea el fallo de migración en `#experiences-migration-notice` (`role="alert"`, `MESSAGES.migrationFailed`), no bloqueante, descartable y sin reaparecer en la sesión, con log en consola | done (issue #361; `#experience-artist-feedback` con retry, `setArtistSearchLoading`/`renderArtistSearchState`, guarda perezosa con `LOOKUP_DEBOUNCE_MS`, `ensureMigrationNotice` con inserción defensiva `insertNode()`; `node --check` OK; `experiencesView.test.mjs` 11/11) |
+| T-EFX-03 | dev-frontend | `js/vinyls/vinylsApiClient.js` (solo evaluación) | REQ-EFX-06, SEC-EFX-02, AC-EFX-11, NFR-EFX-03 | T-EFX-01 | Evaluación sin cambio por defecto: `isDiscogsConfigured()`/`discogsBaseUrl()` siguen exportados y sin cambios de contrato; grep confirma que `searchVinyls`/`fetchDiscogsRelease` no cambian de consumidores y que las únicas ocurrencias de `vinyls` en `js/experiences/` son esos imports (cero listados/catálogos de vinilos) | done (issue #362; sin cambio de fichero — `discogsBaseUrl()` :82 e `isDiscogsConfigured()` :88 intactos, diff vacío; consumidores sin cambios: `vinylsView.js:2272`, `vinylsRepository.js:2305`, `wishlistSearch.js:247`) |
+| T-EFX-04 | qa-engineer | `tests/experiences/` | AC-EFX-01..09, AC-EFX-12, REQ-EFX-01..04 | T-EFX-02, T-EFX-03 | Suite nueva sin red (proxy Discogs mockeado): éxito ⇒ `ok:true` + lista renderizada; vacío real ⇒ `MESSAGES.artistEmpty` sin banner; error de proxy 500/timeout ⇒ `phase:"error"` visible con Reintentar, nunca «sin resultados»; no-bloqueo ⇒ input/botón reactivan exactamente una vez vía `finally`; guarda de debounce con `null` y dedupe; rechazo de migración ⇒ `#experiences-migration-notice` visible, descartable, pestaña operable; ruta defensiva (cliente lanza) ⇒ `phase:"error"` sin excepción sin capturar | done (issue #363; `ac-efx-artist-search.test.mjs` + `ac-efx-artist-search-view.test.mjs` nuevos, 4 tests AC-E05 de `experiencesApiClient.test.mjs` migrados al contrato discriminado; suite `tests/experiences/` 100/100 en verde, 0 rondas de fix) |
+| T-EFX-05 | code-reviewer | (solo lectura) `openspec/changes/fix-experiences-vinyls-artists/*` + diffs T-EFX-01..04 | REQ-EFX-01..06, AC-EFX-01..12, UI-EFX-01..02, SEC-EFX-01..02, NFR-EFX-01..03 | T-EFX-04 | Auditoría única y final limitada a defectos CRITICAL/MAJOR (ambigüedad, criterios no testables, violación de alcance, fuga del `catch { return [] }` silencioso); sin issues nuevos | done (spec validada y aprobada por el usuario el 30/12/2026; auditoría única APPROVED sin rondas de fix (contrato, `finally` con liberación única token-guarded, guarda perezosa sin valores mágicos, migración no bloqueante, cero fuga de catch silencioso; cobertura AC-EFX-01..09/12 con aserciones reales; diff acotado a los 2 ficheros del delta + tests + tablas tasks; LOW/INFO no bloqueantes anotados) |
+
+### Estado (fix-experiences-vinyls-artists)
+
+- Delta completado (30/12/2026): T-EFX-01..T-EFX-05 `done` en las dos tablas;
+  issues #360-#364 creadas y cerradas (mapa: T-EFX-01=#360, T-EFX-02=#361,
+  T-EFX-03=#362, T-EFX-04=#363, T-EFX-05=#364). Owners ejecutados: dev-frontend
+  (T-EFX-01..03, un escritor por fichero) y qa-engineer (T-EFX-04).
+- Batería completa 792/792 en verde (`node --test
+  --experimental-test-module-mocks "tests/**/*.test.mjs"`), 0 skip;
+  suite `tests/experiences/` 100/100 (incl. los 4 tests AC-E05 migrados al
+  contrato discriminado y las suites nuevas `ac-efx-artist-search{,-view}`).
+- Auditoría única T-EFX-05: APPROVED sin rondas de fix. Zero-touch verificado
+  con `git status`: sin cambios en `firestore.rules`, `index.html`,
+  `js/vinyls/*`, `experiencesRepository.js` ni `experiencesState.js`.
+
+## Cambio «search-by-creator» (búsqueda por director/creador/autor/artista) — delta aprobado
+
+Fuente de verdad: `openspec/changes/search-by-creator/specs-delta.md`
+(namespace `SBC`; REQ-SBC-1..6, API-SBC-1/2, ALG-SBC-1..4, UI-SBC-1/2,
+SEC-SBC-1..4, D-SBC-1, NFR-SBC-1/2, AC-SBC-1..8). Agrupado por fichero, un
+solo propietario por fichero. Reflejo de
+`openspec/changes/search-by-creator/tasks.md` (T1..T5 + T-final). Specs
+citadas por ID
+(`rg "REQ-SBC-1" openspec/changes/search-by-creator/`).
+Resolución de rutas del delta a ficheros reales: `moviesState.js` →
+`js/movies/moviesState.js`; `seriesState.js` → `js/series/seriesState.js`;
+TMDB ApiClient → `js/movies/tmdbClient.js`; books/vinyls ApiClients →
+`js/books/booksApiClient.js` / `js/vinyls/vinylsApiClient.js`.
+Decisión del orquestador (T3): `searchMovies` conserva su firma y su retorno
+actuales (consumido por `moviesView.js`, fuera de alcance del delta); el
+pipeline `API-SBC-2` (`{byTitle, byPerson}`) se añade como export nuevo
+adicional. T1..T4 son paralelizables (ficheros disjuntos); T5 (QA) depende de
+T1, T3 y T4; T-final es la única ronda de `code-reviewer` del ciclo.
+Ejecución de suites: `node --test --experimental-test-module-mocks
+"tests/**/*.test.mjs"` (glob, incompatibilidad Windows/Node 24).
+
+| ID | Owner | Ficheros | Spec IDs | Dep | Tarea / Done when (resumen BDD) | Estado |
+|---|---|---|---|---|---|---|
+| T1 | tech-lead | `js/movies/moviesState.js`, `js/series/seriesState.js` | REQ-SBC-1, REQ-SBC-2, ALG-SBC-1, ALG-SBC-2, SEC-SBC-1, SEC-SBC-2, NFR-SBC-1, D-SBC-1a/b, AC-SBC-1, AC-SBC-2, AC-SBC-3 | — | Predicados de filtrado local por `director` (películas) y por `creator`+`director` (series): normalización compartida D-SBC-1b, unión con matching por título deduplicada por id, tolerancia a `null/undefined` y a query vacía (no filtra); filtrado en memoria sin red (NFR-SBC-1) | done (predicados ALG-SBC-1/ALG-SBC-2 añadidos al pipeline de búsqueda existente; dedupe por id; query vacía no filtra; sin regresión de búsqueda por título; `node --check` OK; suite nueva QA en T5) |
+| T2 | dev-frontend | `index.html` | REQ-SBC-6, UI-SBC-1, UI-SBC-2, SEC-SBC-4, AC-SBC-8 | — | Solo el atributo `placeholder` de los inputs de búsqueda en las líneas `174, 211, 591, 628, 1734, 1777, 2316`, con el texto por sección de UI-SBC-1; tabla línea→sección→texto fijada en el delta tasks.md (T2); `git diff` sin ningún otro cambio en el fichero | done (tabla fijada en el delta: 174/211 → Películas «Buscar por título o director…», 591/628 → Series «Buscar por título, creador o director…», 1734/1777 → Libros «Buscar por título o autor…», 2316 → Vinilos «Buscar por título o artista…»; diff 7+/7− solo en esas líneas; UTF-8 sin BOM) |
+| T3 | dev-backend | `js/movies/tmdbClient.js` | REQ-SBC-4, ALG-SBC-3, API-SBC-2, SEC-SBC-3, NFR-SBC-2, AC-SBC-5, AC-SBC-6 | — | Pipeline `API-SBC-2` como export nuevo adicional (decisión del orquestador: `searchMovies` intacta): fallback a `/search/person` solo con `byTitle.length === 0`, query URL-encoded (`encodeURIComponent`), `PERSON_LIMIT = 5`, obras con `role: "director"|"creator"`, reutilizando la infraestructura de peticiones existente sin claves ni dominios nuevos; tope NFR-SBC-2 (1 título + 1 person + min(personas,5) créditos, máx. 7); fallos de red propagados sin fallback | done (export `searchMoviesByCreator(query)` con DTO `{byTitle, byPerson}` y `PersonCatalogItem.works[].role`; sin fallback si byTitle > 0; errores de red propagados; sin claves/dominios nuevos; `node --check` OK) |
+| T4 | dev-backend | `js/books/booksApiClient.js`, `js/vinyls/vinylsApiClient.js` (verificación), `js/books/booksState.js`, `js/vinyls/vinylsState.js` (verificación) | REQ-SBC-3, REQ-SBC-5, ALG-SBC-4, AC-SBC-4, AC-SBC-7 | — | Verificación sin cambiar contratos ni lógica: filtrado local por `author`/`artist` existente y parámetros por proveedor (googleBooks `q=inauthor:`, openLibrary `author`, discogs `artist`, musicbrainz `query=artist:`) con la misma query del usuario; límites documentados sin modificar contrato | done (verificado sin diff en los 4 ficheros: books ya busca por `author` en title/author/subtitle y googleBooks no usa `inauthor:` para búsqueda general — límite ALG-SBC-4 documentado, sin cambio de contrato; vinyls ya filtra por `artist`; tabla proveedor→parámetro en el delta tasks.md T4) |
+| T5 | qa-engineer | `tests/` | REQ-SBC-1..5, AC-SBC-1..7, NFR-SBC-2 | T1, T3, T4 | Suite QA que cubra AC-SBC-1..8: (a) filtrado local director/creador/director en movies/series (case-insensitive, trim, query vacía no filtra, dedupe, sin regresión por título, `null/undefined` tolerado); (b) verificación books/vinyls autor/artista; (c) pipeline TMDB con fallback solo en `byTitle.length === 0`, fallo de `/search/person` propagado y tope de peticiones NFR-SBC-2 (mock de red); placeholders AC-SBC-8; batería completa en verde | done (17 tests en `tests/search-by-creator/`: ac-sbc-local-filter, ac-sbc-books-vinyls, ac-sbc-tmdb-fallback, ac-sbc-placeholders; AC-SBC-1..8 + NFR-SBC-2 PASS, incl. caso (d) nuevo tras el fix del gate — query de 1 carácter con 0 resultados de título dispara el fallback; AC-SBC-7 por vía de límite documentado en T4; batería completa 809/809 en verde, 0 skip; sin cambios en ficheros de código) |
+| T-final | code-reviewer | (solo lectura) `openspec/changes/search-by-creator/*.md` + `git diff` | todos los `*-SBC*` | T5 | Auditoría única limitada a defectos bloqueantes (CRITICAL/MAJOR de testabilidad/contrato/alcance); veredicto registrado en `tasks.md` sin crear issues ni código | done (1 única ronda: 1 MAJOR — gate del fallback de `searchMoviesByCreator` cortocircuitaba también con query < 2 caracteres, contra ALG-SBC-3/MAJOR-2 del delta — corregido por el owner de T3 en la misma ronda de fix (gate único `byTitle.length === 0`, `searchMovies` intacta) y re-verificado por QA (809/809, caso nuevo AC-SBC-6d); sin otros hallazgos reportados; invariants verificadas por el auditor: `searchMovies` intacta, presupuesto NFR-SBC-2, diff de `index.html` limitado a los 7 placeholders, D-SBC-1b compartida, un escritor por fichero, sin BOM; waivers aceptados: parámetros generales `q=` de los 4 proveedores, AC-SBC-7 por vía de límite documentado en T4) |
+
+### Issues
+
+Mapa de issues (cambio `search-by-creator`): T1=#365, T2=#366, T3=#367,
+T4=#368, T5=#369, T-final=#370. Etiqueta `ready`: #365-#368 (sin
+dependencias); `blocked`: #369 (T5) y #370 (T-final); se liberan cerrando su
+dependencia.
+
+### Estado (search-by-creator)
+
+- Delta aprobado por el usuario (30/12/2026) con los 4 fixes MAJOR de la
+  auditoría `T-final` del delta aplicados. T1..T5 + T-final añadidas a este
+  fichero (estado `todo` → `done` al cierre) y en GitHub Issues.
+- Delta completado (30/12/2026): T1..T5 + T-final `done` en las dos tablas;
+  issues #365-#370 creadas y cerradas (mapa: T1=#365, T2=#366, T3=#367,
+  T4=#368, T5=#369, T-final=#370). Implementación: predicados de persona en
+  `js/movies/moviesState.js`/`js/series/seriesState.js` (T1), 7 placeholders
+  en `index.html` (T2, tabla en el delta), export nuevo `searchMoviesByCreator`
+  en `js/movies/tmdbClient.js` con `searchMovies` intacta (T3, decisión del
+  orquestador) y verificación sin diff de books/vinyls (T4, límites ALG-SBC-4
+  documentados). QA T5: 17 tests en `tests/search-by-creator/` (AC-SBC-1..8 +
+  NFR-SBC-2) y batería completa 809/809 en verde. Auditoría única T-final:
+  1 MAJOR (gate del fallback < 2 caracteres) corregido en 1 ronda de fix y
+  re-verificado por QA (caso nuevo AC-SBC-6(d)); sin otros hallazgos.
+  Commit en `dev` con mensaje ASCII; issues cerradas.

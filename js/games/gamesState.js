@@ -1169,6 +1169,156 @@ export function findDuplicateGame(snapshot, candidate) {
 }
 
 // -------------------------------------------------------------
+// REQ-CSM-1 / REQ-CSM-6 — Fusión del catálogo con la biblioteca
+//
+// Helper PURO: sin I/O, sin Firestore, sin DOM y sin estado global
+// (C-1). La clave del índice se normaliza SIEMPRE con
+// `String(externalId)` (C-2, D-CSM-1) y los campos personales
+// (`status`, `rating`, `progress`) se propagan verbatim: sin
+// normalizar el enum ni convertir la escala (C-7, D-CSM-7).
+//
+// La fuente del índice es el `Map` `tracked` de la vista, con clave
+// `String(rawgId)` (tabla R1a); el resolver se inyecta para que este
+// módulo siga siendo puro (D-CSM-2, D-CSM-4).
+// -------------------------------------------------------------
+
+/**
+ * @typedef {Object} GamesLibraryItem
+ * @property {string} docId Id del documento de la biblioteca (Firestore).
+ * @property {string} status Estado de la biblioteca, verbatim.
+ * @property {boolean} isFavorite Marca de favorito de la biblioteca.
+ * @property {number|null} rating Nota personal, verbatim (0–10 del dominio).
+ * @property {number|null} progress Progreso de la biblioteca, verbatim
+ *   (minutos jugados, la unidad propia del dominio; tabla R1c).
+ * @property {string} notes Nota personal, verbatim ("" si está vacía).
+ * @property {number} addedAt Fecha de alta en epoch ms.
+ */
+
+/**
+ * @typedef {Object} GamesCatalogMergeResult
+ * @property {Record<string, unknown>} catalog Item de catálogo remoto intacto.
+ * @property {GamesLibraryItem|null} libraryItem Entrada de la biblioteca o `null`.
+ * @property {boolean} isTracked `true` <=> `libraryItem !== null`.
+ */
+
+/**
+ * Identificador externo (RAWG) de un item de catálogo o de biblioteca.
+ *
+ * El resumen del catálogo de RAWG trae el id en `id` y el documento de
+ * la biblioteca lo guarda en `rawgId`; por eso se busca `rawgId` primero
+ * y se cae a `id` (D-CSM-1). El resultado es siempre texto: la clave
+ * del índice se compara como `String(...)` (C-2).
+ *
+ * @param {unknown} item
+ * @returns {string}
+ */
+export function rawgExternalId(item) {
+  if (!isPlainObject(item)) return "";
+  const source = /** @type {Record<string, unknown>} */ (item);
+  const rawgId = source.rawgId;
+  if (rawgId !== null && rawgId !== undefined && rawgId !== "") {
+    return String(rawgId);
+  }
+  const id = source.id;
+  if (id !== null && id !== undefined && id !== "") return String(id);
+  return "";
+}
+
+/**
+ * Número propagado tal cual: solo pasa un número finito, nunca una
+ * cadena (la propagación es verbatim, C-7).
+ *
+ * @param {unknown} value
+ * @returns {number|null}
+ */
+function toVerbatimNumber(value) {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+/**
+ * Epoch ms de una fecha de Firestore: un número se propaga tal cual y
+ * un `Timestamp` se convierte con su propio `toMillis()` (sin red).
+ *
+ * @param {unknown} value
+ * @returns {number}
+ */
+function toEpochMillis(value) {
+  const verbatim = toVerbatimNumber(value);
+  if (verbatim !== null) return verbatim;
+  if (isPlainObject(value)) {
+    const source = /** @type {Record<string, unknown>} */ (value);
+    if (typeof source.toMillis === "function") {
+      try {
+        const millis = source.toMillis();
+        const numeric = toVerbatimNumber(millis);
+        if (numeric !== null) return numeric;
+      } catch (error) {
+        // Una fecha ilegible cuenta como 0: el helper nunca lanza.
+      }
+    }
+  }
+  return 0;
+}
+
+/**
+ * Proyecta una entrada de la biblioteca al contrato común de fusión.
+ *
+ * Los campos personales se copian verbatim: `status` tal cual, `rating`
+ * es la nota personal (`userRating`) sin convertir de escala y
+ * `progress` es el progreso existente del dominio (`playtimeMinutes`,
+ * en minutos) o `null` si la entrada no lo registra (tabla R1c).
+ *
+ * @param {Record<string, unknown>} entry Entrada de la biblioteca.
+ * @returns {GamesLibraryItem}
+ */
+function toGamesLibraryItem(entry) {
+  const source = /** @type {Record<string, unknown>} */ (entry);
+  const docId = source.id ?? source.gameId;
+  return {
+    docId: docId === null || docId === undefined ? "" : String(docId),
+    status: typeof source.status === "string" ? source.status : "",
+    isFavorite: source.isFavorite === true,
+    rating: toVerbatimNumber(source.userRating),
+    progress: toVerbatimNumber(source.playtimeMinutes),
+    notes: typeof source.userReview === "string" ? source.userReview : "",
+    addedAt: toEpochMillis(source.addedAt),
+  };
+}
+
+/**
+ * Fusiona un item de catálogo con la entrada de la biblioteca (REQ-CSM-1).
+ *
+ * El catálogo remoto se devuelve intacto y nunca se muta (C-4); los
+ * datos personales ganan en cualquier colisión (C-3) y el resolver se
+ * invoca SIEMPRE con `String(externalId)` (C-2). Si el resolver no
+ * encuentra la entrada, el resultado es `libraryItem: null` e
+ * `isTracked: false` con el catálogo intacto (C-5).
+ *
+ * @param {Record<string, unknown>} catalogItem Item crudo del catálogo (RAWG).
+ * @param {(externalId: string) => Record<string, unknown>|undefined} resolveLibraryEntry
+ * @returns {GamesCatalogMergeResult}
+ */
+export function mergeCatalogWithLibraryItem(catalogItem, resolveLibraryEntry) {
+  const catalog = catalogItem;
+  const externalId = rawgExternalId(catalogItem);
+
+  let entry;
+  try {
+    entry = resolveLibraryEntry(String(externalId));
+  } catch (error) {
+    // Un resolver que falla nunca rompe el render: el item se muestra
+    // sin datos personales (C-1, NFR-CSM-2).
+    entry = undefined;
+  }
+
+  if (!isPlainObject(entry)) {
+    return { catalog, libraryItem: null, isTracked: false };
+  }
+
+  return { catalog, libraryItem: toGamesLibraryItem(entry), isTracked: true };
+}
+
+// -------------------------------------------------------------
 // REQ-CX05 / ALG-CX02 / D-CX02 — Filtro «Pendientes» de la sección
 //
 // El chip «Pendientes» (UI-CX06) alterna un filtro booleano que vive

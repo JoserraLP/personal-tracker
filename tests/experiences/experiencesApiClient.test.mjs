@@ -9,10 +9,14 @@
 //         shorter than 2 chars never touch the network; any rejection,
 //         HTTP error or the 8 s timeout raises the typed
 //         GEOCODING_UNAVAILABLE error that drives the manual fallback.
-// AC-E05: searchArtists keeps only `type === "artist"` records deduped by
-//         id, degrades to `[]` when the proxy is down and issues no
-//         request at all when `isDiscogsConfigured()` is false;
-//         buildManualArtist returns `source: "manual"` with a null id.
+// AC-E05 / REQ-EFX-01: searchArtists keeps only `type === "artist"`
+//         records deduped by id inside a discriminated result: a dead
+//         proxy reports `{ok:false, error:"NETWORK"}` (never an empty
+//         list), an unconfigured proxy reports
+//         `{ok:false, error:"NOT_CONFIGURED"}` without any request and a
+//         query shorter than 2 chars resolves `{ok:true, artists: []}`
+//         without any request; buildManualArtist returns
+//         `source: "manual"` with a null id.
 // Q-E01: the client reuses `discogsBaseUrl()` / `isDiscogsConfigured()`
 //         from js/vinyls/vinylsApiClient.js and never reaches
 //         api.discogs.com directly.
@@ -380,7 +384,11 @@ test("AC-E05 · searchArtists keeps only type artist results and dedupes by id",
     ],
   });
 
-  const artists = await client.searchArtists("Rosalía");
+  // REQ-EFX-01: the success branch is discriminated (`ok: true`) and the
+  // items are normalized to `{id, name, thumbUrl}`. The label/release
+  // records are dropped, the duplicate id is deduped (first wins) and the
+  // id-less artist keeps a stable slug id.
+  const result = await client.searchArtists("Rosalía");
 
   assert.equal(calls.length, 1);
   const url = new URL(calls[0].url);
@@ -394,28 +402,26 @@ test("AC-E05 · searchArtists keeps only type artist results and dedupes by id",
   assert.equal(calls[0].url.includes("api.discogs.com"), false);
   assert.equal(calls[0].init.headers.Authorization, undefined);
 
-  assert.deepEqual(artists, [
-    {
-      id: "111",
-      name: "Rosalía",
-      source: "discogs",
-      imageUrl: "https://img.test/111.jpg",
-    },
-    {
-      id: "333",
-      name: "Bad Bunny",
-      source: "discogs",
-      imageUrl: "https://img.test/333.jpg",
-    },
-    { id: "666", name: "Named Artist", source: "discogs", imageUrl: null },
+  assert.equal(result.ok, true, "a successful search resolves ok:true");
+  assert.deepEqual(result.artists, [
+    { id: "111", name: "Rosalía", thumbUrl: "https://img.test/111.jpg" },
+    { id: "333", name: "Bad Bunny", thumbUrl: "https://img.test/333.jpg" },
+    { id: "missing-id", name: "Missing Id", thumbUrl: null },
+    { id: "666", name: "Named Artist", thumbUrl: null },
   ]);
 });
 
-test("AC-E05 · searchArtists degrades to an empty array when the proxy is down", async () => {
+test("AC-E05 · searchArtists reports a dead proxy as ok:false NETWORK, never as an empty list", async () => {
   const rejectionCalls = installFetch(() => {
     throw new TypeError("fetch failed");
   });
-  assert.deepEqual(await client.searchArtists("Rosalía"), []);
+  const rejected = await client.searchArtists("Rosalía");
+  assert.equal(rejected.ok, false, "a network drop is never an empty list");
+  assert.equal(rejected.error, "NETWORK");
+  assert.ok(
+    typeof rejected.message === "string" && rejected.message.length > 0,
+    "the failure carries an actionable es-ES message"
+  );
   assert.equal(rejectionCalls.length, 1);
 
   const httpCalls = installFetch({
@@ -423,7 +429,14 @@ test("AC-E05 · searchArtists degrades to an empty array when the proxy is down"
     status: 503,
     json: async () => ({ error: "unavailable" }),
   });
-  assert.deepEqual(await client.searchArtists("Rosalía"), []);
+  const failed = await client.searchArtists("Rosalía");
+  assert.equal(failed.ok, false);
+  assert.equal(
+    failed.error,
+    "NETWORK",
+    "any unlisted status collapses into NETWORK (ALG-EFX-01)"
+  );
+  assert.ok(failed.message.length > 0);
   assert.equal(httpCalls.length, 1);
 });
 
@@ -431,17 +444,29 @@ test("AC-E05 · isDiscogsConfigured() false means no request at all", async () =
   discogsDouble.configured = false;
   const calls = installFetch({ results: [] });
 
-  assert.deepEqual(await client.searchArtists("Rosalía"), []);
+  const result = await client.searchArtists("Rosalía");
+  assert.equal(result.ok, false, "an unconfigured proxy is a typed failure");
+  assert.equal(result.error, "NOT_CONFIGURED");
+  assert.ok(
+    typeof result.message === "string" && result.message.length > 0,
+    "the failure carries an actionable es-ES message"
+  );
 
   assert.equal(calls.length, 0, "no request without a configured proxy");
 });
 
-test("AC-E05 · an artist query shorter than 2 chars resolves to [] without any request", async () => {
+test("AC-E05 · an artist query shorter than 2 chars resolves to ok:true [] without any request", async () => {
   const calls = installFetch({ results: [] });
 
-  assert.deepEqual(await client.searchArtists(""), []);
-  assert.deepEqual(await client.searchArtists("   "), []);
-  assert.deepEqual(await client.searchArtists("r"), []);
+  for (const query of ["", "   ", "r"]) {
+    const result = await client.searchArtists(query);
+    assert.equal(
+      result.ok,
+      true,
+      "a short query is a real empty result, not a failure"
+    );
+    assert.deepEqual(result.artists, []);
+  }
 
   assert.equal(calls.length, 0);
 });

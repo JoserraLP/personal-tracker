@@ -171,7 +171,7 @@
           <section id="movies-panel-catalog" class="movies-panel" role="tabpanel" aria-labelledby="movies-tab-catalog" tabindex="0">
             <div class="movies-search">
               <label class="movies-label" for="movies-catalog-search">Buscar en el catálogo</label>
-              <input id="movies-catalog-search" class="movies-input" type="search" name="catalogQuery" placeholder="Busca por título (mínimo 2 caracteres)" autocomplete="off" minlength="2">
+              <input id="movies-catalog-search" class="movies-input" type="search" name="catalogQuery" placeholder="Buscar por título o director…" autocomplete="off" minlength="2">
             </div>
 
             <p id="movies-catalog-error" class="movies-message movies-message--error" role="alert" hidden></p>
@@ -208,7 +208,7 @@
             <div class="movies-filters" role="group" aria-label="Filtros de la biblioteca">
               <div class="movies-field">
                 <label class="movies-label" for="movies-library-search">Buscar en mi biblioteca</label>
-                <input id="movies-library-search" class="movies-input" type="search" name="libraryQuery" placeholder="Busca por título" autocomplete="off">
+                <input id="movies-library-search" class="movies-input" type="search" name="libraryQuery" placeholder="Buscar por título o director…" autocomplete="off">
               </div>
               <div class="movies-field">
                 <label class="movies-label" for="movies-library-status">Estado</label>
@@ -588,7 +588,7 @@
           <section id="series-panel-catalog" class="series-panel" role="tabpanel" aria-labelledby="series-tab-catalog" tabindex="0">
             <div class="series-search">
               <label class="series-label" for="series-catalog-search">Buscar en el catálogo</label>
-              <input id="series-catalog-search" class="series-input" type="search" name="catalogQuery" placeholder="Busca por título (mínimo 2 caracteres)" autocomplete="off" minlength="2">
+              <input id="series-catalog-search" class="series-input" type="search" name="catalogQuery" placeholder="Buscar por título, creador o director…" autocomplete="off" minlength="2">
             </div>
 
             <p id="series-catalog-error" class="series-message series-message--error" role="alert" hidden></p>
@@ -625,7 +625,7 @@
             <div class="series-filters" role="group" aria-label="Filtros de la biblioteca">
               <div class="series-field">
                 <label class="series-label" for="series-library-search">Buscar en mi biblioteca</label>
-                <input id="series-library-search" class="series-input" type="search" name="libraryQuery" placeholder="Busca por título" autocomplete="off">
+                <input id="series-library-search" class="series-input" type="search" name="libraryQuery" placeholder="Buscar por título, creador o director…" autocomplete="off">
               </div>
               <div class="series-field">
                 <label class="series-label" for="series-library-status">Estado</label>
@@ -1731,7 +1731,7 @@
           <section id="books-panel-catalog" class="books-panel" role="tabpanel" aria-labelledby="books-tab-catalog" tabindex="0">
             <div class="books-search">
               <label class="books-label" for="books-catalog-search">Buscar en el catálogo</label>
-              <input id="books-catalog-search" class="books-input" type="search" name="catalogQuery" placeholder="Busca por título, autor o ISBN (mínimo 2 caracteres)" autocomplete="off" minlength="2">
+              <input id="books-catalog-search" class="books-input" type="search" name="catalogQuery" placeholder="Buscar por título o autor…" autocomplete="off" minlength="2">
             </div>
 
             <!-- Aviso informativo: Google Books es un enriquecimiento opcional. -->
@@ -1774,7 +1774,7 @@
             <div class="books-filters" role="group" aria-label="Filtros de la biblioteca">
               <div class="books-field">
                 <label class="books-label" for="books-library-search">Buscar en mi biblioteca</label>
-                <input id="books-library-search" class="books-input" type="search" name="libraryQuery" placeholder="Busca por título, autor, saga o ISBN" autocomplete="off">
+                <input id="books-library-search" class="books-input" type="search" name="libraryQuery" placeholder="Buscar por título o autor…" autocomplete="off">
               </div>
               <div class="books-field">
                 <label class="books-label" for="books-library-status">Estado</label>
@@ -2313,7 +2313,7 @@
               <!-- Buscador instantáneo: debounce 300 ms y mínimo 2 caracteres
                    (un código de barras de 8–14 dígitos busca al llegar a su
                    longitud). -->
-              <input id="vinyls-catalog-search" class="vinyls-input" type="search" name="catalogQuery" placeholder="Busca por artista, título, nº de catálogo o código de barras (mínimo 2 caracteres)" autocomplete="off" minlength="2">
+              <input id="vinyls-catalog-search" class="vinyls-input" type="search" name="catalogQuery" placeholder="Buscar por título o artista…" autocomplete="off" minlength="2">
             </div>
 
             <!-- Aviso informativo: Discogs es un enriquecimiento opcional. -->

@@ -60,6 +60,10 @@ import {
   subscribePendingFilter,
   getPendingFilter,
   isPending,
+  // Fusión del catálogo con la biblioteca (REQ-CSM-1): helper puro del
+  // estado y lectura del identificador externo (RAWG).
+  mergeCatalogWithLibraryItem,
+  rawgExternalId,
 } from './gamesState.js';
 import {
   subscribeGames,
@@ -108,6 +112,12 @@ const CATALOG_DEBOUNCE_MS = 300;
 const LIBRARY_DEBOUNCE_MS = 200;
 const MIN_CATALOG_QUERY = 2;
 
+/**
+ * Milliseconds waited for the in-memory library index before the detail
+ * falls back to the catalog (REQ-CSM-2, contrato R2a).
+ */
+const LIBRARY_READY_TIMEOUT_MS = 4000;
+
 const TABS = [
   { key: 'catalog', tabId: 'games-tab-catalog', panelId: 'games-panel-catalog' },
   { key: 'library', tabId: 'games-tab-library', panelId: 'games-panel-library' },
@@ -132,6 +142,15 @@ const ALL_COLLECTIONS_LABEL = 'Todas';
 const ALL_GENRES_LABEL = 'Todos';
 const ADD_SUCCESS_MESSAGE = 'Juego añadido a tu biblioteca.';
 const ADD_ERROR_MESSAGE = 'No se pudo añadir el juego a tu biblioteca.';
+/** Etiqueta del botón «Añadir» de las tarjetas del catálogo (REQ-SAS-01). */
+const ADD_BUTTON_LABEL = 'Añadir';
+/** Etiqueta del botón «Añadir» mientras el guardado está en vuelo (REQ-SAS-01). */
+const ADDING_BUTTON_LABEL = 'Añadiendo…';
+/**
+ * Etiqueta del botón de alta cuando el juego ya está en la biblioteca
+ * (REQ-SAS-02, UI-SAS-01).
+ */
+const IN_LIBRARY_BUTTON_LABEL = 'En biblioteca';
 const FAVORITE_ERROR_MESSAGE = 'No se pudo actualizar el favorito.';
 const STEAM_INVALID_ID_MESSAGE =
   'Introduce un SteamID64 de 17 dígitos (perfil público de Steam).';
@@ -310,6 +329,34 @@ const DLC_FILTER_MISSING = 'missing';
 let tracked = new Map();
 /** @type {object[]} Library snapshot. */
 let games = [];
+/**
+ * `true` when the library snapshot has already been received: the
+ * in-memory index is then authoritative (REQ-CSM-2, contrato R2a).
+ * @type {boolean}
+ */
+let librarySnapshotReceived = false;
+/**
+ * Resolvers waiting for the library index to be rebuilt (REQ-CSM-2).
+ * @type {Array<(ready: boolean) => void>}
+ */
+let libraryIndexWaiters = [];
+/**
+ * Last documents painted in the three catalog sections (REQ-CSM-9): the
+ * late snapshot repaints them without any new request.
+ * @type {{ popular: object[], topRated: object[], recent: object[] }}
+ */
+let catalogSectionDocs = { popular: [], topRated: [], recent: [] };
+/**
+ * Last documents painted in the catalog search grid (REQ-CSM-9).
+ * @type {object[]}
+ */
+let catalogSearchDocs = [];
+/**
+ * Signature of the library index at the last catalog paint (REQ-CSM-9):
+ * the late snapshot only repaints the cards when the index changed.
+ * @type {string|null}
+ */
+let catalogIndexSignature = null;
 /** @type {object[]} Collections snapshot. */
 let collections = [];
 /** @type {object} Library filters (keys of `DEFAULT_LIBRARY_FILTERS`). */
@@ -974,6 +1021,9 @@ function activateTab(key) {
     setVisible(panel, selected);
   }
   if (key === 'library') renderLibrary();
+  // Las tarjetas del catálogo se repintan con la fusión si el índice
+  // cambió mientras la pestaña no estaba visible (REQ-CSM-9).
+  if (key === 'catalog') refreshCatalogCards();
 }
 
 /**
@@ -1100,6 +1150,17 @@ function hoursOf(doc, mode) {
 }
 
 /**
+ * Resolver del índice de biblioteca para la fusión con el catálogo
+ * (REQ-CSM-1, tabla R1a): la clave es SIEMPRE `String(rawgId)`.
+ *
+ * @param {string} externalId
+ * @returns {object|undefined}
+ */
+function resolveTrackedEntry(externalId) {
+  return tracked.get(String(externalId));
+}
+
+/**
  * Creates a game card for the catalog or the library.
  * @param {object} doc
  * @param {'catalog'|'library'} mode
@@ -1116,6 +1177,15 @@ function createGameCard(doc, mode) {
   const uid = `${docId || rawgId || 'game'}-${++cardCounter}`;
   card.dataset.gameId = docId || rawgId;
   card.dataset.gameMode = mode;
+
+  // REQ-CSM-3: la fusión con la biblioteca ocurre AL CONSTRUIR el
+  // modelo de la tarjeta (una fusión por item, no por repintado) y
+  // NUNCA espera al índice: la búsqueda no se bloquea (C-2).
+  const merge = mode === 'catalog'
+    ? mergeCatalogWithLibraryItem(doc, resolveTrackedEntry)
+    : null;
+  const libraryItem = merge && merge.libraryItem ? merge.libraryItem : null;
+  const trackedCard = Boolean(merge && merge.isTracked);
 
   const titleElement = findRole(root, 'title');
   const coverElement = findRole(root, 'cover');
@@ -1134,9 +1204,18 @@ function createGameCard(doc, mode) {
   const year = toNumber(source.releaseYear);
   const yearText = year !== null ? String(year) : releaseDate !== '' ? releaseDate.slice(0, 4) : '—';
   const cover = typeof source.coverUrl === 'string' ? source.coverUrl : '';
-  const rating = ratingOf(doc);
+  // La nota personal gana sobre la externa cuando el juego está en la
+  // biblioteca (C-3); en «Mi biblioteca» el valor es el de siempre.
+  const rating = trackedCard && libraryItem && libraryItem.rating !== null
+    ? libraryItem.rating
+    : ratingOf(doc);
   const owned = source.owned === true;
-  const hours = hoursOf(doc, mode);
+  // El progreso de la biblioteca (minutos jugados, la unidad del
+  // dominio) se pinta con el formateo de las tarjetas de «Mi
+  // biblioteca» (tabla R1c).
+  const hours = trackedCard && libraryItem && libraryItem.progress !== null
+    ? hoursOf({ playtimeMinutes: libraryItem.progress }, 'library')
+    : hoursOf(doc, mode);
 
   if (titleElement) {
     setText(titleElement, title);
@@ -1165,7 +1244,14 @@ function createGameCard(doc, mode) {
     ratingElement.id = `game-card-rating-${uid}`;
   }
   if (statusElement) {
-    const label = mode === 'library' ? statusLabel(source.status) : '';
+    // En catálogo el estado es el de la biblioteca (REQ-CSM-3): el
+    // catálogo no aporta estados.
+    const mergedStatus = libraryItem ? libraryItem.status : '';
+    const label = mode === 'library'
+      ? statusLabel(source.status)
+      : mergedStatus !== ''
+        ? statusLabel(mergedStatus)
+        : '';
     setText(statusElement, label);
     setVisible(statusElement, label !== '');
     statusElement.id = `game-card-status-${uid}`;
@@ -1195,9 +1281,16 @@ function createGameCard(doc, mode) {
     if (addElement.tagName === 'BUTTON') addElement.type = 'button';
     const catalogId = rawgId !== '' ? rawgId : docId;
     addElement.dataset.rawgId = catalogId;
+    // El botón se marca para el refresh a nivel de sección (REQ-SAS-03,
+    // D-SAS-07) y conserva su etiqueta original para poder restaurarla
+    // (D-SAS-09).
+    addElement.setAttribute('data-add-button', '');
+    addElement.dataset.addLabel = ADD_BUTTON_LABEL;
+    addElement.dataset.busy = 'false';
     const inLibrary = tracked.has(String(catalogId));
-    addElement.disabled = inLibrary;
-    setText(addElement, inLibrary ? 'En biblioteca' : 'Añadir');
+    addElement.disabled = false;
+    setText(addElement, inLibrary ? IN_LIBRARY_BUTTON_LABEL : ADD_BUTTON_LABEL);
+    if (inLibrary) addElement.setAttribute('data-in-library', '');
     setVisible(addElement, mode === 'catalog');
     if (mode === 'catalog') catalogSummaries.set(addElement, doc);
     on(addElement, 'click', () => handleAddToLibrary(addElement));
@@ -1207,12 +1300,26 @@ function createGameCard(doc, mode) {
     favoriteElement.id = `game-card-favorite-${uid}`;
     if (favoriteElement.tagName === 'BUTTON') {
       favoriteElement.type = 'button';
-      const favorite = isFavorite(doc);
-      favoriteElement.setAttribute('aria-pressed', favorite ? 'true' : 'false');
-      favoriteElement.dataset.gameId = docId;
-      if (favoriteLabel) setText(favoriteLabel, favorite ? 'Quitar favorito' : 'Favorito');
-      setVisible(favoriteElement, mode === 'library');
-      on(favoriteElement, 'click', () => handleToggleFavorite(favoriteElement));
+      if (mode === 'library') {
+        // «Mi biblioteca»: el botón alterna el favorito (sin cambios).
+        const favorite = isFavorite(doc);
+        favoriteElement.setAttribute('aria-pressed', favorite ? 'true' : 'false');
+        favoriteElement.dataset.gameId = docId;
+        if (favoriteLabel) setText(favoriteLabel, favorite ? 'Quitar favorito' : 'Favorito');
+        setVisible(favoriteElement, true);
+        on(favoriteElement, 'click', () => handleToggleFavorite(favoriteElement));
+      } else {
+        // Catálogo: marcador de SOLO lectura (REQ-CSM-3). La tarjeta de
+        // búsqueda nunca escribe en la biblioteca, así que el botón no
+        // es interactivo ni escribe en Firestore.
+        const favorite = trackedCard && libraryItem ? libraryItem.isFavorite : false;
+        favoriteElement.setAttribute('aria-pressed', favorite ? 'true' : 'false');
+        favoriteElement.dataset.gameId = '';
+        favoriteElement.disabled = true;
+        favoriteElement.setAttribute('aria-label', 'Favorito');
+        if (favoriteLabel) setText(favoriteLabel, 'Favorito');
+        setVisible(favoriteElement, favorite);
+      }
     }
   }
 
@@ -1226,6 +1333,9 @@ function createGameCard(doc, mode) {
  * «Añadir a biblioteca» button of the detail dialog: both use the same
  * repository write (`addFromRawg`) with the default status of the module.
  *
+ * The write is the only awaited step: the in-memory truth is committed by
+ * the caller right after the promise resolves (REQ-SAS-02, D-SAS-04).
+ *
  * @param {object} summary Catalog summary of the game.
  * @param {string} rawgId RAWG id of the game, as text.
  * @returns {Promise<string>} Id of the library document.
@@ -1236,31 +1346,105 @@ async function addCatalogGameToLibrary(summary, rawgId) {
     ...summary,
     rawgId: Number.isFinite(numericId) ? numericId : rawgId,
   });
-  tracked.set(String(rawgId), summary);
-  refreshCatalogAddButtons();
   return docId;
 }
 
 /**
- * Adds a catalog game to the library.
+ * Tells whether a game is already in the in-memory truth (REQ-SAS-02).
+ *
+ * The lookup always normalizes the key with `String(...)` (ALG-SAS-01) and
+ * fails towards `false`: a defensive lookup never breaks the UI (D-SAS-02).
+ *
+ * @param {string|number|undefined|null} rawgId
+ * @returns {boolean}
+ */
+function isTrackedGame(rawgId) {
+  try {
+    if (rawgId === undefined || rawgId === null || rawgId === '') return false;
+    return tracked.has(String(rawgId));
+  } catch (error) {
+    return false;
+  }
+}
+
+/**
+ * Releases the trigger button of an add operation (REQ-SAS-01, D-SAS-02).
+ *
+ * The button captured before the first `await` is always restored: it is
+ * enabled again and shows «En biblioteca» when the in-memory truth already
+ * contains the game, or its original label otherwise. It never throws and
+ * it never relies on a timer (NFR-SAS-01).
+ *
+ * @param {HTMLElement|null} button
+ * @param {string|number} rawgId
+ * @param {string} idleLabel Original label of the button.
+ */
+function releaseAddButton(button, rawgId, idleLabel) {
+  if (!button) return;
+  const inLibrary = isTrackedGame(rawgId);
+  try {
+    button.dataset.busy = 'false';
+    button.disabled = false;
+    setText(button, inLibrary ? IN_LIBRARY_BUTTON_LABEL : idleLabel);
+    if (inLibrary) button.setAttribute('data-in-library', '');
+    else button.removeAttribute('data-in-library');
+  } catch (error) {
+    // D-SAS-02: the release never throws.
+  }
+}
+
+/**
+ * Adds a catalog game to the library (REQ-SAS-01, REQ-SAS-02, ALG-SAS-01).
+ *
+ * The trigger button and its original label are captured before the first
+ * `await` (D-SAS-01) and the `finally` releases them always: success,
+ * error or cancellation (NFR-SAS-01, no timers).
+ *
  * @param {HTMLElement} button
  */
 async function handleAddToLibrary(button) {
   const summary = catalogSummaries.get(button);
   const rawgId = button?.dataset?.rawgId;
   if (!summary || !rawgId) return;
-  button.disabled = true;
-  setText(button, 'Añadiendo…');
+
+  // D-SAS-01: the button and its original label are captured before the
+  // first `await`: the card can be re-rendered while the save is in flight.
+  const trigger = button;
+  const idleLabel = trigger.dataset.addLabel || ADD_BUTTON_LABEL;
+
+  // A game that is already in the library is never written twice: the
+  // button only mirrors the state (AC-SAS-02c).
+  if (isTrackedGame(rawgId)) {
+    releaseAddButton(trigger, rawgId, idleLabel);
+    refreshCatalogAddButtons(els.root);
+    return;
+  }
+
+  // The pending add marks the button as busy: the section refresh leaves
+  // it alone until the `finally` releases it (D-SAS-08, AC-SAS-03e).
+  trigger.disabled = true;
+  trigger.dataset.busy = 'true';
+  setText(trigger, ADDING_BUTTON_LABEL);
+
   try {
     await addCatalogGameToLibrary(summary, rawgId);
+    // REQ-SAS-02 / ALG-SAS-01: atomic and synchronous commit of the
+    // in-memory truth. The key is `String(rawgId)` and there is no awaited
+    // step in between (D-SAS-04): the `finally` already sees the update.
+    tracked.set(String(rawgId), summary);
     // El alta se confirma con el toast flotante compartido (UI-CX03):
     // el aviso inline de la sección deja de usarse para los guardados.
     setMessage(els.catalogError, '');
     showToast({ message: ADD_SUCCESS_MESSAGE, kind: 'success' });
   } catch (error) {
+    // The error is reported and the button is released by the `finally`
+    // (AC-SAS-01b): «Añadiendo…» never persists.
     showToast({ message: ADD_ERROR_MESSAGE, kind: 'error' });
-    button.disabled = false;
-    setText(button, 'Añadir');
+  } finally {
+    // Deterministic release (REQ-SAS-01, D-SAS-02).
+    releaseAddButton(trigger, rawgId, idleLabel);
+    // Card and detail show the same state in the same tick (UI-SAS-01).
+    refreshCatalogAddButtons(els.root);
   }
 }
 
@@ -1287,16 +1471,37 @@ async function handleToggleFavorite(button) {
 }
 
 /**
- * Refreshes the «Añadir» buttons of the visible catalog cards.
+ * Synchronizes the «Añadir» buttons of the section (REQ-SAS-03).
+ *
+ * The root is resolved by the view (`#games-section`, which contains both
+ * the results grid and the detail dialog) and it is passed as an argument:
+ * there is no global `document.querySelector` inside (D-SAS-07).
+ *
+ * Only the state of the buttons is updated: cards and dialog are never
+ * re-rendered, so the focus, the scroll and the listeners survive
+ * (D-SAS-06, AC-SAS-03d).
+ *
+ * @param {HTMLElement|null} root Container of the section.
  */
-function refreshCatalogAddButtons() {
-  if (!els.root) return;
-  const buttons = els.root.querySelectorAll('[data-game-role="add"]');
+function refreshCatalogAddButtons(root) {
+  if (!root) return;
+  const buttons = root.querySelectorAll('[data-add-button]');
   buttons.forEach((button) => {
+    // D-SAS-08: a button with an add in flight is never released nor
+    // relabelled by the refresh (AC-SAS-03e).
+    if (button.dataset.busy === 'true') return;
     const rawgId = button.dataset.rawgId || '';
-    const inLibrary = tracked.has(String(rawgId));
-    button.disabled = inLibrary;
-    setText(button, inLibrary ? 'En biblioteca' : 'Añadir');
+    const inLibrary = isTrackedGame(rawgId);
+    button.disabled = false;
+    // D-SAS-09: the original label of the button is preserved.
+    setText(
+      button,
+      inLibrary
+        ? IN_LIBRARY_BUTTON_LABEL
+        : button.dataset.addLabel || ADD_BUTTON_LABEL
+    );
+    if (inLibrary) button.setAttribute('data-in-library', '');
+    else button.removeAttribute('data-in-library');
   });
 }
 
@@ -1373,6 +1578,10 @@ function renderGameGrid(grid, docs, mode) {
     if (card) grid.appendChild(card);
   }
   setVisible(grid, true);
+  // La firma del índice queda fijada en el momento del pintado: el
+  // snapshot tardío solo repinta cuando los datos personales cambian
+  // (REQ-CSM-9).
+  if (mode === 'catalog') catalogIndexSignature = libraryIndexSignature();
 }
 
 function setupCatalog() {
@@ -1418,17 +1627,23 @@ async function loadCatalogSections() {
   const results = await Promise.allSettled(sections.map(({ loader }) => loader()));
   if (token !== sectionToken) return;
 
+  const keys = ['popular', 'topRated', 'recent'];
   results.forEach((result, index) => {
     const { grid } = sections[index];
     if (result.status === 'fulfilled') {
-      renderGameGrid(grid, toGameDocs(result.value), 'catalog');
+      const docs = toGameDocs(result.value);
+      // Los documentos pintados se guardan para el repintado tardío
+      // (REQ-CSM-9): sin ellos no hay nada que volver a pintar.
+      catalogSectionDocs[keys[index]] = docs;
+      renderGameGrid(grid, docs, 'catalog');
       return;
     }
     const message = rawgMessageFor(result.reason);
+    catalogSectionDocs[keys[index]] = [];
     renderPlaceholder(grid, message);
     showRawgNotice(message, 'warning');
   });
-  refreshCatalogAddButtons();
+  refreshCatalogAddButtons(els.root);
 }
 
 /**
@@ -1443,6 +1658,8 @@ async function performCatalogSearch(query) {
     setVisible(els.catalogSections, true);
     setMessage(els.catalogError, '');
     clearNode(els.catalogGrid);
+    // Sin resultados pintados no hay nada que repintar (REQ-CSM-9).
+    catalogSearchDocs = [];
     return;
   }
   setMessage(els.catalogError, '');
@@ -1458,15 +1675,20 @@ async function performCatalogSearch(query) {
       clearNode(els.catalogGrid);
       setVisible(els.catalogGrid, false);
       setMessage(els.catalogEmpty, `Sin resultados para «${trimmed}».`);
+      catalogSearchDocs = [];
       return;
     }
     setMessage(els.catalogEmpty, '');
+    // Los documentos pintados se guardan para el repintado tardío
+    // (REQ-CSM-9): el repintado no hace ninguna petición nueva.
+    catalogSearchDocs = docs;
     renderGameGrid(els.catalogGrid, docs, 'catalog');
-    refreshCatalogAddButtons();
+    refreshCatalogAddButtons(els.root);
   } catch (error) {
     if (token !== searchToken) return;
     clearNode(els.catalogGrid);
     setVisible(els.catalogGrid, false);
+    catalogSearchDocs = [];
     showRawgNotice(rawgMessageFor(error), 'catalog');
   }
 }
@@ -3215,6 +3437,11 @@ function renderDetailSkeleton() {
  * the library is searched by that key; in the library the id is already
  * the Firestore id of the document.
  *
+ * The in-memory index (`tracked`) is consulted in EVERY mode: the mode
+ * no longer discriminates the lookup (REQ-CSM-2, AC-CSM-3). The search
+ * fallback over the snapshot is kept for the case where the index has
+ * not been rebuilt yet.
+ *
  * @param {object} doc
  * @param {'catalog'|'library'} mode
  * @returns {string}
@@ -3223,6 +3450,13 @@ function resolveDetailDocId(doc, mode) {
   if (mode === 'library') return documentId(doc);
   const candidate = rawgKey(doc) || documentId(doc);
   if (candidate === '') return '';
+  // El índice en memoria es la fuente de verdad: la clave es siempre
+  // `String(rawgId)` (D-CSM-1).
+  const indexed = tracked.get(String(candidate));
+  if (indexed) {
+    const indexedId = documentId(indexed);
+    if (indexedId !== '') return indexedId;
+  }
   for (const game of games) {
     if (rawgKey(game) === candidate) {
       const id = documentId(game);
@@ -3244,6 +3478,14 @@ async function openGameDetail(doc, mode, trigger) {
   const dialog = els.detail;
   if (!dialog) return;
 
+  // REQ-CSM-2: el detalle se resuelve contra el índice de biblioteca y
+  // la búsqueda espera (acotada) a que el snapshot llegue. En «Mi
+  // biblioteca» el docId viene del propio documento, así que la barrera
+  // no se ejecuta: cero cambios y cero peticiones (C-3).
+  if (mode !== 'library') {
+    await ensureLibraryIndexReady();
+  }
+
   const docId = resolveDetailDocId(doc, mode);
   detail = {
     ...createDetailState(),
@@ -3254,6 +3496,12 @@ async function openGameDetail(doc, mode, trigger) {
     // lo que permite el alta desde la ficha (UI-U03b).
     raw: null,
   };
+
+  // El botón «Añadir a biblioteca» de la ficha se sincroniza con la verdad
+  // en memoria ANTES del primer pintado del modal (REQ-SAS-03, UI-SAS-01,
+  // AC-SAS-03b): su etiqueta «Añadir» / «En biblioteca» no debe depender de
+  // un estado cacheado, sino de `tracked`.
+  syncDetailAddButton(doc);
 
   renderDetailSkeleton();
   clearDetailMessages();
@@ -3902,6 +4150,11 @@ function ensureDetailHintNode() {
   button.id = 'game-detail-add';
   button.type = 'button';
   button.textContent = DETAIL_ADD_BUTTON_LABEL;
+  // El botón de la ficha participa en el refresh de la sección (REQ-SAS-03,
+  // D-SAS-07) y conserva su etiqueta original (D-SAS-09).
+  button.setAttribute('data-add-button', '');
+  button.dataset.addLabel = DETAIL_ADD_BUTTON_LABEL;
+  button.dataset.busy = 'false';
   // El botón se muestra cuando el juego todavía no está en la
   // biblioteca (`updateDetailHint`).
   button.hidden = true;
@@ -3948,7 +4201,40 @@ function updateDetailHint(inLibrary) {
   if (!button) return;
   setVisible(button, show);
   button.disabled = detailAddPending;
-  if (!detailAddPending) setText(button, DETAIL_ADD_BUTTON_LABEL);
+  if (!detailAddPending) {
+    // La etiqueta sale de la verdad en memoria (REQ-SAS-02, UI-SAS-01): el
+    // mismo juego muestra el mismo estado en la tarjeta y en la ficha.
+    const inMemory = isTrackedGame(button.dataset.rawgId || '');
+    setText(button, inMemory ? IN_LIBRARY_BUTTON_LABEL : DETAIL_ADD_BUTTON_LABEL);
+    if (inMemory) button.setAttribute('data-in-library', '');
+    else button.removeAttribute('data-in-library');
+  }
+}
+
+/**
+ * Synchronizes the «Añadir a biblioteca» button of the dialog with the
+ * in-memory truth (REQ-SAS-03, UI-SAS-01, AC-SAS-03b).
+ *
+ * It runs when the dialog is opened, before its first paint: the button
+ * derives from `tracked` and not from a cached state.
+ *
+ * @param {object} doc Document opened in the dialog.
+ */
+function syncDetailAddButton(doc) {
+  const button = detailAddButton;
+  if (!button) return;
+  // Mismo identificador que usa el «Añadir» de la tarjeta (UI-U03b).
+  const rawgId = rawgKey(doc) !== '' ? rawgKey(doc) : documentId(doc);
+  button.dataset.rawgId = rawgId;
+  const inLibrary = isTrackedGame(rawgId);
+  button.dataset.busy = 'false';
+  button.disabled = false;
+  setText(
+    button,
+    inLibrary ? IN_LIBRARY_BUTTON_LABEL : button.dataset.addLabel || DETAIL_ADD_BUTTON_LABEL
+  );
+  if (inLibrary) button.setAttribute('data-in-library', '');
+  else button.removeAttribute('data-in-library');
 }
 
 /**
@@ -3968,12 +4254,24 @@ async function handleDetailAdd() {
   const rawgId = rawgKey(raw) !== '' ? rawgKey(raw) : documentId(raw);
   if (rawgId === '') return;
 
+  // D-SAS-01: el botón y su etiqueta original se capturan antes del primer
+  // `await`.
+  const trigger = button;
+  const idleLabel = trigger.dataset.addLabel || DETAIL_ADD_BUTTON_LABEL;
+
   detailAddPending = true;
-  button.disabled = true;
-  setText(button, DETAIL_ADDING_BUTTON_LABEL);
+  trigger.disabled = true;
+  // El alta en curso marca el botón como ocupado: el refresh de la sección
+  // lo respeta (D-SAS-08, AC-SAS-03e).
+  trigger.dataset.busy = 'true';
+  setText(trigger, DETAIL_ADDING_BUTTON_LABEL);
 
   try {
     const docId = await addCatalogGameToLibrary(raw, rawgId);
+    // REQ-SAS-02 / ALG-SAS-01: commit atómico y síncrono de la verdad en
+    // memoria, con clave `String(rawgId)` y sin ningún `await` intermedio
+    // (D-SAS-04).
+    tracked.set(String(rawgId), raw);
     // El juego ya está en la biblioteca: el aviso compacto desaparece y
     // el bloque de seguimiento queda operativo.
     detail.inLibrary = true;
@@ -3993,10 +4291,12 @@ async function handleDetailAdd() {
     showDetailStatus(ADD_SUCCESS_MESSAGE);
   } catch (error) {
     showDetailError(ADD_ERROR_MESSAGE);
-    button.disabled = false;
-    setText(button, DETAIL_ADD_BUTTON_LABEL);
   } finally {
+    // Liberación determinista (REQ-SAS-01, D-SAS-02): el botón vuelve a su
+    // estado tanto en el éxito como en el error.
     detailAddPending = false;
+    releaseAddButton(trigger, rawgId, idleLabel);
+    refreshCatalogAddButtons(els.root);
   }
 }
 
@@ -5001,6 +5301,116 @@ function setupManualForm() {
 }
 
 /* ------------------------------------------------------------------ */
+/* Library index barrier (REQ-CSM-2, contrato R2a)                       */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Waits for the in-memory library index (`tracked`) to be populated.
+ *
+ * The barrier lives in the VIEW (never in the pure state): it needs the
+ * snapshot callback, and it is the only place allowed to wait (D-CSM-2,
+ * D-CSM-5). The search NEVER waits for it: only the detail does
+ * (REQ-CSM-3 C-2).
+ *
+ * @param {number} [timeoutMs]
+ * @returns {Promise<boolean>} `true` when the index is populated.
+ */
+async function ensureLibraryIndexReady(timeoutMs = LIBRARY_READY_TIMEOUT_MS) {
+  if (tracked.size > 0) return true;
+  // El snapshot ya llegó y la biblioteca está vacía: el índice es
+  // autoritativo y esperar no aportaría nada.
+  if (librarySnapshotReceived) return false;
+
+  const limit =
+    typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? timeoutMs
+      : LIBRARY_READY_TIMEOUT_MS;
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer = null;
+    const finish = (ready) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null) clearTimeout(timer);
+      libraryIndexWaiters = libraryIndexWaiters.filter((waiter) => waiter !== finish);
+      resolve(ready);
+    };
+    timer = setTimeout(() => finish(false), limit);
+    libraryIndexWaiters.push(finish);
+  });
+}
+
+/**
+ * Releases the waiters of the library index barrier once `tracked` has
+ * been rebuilt (REQ-CSM-2, contrato R2a).
+ */
+function notifyLibraryIndexReady() {
+  if (libraryIndexWaiters.length === 0) return;
+  const waiters = libraryIndexWaiters;
+  libraryIndexWaiters = [];
+  const ready = tracked.size > 0;
+  for (const waiter of waiters) waiter(ready);
+}
+
+/**
+ * Signature of the personal data of the library index (REQ-CSM-9): it
+ * changes only when a card could look different.
+ *
+ * @returns {string}
+ */
+function libraryIndexSignature() {
+  const parts = [];
+  for (const [key, entry] of tracked) {
+    const source = /** @type {Record<string, unknown>} */ (entry || {});
+    parts.push(
+      [
+        key,
+        String(source.status ?? ''),
+        source.isFavorite === true ? '1' : '0',
+        String(source.userRating ?? ''),
+        String(source.playtimeMinutes ?? ''),
+      ].join('|')
+    );
+  }
+  return parts.sort().join(';');
+}
+
+/**
+ * Repaints the visible catalog cards with the merge of the library
+ * index when the snapshot arrives late (REQ-CSM-9).
+ *
+ * The documents already painted are reused: NO new request is made. The
+ * repaint is skipped when nothing was painted yet or when the personal
+ * data of the index did not change (no loops).
+ */
+function refreshCatalogCards() {
+  if (activeTab !== 'catalog') return;
+  const hasDocs =
+    catalogSearchDocs.length > 0 ||
+    catalogSectionDocs.popular.length > 0 ||
+    catalogSectionDocs.topRated.length > 0 ||
+    catalogSectionDocs.recent.length > 0;
+  if (!hasDocs) return;
+  const signature = libraryIndexSignature();
+  if (signature === catalogIndexSignature) return;
+
+  if (catalogSearchDocs.length > 0 && els.catalogGrid) {
+    renderGameGrid(els.catalogGrid, catalogSearchDocs, 'catalog');
+  }
+  if (catalogSectionDocs.popular.length > 0 && els.catalogPopular) {
+    renderGameGrid(els.catalogPopular, catalogSectionDocs.popular, 'catalog');
+  }
+  if (catalogSectionDocs.topRated.length > 0 && els.catalogTopRated) {
+    renderGameGrid(els.catalogTopRated, catalogSectionDocs.topRated, 'catalog');
+  }
+  if (catalogSectionDocs.recent.length > 0 && els.catalogRecent) {
+    renderGameGrid(els.catalogRecent, catalogSectionDocs.recent, 'catalog');
+  }
+  refreshCatalogAddButtons(els.root);
+}
+
+/* ------------------------------------------------------------------ */
 /* Repository subscriptions                                           */
 /* ------------------------------------------------------------------ */
 
@@ -5015,11 +5425,18 @@ function handleGames(snapshot) {
     const key = rawgKey(game);
     if (key !== '') tracked.set(key, game);
   }
+  librarySnapshotReceived = true;
+  // La barrera del índice se resuelve con el `tracked` ya reconstruido
+  // (REQ-CSM-2, contrato R2a).
+  notifyLibraryIndexReady();
   renderStats(computeGamesStats(games));
   rebuildGenreFilter();
   renderCollections(collections);
   if (activeTab === 'library') renderLibrary();
-  refreshCatalogAddButtons();
+  refreshCatalogAddButtons(els.root);
+  // REQ-CSM-9: las tarjetas del catálogo se repintan con la fusión
+  // cuando el snapshot llega tarde (sin ninguna petición nueva).
+  refreshCatalogCards();
   // La ficha abierta se repinta con los datos del snapshot.
   refreshOpenDetail();
 }
@@ -5090,6 +5507,13 @@ export function mountGames() {
   cleanups = [];
   tracked = new Map();
   games = [];
+  // Estado de la barrera del índice y del repintado tardío (REQ-CSM-2,
+  // REQ-CSM-9).
+  librarySnapshotReceived = false;
+  libraryIndexWaiters = [];
+  catalogSectionDocs = { popular: [], topRated: [], recent: [] };
+  catalogSearchDocs = [];
+  catalogIndexSignature = null;
   collections = [];
   libraryFilters = { ...DEFAULT_LIBRARY_FILTERS };
   activeTab = 'catalog';
