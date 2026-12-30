@@ -123,6 +123,29 @@ import {
  */
 
 /**
+ * Artist of the search of the concert form (REQ-EFX-01).
+ *
+ * @typedef {Object} ArtistSearchItem
+ * @property {string} id Stable id (Discogs id or derived slug).
+ * @property {string} name
+ * @property {string|null} thumbUrl
+ */
+
+/**
+ * State of the artist search (UI-EFX-01, REQ-EFX-02).
+ *
+ * Exactly one phase is visible at a time: the feedback container shows
+ * the loading text, the empty text, the error message with its «Reintentar»
+ * button or the list of results.
+ *
+ * @typedef {{ phase: "idle" }
+ *   | { phase: "loading"; query: string }
+ *   | { phase: "empty"; query: string }
+ *   | { phase: "error"; query: string; error: string; message: string }
+ *   | { phase: "results"; query: string; artists: ArtistSearchItem[] }} ArtistSearchState
+ */
+
+/**
  * @typedef {Object} ExperienceDraft
  * @property {string} categoryId
  * @property {"travel"|"concert"|"general"} modalType
@@ -341,6 +364,9 @@ const MESSAGES = Object.freeze({
   artistManualButton: "Añadir artista",
   artistManualRequired: "Escribe el nombre del artista.",
   artistEmpty: "No hay artistas que coincidan con la búsqueda.",
+  artistSearching: "Buscando…",
+  artistRetry: "Reintentar",
+  artistSearchError: "No se pudo buscar el artista. Inténtalo de nuevo.",
   artistChipRemove: "Quitar",
   artistAdded: "Artista añadido.",
   artistRemoved: "Artista eliminado.",
@@ -400,6 +426,11 @@ const MESSAGES = Object.freeze({
   rouletteStatusError:
     "No se pudo marcar la experiencia como realizada.",
   rouletteSpinning: "Girando…",
+
+  // Migration notice (UI-EFX-02, REQ-EFX-04, AC-EFX-09).
+  migrationFailed:
+    "No se pudieron importar tus datos guardados. El resto de la pestaña sigue funcionando.",
+  migrationNoticeDismiss: "Cerrar aviso",
 });
 
 /* ------------------------------------------------------------------ */
@@ -423,6 +454,28 @@ let artistScope = [];
 
 /** @type {Array<() => void>} */
 let artistChipScope = [];
+
+/**
+ * Listeners of the migration notice. They are not disposed on unmount:
+ * the notice lives in the section and must stay dismissable (UI-EFX-02).
+ * @type {Array<() => void>}
+ */
+let migrationScope = [];
+
+/**
+ * Current state of the artist search (UI-EFX-01, REQ-EFX-02).
+ * @type {ArtistSearchState}
+ */
+let artistSearchState = { phase: "idle" };
+
+/** Last query of the artist search (the «Reintentar» button reuses it). */
+let lastArtistQuery = "";
+
+/**
+ * `true` when the notice of the migration was dismissed: it never
+ * reappears in the same session (UI-EFX-02, AC-EFX-09).
+ */
+let migrationNoticeDismissed = false;
 
 /** @type {Array<() => void>} */
 let categoryScope = [];
@@ -1153,13 +1206,118 @@ function showStatus(message) {
 }
 
 /**
+ * Inserts a node inside a parent with feature detection.
+ *
+ * The DOM of the tests does not implement every method, so the insertion
+ * degrades gracefully and never throws (UI-EFX-02).
+ * @param {Node|null} parent
+ * @param {Node} node
+ * @param {Node|null} [reference]
+ * @returns {boolean} `true` when the node was inserted
+ */
+function insertNode(parent, node, reference = null) {
+  if (!parent) return false;
+
+  if (typeof parent.insertBefore === "function") {
+    parent.insertBefore(node, reference);
+    return true;
+  }
+  if (typeof parent.appendChild === "function") {
+    parent.appendChild(node);
+    return true;
+  }
+  if (reference) {
+    const sibling = /** @type {{before?: (node: Node) => void}} */ (reference);
+    if (typeof sibling.before === "function") {
+      sibling.before(node);
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Creates the notice of a failed migration inside the section
+ * (UI-EFX-02, REQ-EFX-04).
+ *
+ * The notice is not blocking: the tab stays fully operable and the
+ * dismiss control hides it for the rest of the session.
+ * @returns {HTMLElement|null}
+ */
+function ensureMigrationNotice() {
+  const existing = byId("experiences-migration-notice");
+  if (existing) return existing;
+
+  const root = els.root || byId("experiences-section");
+  if (!root) return null;
+
+  const notice = document.createElement("div");
+  notice.id = "experiences-migration-notice";
+  notice.className = "experiences-message experiences-message--error";
+  notice.setAttribute("role", "alert");
+  notice.hidden = true;
+
+  const text = document.createElement("span");
+  text.id = "experiences-migration-notice-text";
+  text.textContent = MESSAGES.migrationFailed;
+  notice.appendChild(text);
+
+  const dismiss = createButton(
+    "experiences-migration-notice-dismiss",
+    MESSAGES.migrationNoticeDismiss,
+    "btn btn--secondary"
+  );
+  dismiss.dataset.experienceMigrationDismiss = "true";
+  on(
+    dismiss,
+    "click",
+    () => {
+      // Once dismissed the notice never reappears in the same session
+      // (UI-EFX-02, AC-EFX-09).
+      migrationNoticeDismissed = true;
+      notice.hidden = true;
+    },
+    migrationScope
+  );
+  notice.appendChild(dismiss);
+
+  const header =
+    typeof root.querySelector === "function" ? root.querySelector("header") : null;
+  if (header && header.parentNode === root) {
+    insertNode(root, notice, header.nextSibling);
+  } else {
+    insertNode(root, notice, root.firstChild);
+  }
+
+  return notice;
+}
+
+/**
+ * Shows the notice of a failed migration (UI-EFX-02, AC-EFX-09).
+ *
+ * The notice is its own surface: it never reuses the feedback container
+ * of the artist search, whose states belong to the artist lookup.
+ */
+function showMigrationNotice() {
+  if (migrationNoticeDismissed) return;
+
+  const notice = ensureMigrationNotice();
+  if (!notice) return;
+
+  const text = byId("experiences-migration-notice-text");
+  if (text) text.textContent = MESSAGES.migrationFailed;
+  notice.hidden = false;
+}
+
+/**
  * Seeds the categories and migrates the legacy documents before the
  * first read (REQ-E01, ALG-E03, ALG-E10, D-E11).
  *
  * The seed is idempotent (a second entry performs zero writes) and the
  * migration is idempotent and non destructive. A failure of the
  * migration never blocks the list: the normalization already derives
- * the legacy fields (ALG-E01).
+ * the legacy fields (ALG-E01). The failure is logged and surfaced in a
+ * non blocking notice (REQ-EFX-04, UI-EFX-02, AC-EFX-09).
  * @returns {Promise<void>}
  */
 async function bootstrap() {
@@ -1177,6 +1335,8 @@ async function bootstrap() {
     await migrateLegacyExperiences();
   } catch (error) {
     // The migration is a repair: its failure never blocks the list.
+    console.error("No se pudieron migrar las experiencias heredadas.", error);
+    showMigrationNotice();
     if (token !== viewToken) return;
   }
   if (token !== viewToken) return;
@@ -2432,10 +2592,45 @@ function buildConcertFields(container) {
   });
   container.appendChild(createField(MESSAGES.artistSearchLabel, search));
 
+  // Feedback container of the artist search (UI-EFX-01): exactly one of
+  // loading / empty / error / results is shown at a time.
+  const feedback = document.createElement("div");
+  feedback.id = "experience-artist-feedback";
+  feedback.className = "experiences-hint";
+  feedback.setAttribute("role", "status");
+  feedback.setAttribute("aria-live", "polite");
+
+  const feedbackMessage = document.createElement("p");
+  feedbackMessage.id = "experience-artist-feedback-message";
+  feedbackMessage.className = "experiences-hint";
+  feedbackMessage.hidden = true;
+  feedback.appendChild(feedbackMessage);
+
+  const retry = createButton(
+    "experience-artist-retry",
+    MESSAGES.artistRetry,
+    "btn btn--secondary"
+  );
+  retry.hidden = true;
+  retry.dataset.experienceArtistRetry = "true";
+  on(
+    retry,
+    "click",
+    () => {
+      // The retry reuses the last query without reloading the page
+      // (NFR-EFX-01).
+      void runArtistSearch(lastArtistQuery);
+    },
+    formScope
+  );
+  feedback.appendChild(retry);
+
   const suggestions = document.createElement("ul");
   suggestions.id = "experience-artist-suggestions";
   suggestions.className = "experiences-category-list";
-  container.appendChild(suggestions);
+  feedback.appendChild(suggestions);
+
+  container.appendChild(feedback);
 
   const manual = createInput({
     id: "experience-artist-manual",
@@ -3050,43 +3245,161 @@ function applyCitySuggestion(suggestion) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Artist search (REQ-E04, ALG-E03, AC-E05)                            */
+/* Artist search (REQ-E04, ALG-E03, AC-E05, REQ-EFX-02, UI-EFX-01)      */
 /* ------------------------------------------------------------------ */
 
 /**
  * Schedules the debounced artist search.
+ *
+ * The debounce is created lazily when it does not exist yet, so the
+ * scheduling is never a silent no-op (REQ-EFX-03, ALG-EFX-03,
+ * AC-EFX-07). The delay is the one already declared in the view
+ * (`LOOKUP_DEBOUNCE_MS`), so the window of the debounce does not change
+ * and two consecutive calls still run a single search (AC-EFX-08).
  */
 function scheduleArtistSearch() {
-  if (!debouncedArtistSearch) return;
+  if (debouncedArtistSearch === null) {
+    debouncedArtistSearch = debounce(() => {
+      void runArtistSearch();
+    }, LOOKUP_DEBOUNCE_MS);
+  }
   debouncedArtistSearch();
 }
 
 /**
- * Searches artists over the Discogs proxy and paints the suggestions.
+ * Searches artists over the Discogs proxy and paints the state of the
+ * search.
  *
- * The API client never rejects: a failure returns an empty list and the
- * manual artist stays available (ALG-E03, AC-E05).
+ * Explicit state machine (UI-EFX-01, REQ-EFX-02, ALG-EFX-02):
+ *
+ * 1. `setArtistSearchLoading(true)` paints the `loading` phase.
+ * 2. The client resolves a discriminated result: `ok: true` paints
+ *    `results` or `empty`; `ok: false` paints `error` with its message.
+ * 3. An unexpected rejection paints `error` with the `NETWORK` code
+ *    (the client promises never to throw, but the view never assumes it:
+ *    AC-EFX-12).
+ * 4. The `finally` block always releases the controls (AC-EFX-04).
+ *
+ * @param {string} [queryOverride] Query to reuse (the «Reintentar» button).
  * @returns {Promise<void>}
  */
-async function runArtistSearch() {
-  const query = trimmedText(draft.artistSearch);
+async function runArtistSearch(queryOverride = "") {
+  const query =
+    queryOverride !== "" ? queryOverride : trimmedText(draft.artistSearch);
+  const token = ++artistToken;
+
   if (query.length < MIN_QUERY_LENGTH) {
-    renderArtistSuggestions([]);
+    artistSearchState = { phase: "idle" };
+    setArtistSearchLoading(false);
+    renderArtistSearchState();
     return;
   }
 
-  const token = ++artistToken;
+  lastArtistQuery = query;
+  artistSearchState = { phase: "loading", query };
+  setArtistSearchLoading(true);
+  renderArtistSearchState();
 
-  const suggestions = await searchArtists(query);
-  if (token !== artistToken) return;
-  renderArtistSuggestions(Array.isArray(suggestions) ? suggestions : []);
+  try {
+    const result = await searchArtists(query);
+    if (token !== artistToken) return;
+
+    if (result && result.ok === true) {
+      const artists = Array.isArray(result.artists) ? result.artists : [];
+      artistSearchState =
+        artists.length === 0
+          ? { phase: "empty", query }
+          : { phase: "results", query, artists };
+    } else {
+      const error =
+        result && typeof result.error === "string" ? result.error : "NETWORK";
+      const message =
+        result && typeof result.message === "string" && result.message !== ""
+          ? result.message
+          : MESSAGES.artistSearchError;
+      artistSearchState = { phase: "error", query, error, message };
+    }
+    renderArtistSearchState();
+  } catch {
+    // Defensive path: the client never throws (D-EFX-01), but the view
+    // never assumes it (AC-EFX-12).
+    if (token !== artistToken) return;
+    artistSearchState = {
+      phase: "error",
+      query,
+      error: "NETWORK",
+      message: MESSAGES.artistSearchError,
+    };
+    renderArtistSearchState();
+  } finally {
+    // The controls are always released, exactly once and unconditionally
+    // (ALG-EFX-02, AC-EFX-04).
+    if (token === artistToken) setArtistSearchLoading(false);
+  }
+}
+
+/**
+ * Enables or disables the controls of the artist search (UI-EFX-01).
+ *
+ * While the search runs the input and the button are disabled and busy;
+ * in every other phase the input stays editable (NFR-EFX-01).
+ * @param {boolean} loading
+ */
+function setArtistSearchLoading(loading) {
+  const controls = [
+    byId("experience-artist-search"),
+    byId("experience-artist-add"),
+    byId("experience-artist-retry"),
+  ];
+
+  for (const control of controls) {
+    if (!control) continue;
+    control.disabled = loading;
+    if (loading) {
+      control.setAttribute("aria-busy", "true");
+    } else {
+      control.removeAttribute("aria-busy");
+    }
+  }
+}
+
+/**
+ * Paints the current state of the artist search (UI-EFX-01).
+ *
+ * The feedback container shows exactly one state: the loading text, the
+ * empty text, the error message with its «Reintentar» button or the list
+ * of results. The error never shows the empty message (AC-EFX-05).
+ */
+function renderArtistSearchState() {
+  const state = artistSearchState;
+  const feedback = byId("experience-artist-feedback");
+  const message = byId("experience-artist-feedback-message");
+  const retry = byId("experience-artist-retry");
+
+  let text = "";
+  if (state.phase === "loading") {
+    text = MESSAGES.artistSearching;
+  } else if (state.phase === "empty") {
+    text = MESSAGES.artistEmpty;
+  } else if (state.phase === "error") {
+    text = state.message;
+  }
+
+  if (message) {
+    message.textContent = text;
+    message.hidden = text === "";
+  }
+  if (retry) retry.hidden = state.phase !== "error";
+  if (feedback) feedback.dataset.phase = state.phase;
+
+  renderArtistSuggestions(state.phase === "results" ? state.artists : []);
 }
 
 /**
  * Paints the suggestions of the artist search.
- * @param {Array<Record<string, unknown>>} suggestions
+ * @param {Array<ArtistSearchItem>} artists
  */
-function renderArtistSuggestions(suggestions) {
+function renderArtistSuggestions(artists) {
   const list = byId("experience-artist-suggestions");
   if (!list) return;
 
@@ -3094,21 +3407,11 @@ function renderArtistSuggestions(suggestions) {
   artistScope = [];
   clearNode(list);
 
-  if (suggestions.length === 0) {
-    const query = trimmedText(draft.artistSearch);
-    if (query.length >= MIN_QUERY_LENGTH) {
-      list.appendChild(
-        createTextElement("li", MESSAGES.artistEmpty, "experiences-hint")
-      );
-    }
-    return;
-  }
-
-  for (const suggestion of suggestions) {
+  for (const artist of artists) {
     const item = document.createElement("li");
     const button = createButton(
       "",
-      trimmedText(suggestion.name),
+      trimmedText(artist.name),
       "btn btn--secondary"
     );
     button.removeAttribute("id");
@@ -3117,10 +3420,10 @@ function renderArtistSuggestions(suggestions) {
       "click",
       () => {
         addArtist({
-          id: suggestion.id === undefined ? null : suggestion.id,
-          name: trimmedText(suggestion.name),
-          source: suggestion.source === "discogs" ? "discogs" : "manual",
-          imageUrl: suggestion.imageUrl || null,
+          id: artist.id === undefined ? null : artist.id,
+          name: trimmedText(artist.name),
+          source: "discogs",
+          imageUrl: artist.thumbUrl || null,
         });
       },
       artistScope
@@ -4480,6 +4783,10 @@ export function mountExperiences() {
   flagQuery = "";
   flagFilter = "all";
 
+  // The artist search starts idle on every mount (UI-EFX-01).
+  artistSearchState = { phase: "idle" };
+  lastArtistQuery = "";
+
   // The roulette starts clean on every mount: no pending spin and no
   // stale result (UI-E09). A spin started before the remount is
   // cancelled: its timer never survives the new mount (UI-E09, AC-E12).
@@ -4525,6 +4832,11 @@ export function mountExperiences() {
   activateTab("list");
   renderCategoryOptions();
   render();
+
+  // The notice of a failed migration lives in the section: it is created
+  // on every mount and it only reappears when it was not dismissed
+  // (UI-EFX-02).
+  ensureMigrationNotice();
 
   // The seed of the categories and the legacy migration run before the
   // first read (REQ-E01, ALG-E03, ALG-E10).
@@ -4609,6 +4921,10 @@ export function unmountExperiences() {
   originalExperience = null;
   draft = createDraft();
   manualCityVisible = false;
+
+  // The artist search does not leave a loading state behind (UI-EFX-01).
+  artistSearchState = { phase: "idle" };
+  lastArtistQuery = "";
 
   // The roulette starts clean on the next mount: no pending spin and
   // no stale result (UI-E09).

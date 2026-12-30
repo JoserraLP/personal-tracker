@@ -1782,4 +1782,43 @@ T03=#355, T04=#356, T05=#357, T06=#358, T07=#359. Etiqueta `ready`: #353,
   exports. No bloqueantes anotados: resolver sin try/catch en series/vinyls,
   `catalogCardUpdaters` sin limpiar en unmount, duplicación de formato de
   rating en books.
-- Commit en `dev`; sin `git push` (pendiente de confirmación del usuario).
+- Commit `6aa0595` en `dev` (13 ficheros, +3146/−167); issues #353-#359
+  cerradas; sin `git push` (pendiente de confirmación del usuario). Sin
+  commitear, por estar fuera del alcance de las tareas: los cambios locales
+  preexistentes en `proposal.md` y `specs-delta.md` del delta (rev. 2).
+
+## Cambio «fix-experiences-vinyls-artists» (búsqueda de artistas sin silencio) — delta aprobado
+
+Fuente de verdad:
+`openspec/changes/fix-experiences-vinyls-artists/specs-delta.md` (namespace
+`EFX`; REQ-EFX-01..06, ALG-EFX-01..03, UI-EFX-01..02, SEC-EFX-01..02,
+NFR-EFX-01..03, AC-EFX-01..12, D-EFX-01). Agrupado por fichero, un solo
+propietario por fichero. Specs citadas por ID
+(`rg "REQ-EFX-01" openspec/changes/fix-experiences-vinyls-artists/`).
+Fuera de alcance: `experiencesRepository.js`, `experiencesState.js`,
+`firestore.rules` (solo lectura, AC-EFX-10) y `index.html` (CSP ya correcto);
+no se crea ningún listado de vinilos en experiences (AC-EFX-11).
+Ejecución de suites: `node --test --experimental-test-module-mocks
+"tests/**/*.test.mjs"` (glob, incompatibilidad Windows/Node 24).
+
+| Task | Owner | Files | Spec refs | Depends | Done when (resumen BDD) | Status |
+|---|---|---|---|---|---|---|
+| T-EFX-01 | dev-frontend | `js/experiences/experiencesApiClient.js` | REQ-EFX-01, D-EFX-01, ALG-EFX-01, AC-EFX-01..03 | — | `searchArtists()` sin `catch { return []; }`: resultado discriminado `{ok:true, artists}` / `{ok:false, error, message}` con `NOT_CONFIGURED`/`NETWORK`/`HTTP_401/403/404/429`/`PARSE`, status desconocido ⇒ `NETWORK`; mensaje es-ES accionable sin detalles técnicos; query < 2 ⇒ `{ok:true, artists:[]}` sin red; la vista (único consumidor) se adapta en T-EFX-02 | done (issue #360; `ARTIST_SEARCH_ERROR_CODES` + `artistSearchErrorMessage`/`artistSearchHttpErrorCode`/`requestArtistPayload` con timeout 10 s; `node --check` OK; grep: únicos referencias a `vinyls` en `js/experiences/` son el import de `isDiscogsConfigured`/`discogsBaseUrl`) |
+| T-EFX-02 | dev-frontend | `js/experiences/experiencesView.js` | REQ-EFX-02..04, UI-EFX-01..02, ALG-EFX-02..03, AC-EFX-04..09, AC-EFX-12, NFR-EFX-01..02 | T-EFX-01 | `runArtistSearch()` con máquina `loading/empty/error/results`, `try/catch/finally` con `setLoading(false)` incondicional y catch defensivo ⇒ `error:"NETWORK"`; contenedor único `role="status"` `aria-live="polite"` con exactamente un estado y botón Reintentar que reusa la última query; `scheduleArtistSearch()` con guarda perezosa de `debouncedArtistSearch` (sin no-op silencioso) y dedupe de ventana; `bootstrap()` surfacea el fallo de migración en `#experiences-migration-notice` (`role="alert"`, `MESSAGES.migrationFailed`), no bloqueante, descartable y sin reaparecer en la sesión, con log en consola | done (issue #361; `#experience-artist-feedback` con retry, `setArtistSearchLoading`/`renderArtistSearchState`, guarda perezosa con `LOOKUP_DEBOUNCE_MS`, `ensureMigrationNotice` con inserción defensiva `insertNode()`; `node --check` OK; `experiencesView.test.mjs` 11/11) |
+| T-EFX-03 | dev-frontend | `js/vinyls/vinylsApiClient.js` (solo evaluación) | REQ-EFX-06, SEC-EFX-02, AC-EFX-11, NFR-EFX-03 | T-EFX-01 | Evaluación sin cambio por defecto: `isDiscogsConfigured()`/`discogsBaseUrl()` siguen exportados y sin cambios de contrato; grep confirma que `searchVinyls`/`fetchDiscogsRelease` no cambian de consumidores y que las únicas ocurrencias de `vinyls` en `js/experiences/` son esos imports (cero listados/catálogos de vinilos) | done (issue #362; sin cambio de fichero — `discogsBaseUrl()` :82 e `isDiscogsConfigured()` :88 intactos, diff vacío; consumidores sin cambios: `vinylsView.js:2272`, `vinylsRepository.js:2305`, `wishlistSearch.js:247`) |
+| T-EFX-04 | qa-engineer | `tests/experiences/` | AC-EFX-01..09, AC-EFX-12, REQ-EFX-01..04 | T-EFX-02, T-EFX-03 | Suite nueva sin red (proxy Discogs mockeado): éxito ⇒ `ok:true` + lista renderizada; vacío real ⇒ `MESSAGES.artistEmpty` sin banner; error de proxy 500/timeout ⇒ `phase:"error"` visible con Reintentar, nunca «sin resultados»; no-bloqueo ⇒ input/botón reactivan exactamente una vez vía `finally`; guarda de debounce con `null` y dedupe; rechazo de migración ⇒ `#experiences-migration-notice` visible, descartable, pestaña operable; ruta defensiva (cliente lanza) ⇒ `phase:"error"` sin excepción sin capturar | done (issue #363; `ac-efx-artist-search.test.mjs` + `ac-efx-artist-search-view.test.mjs` nuevos, 4 tests AC-E05 de `experiencesApiClient.test.mjs` migrados al contrato discriminado; suite `tests/experiences/` 100/100 en verde, 0 rondas de fix) |
+| T-EFX-05 | code-reviewer | (solo lectura) `openspec/changes/fix-experiences-vinyls-artists/*` + diffs T-EFX-01..04 | REQ-EFX-01..06, AC-EFX-01..12, UI-EFX-01..02, SEC-EFX-01..02, NFR-EFX-01..03 | T-EFX-04 | Auditoría única y final limitada a defectos CRITICAL/MAJOR (ambigüedad, criterios no testables, violación de alcance, fuga del `catch { return [] }` silencioso); sin issues nuevos | done (spec validada y aprobada por el usuario el 30/12/2026; auditoría única APPROVED sin rondas de fix (contrato, `finally` con liberación única token-guarded, guarda perezosa sin valores mágicos, migración no bloqueante, cero fuga de catch silencioso; cobertura AC-EFX-01..09/12 con aserciones reales; diff acotado a los 2 ficheros del delta + tests + tablas tasks; LOW/INFO no bloqueantes anotados) |
+
+### Estado (fix-experiences-vinyls-artists)
+
+- Delta completado (30/12/2026): T-EFX-01..T-EFX-05 `done` en las dos tablas;
+  issues #360-#364 creadas y cerradas (mapa: T-EFX-01=#360, T-EFX-02=#361,
+  T-EFX-03=#362, T-EFX-04=#363, T-EFX-05=#364). Owners ejecutados: dev-frontend
+  (T-EFX-01..03, un escritor por fichero) y qa-engineer (T-EFX-04).
+- Batería completa 792/792 en verde (`node --test
+  --experimental-test-module-mocks "tests/**/*.test.mjs"`), 0 skip;
+  suite `tests/experiences/` 100/100 (incl. los 4 tests AC-E05 migrados al
+  contrato discriminado y las suites nuevas `ac-efx-artist-search{,-view}`).
+- Auditoría única T-EFX-05: APPROVED sin rondas de fix. Zero-touch verificado
+  con `git status`: sin cambios en `firestore.rules`, `index.html`,
+  `js/vinyls/*`, `experiencesRepository.js` ni `experiencesState.js`.

@@ -12,8 +12,10 @@
 // from js/vinyls/vinylsApiClient.js without modifying that library
 // (D-E07, Q-E01). City lookups raise a typed GEOCODING_UNAVAILABLE error
 // so the view can offer the manual fallback (ALG-E02, REQ-E03), while
-// artist lookups degrade to an empty list so the manual artist entry
-// stays available (ALG-E03, REQ-E04).
+// artist lookups return a discriminated result: a real failure (proxy,
+// network or parsing) is never reported as an empty list, so the view can
+// paint an explicit error state (ALG-E03, REQ-E04, REQ-EFX-01, ALG-EFX-01,
+// D-EFX-01).
 // =============================================================
 
 import {
@@ -24,6 +26,7 @@ import {
 const GEOCODING_SEARCH_URL =
   "https://geocoding-api.open-meteo.com/v1/search";
 const REQUEST_TIMEOUT_MS = 8000;
+const ARTIST_REQUEST_TIMEOUT_MS = 10000;
 const MIN_QUERY_LENGTH = 2;
 const CITY_RESULT_LIMIT = 6;
 const ARTIST_RESULT_LIMIT = 8;
@@ -256,7 +259,7 @@ export function toTravelData(suggestion, transport = null) {
 }
 
 // -------------------------------------------------------------
-// Artists (API-E02, ALG-E03, REQ-E04)
+// Artists (API-E02, ALG-E03, REQ-E04, REQ-EFX-01, ALG-EFX-01)
 // -------------------------------------------------------------
 
 /**
@@ -268,12 +271,167 @@ export function toTravelData(suggestion, transport = null) {
  */
 
 /**
- * Maps a Discogs payload into artist suggestions: only `type === "artist"`
- * records, deduplicated by id and capped to eight entries (ALG-E03).
- * @param {unknown} payload
- * @returns {ArtistSuggestion[]}
+ * Error codes of the experiences artist search (REQ-EFX-01, ALG-EFX-01).
+ *
+ * - `NOT_CONFIGURED`: no proxy configured, no request was performed.
+ * - `NETWORK`: transport failure, timeout or any unlisted HTTP status.
+ * - `HTTP_401`/`HTTP_403`/`HTTP_404`/`HTTP_429`: mapped HTTP statuses.
+ * - `PARSE`: the body is not JSON or carries no `results` payload.
+ *
+ * @typedef {"NOT_CONFIGURED"|"NETWORK"|"HTTP_401"|"HTTP_403"|"HTTP_404"|"HTTP_429"|"PARSE"} ArtistSearchErrorCode
  */
-function normalizeArtistSuggestions(payload) {
+
+/**
+ * Normalized artist of the experiences artist search.
+ *
+ * @typedef {object} ArtistSearchItem
+ * @property {string} id Stable id: Discogs id or slug derived from the name
+ * @property {string} name
+ * @property {string|null} thumbUrl Small image, `null` when missing
+ */
+
+/**
+ * Discriminated result of `searchArtists()` (REQ-EFX-01, D-EFX-01).
+ *
+ * `ok: true` → results (possibly empty: a valid search without hits).
+ * `ok: false` → a real failure with a typed cause and an actionable es-ES
+ * message.
+ *
+ * @typedef {{ok: true, artists: ArtistSearchItem[]}|{ok: false, error: ArtistSearchErrorCode, message: string}} ArtistSearchResult
+ */
+
+/** Error codes of the experiences artist search (REQ-EFX-01). */
+export const ARTIST_SEARCH_ERROR_CODES = Object.freeze({
+  NOT_CONFIGURED: "NOT_CONFIGURED",
+  NETWORK: "NETWORK",
+  HTTP_401: "HTTP_401",
+  HTTP_403: "HTTP_403",
+  HTTP_404: "HTTP_404",
+  HTTP_429: "HTTP_429",
+  PARSE: "PARSE",
+});
+
+/**
+ * Actionable es-ES message for an artist search failure. No URLs and no
+ * technical details (NFR-EFX-02).
+ * @param {ArtistSearchErrorCode} code
+ * @returns {string}
+ */
+function artistSearchErrorMessage(code) {
+  switch (code) {
+    case "NOT_CONFIGURED":
+      return "La búsqueda de artistas no está disponible porque falta configurar el proxy de Discogs. Puedes escribir el nombre del artista a mano.";
+    case "HTTP_401":
+      return "No se pudo autenticar con el catálogo de artistas. Inténtalo de nuevo en unos minutos o escribe el artista a mano.";
+    case "HTTP_403":
+      return "El catálogo de artistas rechazó la consulta por permisos. Inténtalo de nuevo más tarde o escribe el artista a mano.";
+    case "HTTP_404":
+      return "No se encontró el catálogo de artistas solicitado. Inténtalo de nuevo o escribe el artista a mano.";
+    case "HTTP_429":
+      return "Se alcanzó el límite de consultas al catálogo de artistas. Espera unos minutos e inténtalo de nuevo.";
+    case "PARSE":
+      return "La respuesta del catálogo de artistas no es válida. Inténtalo de nuevo o escribe el artista a mano.";
+    default:
+      return "No se pudo conectar con el catálogo de artistas. Revisa tu conexión e inténtalo de nuevo; también puedes escribir el artista a mano.";
+  }
+}
+
+/**
+ * Maps an HTTP status into an artist search error code. Every status that
+ * is not explicitly listed (500, 502, 503…) collapses into `NETWORK`:
+ * there is no `HTTP_5XX` code (ALG-EFX-01).
+ * @param {number} status
+ * @returns {ArtistSearchErrorCode}
+ */
+function artistSearchHttpErrorCode(status) {
+  if (status === 401) return "HTTP_401";
+  if (status === 403) return "HTTP_403";
+  if (status === 404) return "HTTP_404";
+  if (status === 429) return "HTTP_429";
+  return "NETWORK";
+}
+
+/**
+ * Slug used as stable id when the payload has no Discogs id.
+ * @param {string} name
+ * @returns {string}
+ */
+function artistSlug(name) {
+  return name
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/gu, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, "-")
+    .replace(/^-+|-+$/gu, "");
+}
+
+/**
+ * Requests the Discogs payload of the artist search.
+ *
+ * - 10 s timeout with an AbortController (ALG-EFX-01).
+ * - Transport failures and timeouts become `NETWORK`.
+ * - 401/403/404/429 keep their own code; any other status becomes
+ *   `NETWORK`.
+ * - A non-JSON body or a payload without `results` becomes `PARSE`.
+ *
+ * @param {string} url
+ * @returns {Promise<{ok: true, payload: unknown}|{ok: false, error: ArtistSearchErrorCode}>}
+ */
+async function requestArtistPayload(url) {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(
+    () => controller.abort(),
+    ARTIST_REQUEST_TIMEOUT_MS
+  );
+
+  try {
+    let response;
+    try {
+      response = await fetch(url, {
+        method: "GET",
+        headers: { Accept: "application/json" },
+        signal: controller.signal,
+      });
+    } catch {
+      return { ok: false, error: "NETWORK" };
+    }
+
+    if (!isOkResponse(response)) {
+      return {
+        ok: false,
+        error: artistSearchHttpErrorCode(Number(response?.status)),
+      };
+    }
+
+    let payload;
+    try {
+      payload = await response.json();
+    } catch {
+      if (controller.signal.aborted) return { ok: false, error: "NETWORK" };
+      return { ok: false, error: "PARSE" };
+    }
+
+    if (!isPlainObject(payload) || !Array.isArray(payload.results)) {
+      return { ok: false, error: "PARSE" };
+    }
+
+    return { ok: true, payload };
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+/**
+ * Maps a Discogs payload into artist items: artist records only,
+ * deduplicated by id and capped to eight entries (ALG-E03, ALG-EFX-01).
+ *
+ * The id is the Discogs id or, when missing, a slug derived from the name,
+ * so it always stays stable (REQ-EFX-01).
+ *
+ * @param {unknown} payload
+ * @returns {ArtistSearchItem[]}
+ */
+function normalizeArtistSearchItems(payload) {
   if (!isPlainObject(payload) || !Array.isArray(payload.results)) return [];
 
   const seenIds = new Set();
@@ -282,22 +440,23 @@ function normalizeArtistSuggestions(payload) {
   for (const raw of payload.results) {
     if (artists.length >= ARTIST_RESULT_LIMIT) break;
     if (!isPlainObject(raw)) continue;
-    if (raw.type !== "artist") continue;
-
-    const id =
-      raw.id === undefined || raw.id === null ? null : String(raw.id);
-    if (id === null || id === "") continue;
-    if (seenIds.has(id)) continue;
+    if (raw.type !== undefined && raw.type !== "artist") continue;
 
     const name = asStringOrNull(raw.title);
     if (name === null) continue;
+
+    const rawId =
+      raw.id === undefined || raw.id === null ? "" : String(raw.id).trim();
+    const id = rawId === "" ? artistSlug(name) : rawId;
+    if (id === "") continue;
+    if (seenIds.has(id)) continue;
 
     seenIds.add(id);
     artists.push({
       id,
       name,
-      source: "discogs",
-      imageUrl: asStringOrNull(raw.thumb) ?? asStringOrNull(raw.cover_image),
+      thumbUrl:
+        asStringOrNull(raw.thumb) ?? asStringOrNull(raw.cover_image) ?? null,
     });
   }
 
@@ -307,34 +466,65 @@ function normalizeArtistSuggestions(payload) {
 /**
  * Artist search over the Discogs proxy of the unified Worker.
  *
- * Queries shorter than two characters and a missing proxy resolve to an
- * empty list without any network call. Any rejection, timeout or HTTP
- * error also resolves to an empty list so the view can offer the manual
- * artist entry (ALG-E03, API-E02, D-E07, AC-E05).
+ * The result is discriminated and never throws (REQ-EFX-01, D-EFX-01):
+ *
+ * - `ok: true` → `{ id, name, thumbUrl }` items (possibly empty).
+ * - `ok: false` → a typed cause (`NOT_CONFIGURED`, `NETWORK`, `HTTP_401`,
+ *   `HTTP_403`, `HTTP_404`, `HTTP_429`, `PARSE`) plus an actionable es-ES
+ *   message. A failure is never reported as an empty list.
+ *
+ * Queries shorter than two characters resolve to `{ ok: true, artists: [] }`
+ * without any network call (AC-EFX-03).
  *
  * @param {string} query
- * @returns {Promise<ArtistSuggestion[]>}
+ * @returns {Promise<ArtistSearchResult>}
  */
 export async function searchArtists(query) {
-  const cleaned = typeof query === "string" ? query.trim() : "";
-  if (cleaned.length < MIN_QUERY_LENGTH) return [];
-  if (!isDiscogsConfigured()) return [];
-
-  const baseUrl = discogsBaseUrl();
-  if (typeof baseUrl !== "string" || baseUrl.trim() === "") return [];
-
-  const url =
-    `${baseUrl}/database/search?type=artist&q=${encodeURIComponent(cleaned)}`;
-
-  let payload;
   try {
-    payload = await fetchJson(url);
-  } catch {
-    // ALG-E03: artist search failures never break the form.
-    return [];
-  }
+    const cleaned = typeof query === "string" ? query.trim() : "";
+    if (cleaned.length < MIN_QUERY_LENGTH) {
+      return { ok: true, artists: [] };
+    }
 
-  return normalizeArtistSuggestions(payload);
+    if (!isDiscogsConfigured()) {
+      return {
+        ok: false,
+        error: "NOT_CONFIGURED",
+        message: artistSearchErrorMessage("NOT_CONFIGURED"),
+      };
+    }
+
+    const baseUrl = discogsBaseUrl();
+    if (typeof baseUrl !== "string" || baseUrl.trim() === "") {
+      return {
+        ok: false,
+        error: "NOT_CONFIGURED",
+        message: artistSearchErrorMessage("NOT_CONFIGURED"),
+      };
+    }
+
+    const url =
+      `${baseUrl}/database/search?type=artist&q=${encodeURIComponent(cleaned)}`;
+
+    const outcome = await requestArtistPayload(url);
+    if (!outcome.ok) {
+      return {
+        ok: false,
+        error: outcome.error,
+        message: artistSearchErrorMessage(outcome.error),
+      };
+    }
+
+    return { ok: true, artists: normalizeArtistSearchItems(outcome.payload) };
+  } catch {
+    // D-EFX-01: the contract never throws; an unexpected defect is
+    // reported as a generic network failure.
+    return {
+      ok: false,
+      error: "NETWORK",
+      message: artistSearchErrorMessage("NETWORK"),
+    };
+  }
 }
 
 /**
