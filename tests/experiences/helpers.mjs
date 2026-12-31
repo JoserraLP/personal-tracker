@@ -60,10 +60,25 @@ export const auth = { currentUser: { uid: UID } };
 export const db = Object.freeze({ __fake: "firestore" });
 
 /**
- * Validates a document path and returns its owner uid. Anything that is
- * not `users/{uid}/…` — including the bare `users` path, where the uid
- * segment is `undefined` — is rejected so an owner-scope slip fails
- * loudly instead of leaking data between users (SEC-E03).
+ * Root collections stored FLAT (no `users/{uid}` segment) whose
+ * documents carry `ownerId` as a field (DB-CACHE-01, SEC-CACHE-01):
+ * `recent_artists/{artistId}`. Ownership there is enforced by the
+ * `where("ownerId","==",uid)` filter of every query and by the
+ * `ownerId` payload of every write, never by the path. All owners
+ * deliberately share ONE bucket, so a missing filter would surface
+ * foreign documents instead of hiding them (AC-REPO-01-a).
+ */
+const FLAT_ROOTS = new Set(["recent_artists"]);
+
+/** Bucket key shared by every flat root collection. */
+const FLAT_BUCKET = "__flat_roots__";
+
+/**
+ * Validates a document path and returns its bucket key. Anything that
+ * is not `users/{uid}/…` — including the bare `users` path, where the
+ * uid segment is `undefined` — is rejected so an owner-scope slip fails
+ * loudly instead of leaking data between users (SEC-E03). Flat root
+ * collections are the documented exception above.
  *
  * Read-only: it never creates a bucket, so it is safe to call while
  * staging a batch that may still be rejected.
@@ -73,6 +88,12 @@ export const db = Object.freeze({ __fake: "firestore" });
  */
 function uidOf(path) {
   const segments = path.split("/");
+  if (FLAT_ROOTS.has(segments[0])) {
+    if (segments.length > 2) {
+      throw new Error(`Flat collection documents take a single id: ${path}`);
+    }
+    return FLAT_BUCKET;
+  }
   if (segments[0] !== "users" || !segments[1]) {
     throw new Error(`Document path must live under users/{uid}: ${path}`);
   }
@@ -221,6 +242,17 @@ export function orderBy(field, direction = "asc") {
   return { kind: "orderBy", field, direction };
 }
 
+/**
+ * `limit(n)` for the recent-artists cache query (DB-CACHE-01,
+ * AC-REPO-01-a). Recorded with the rest of the constraints so a test
+ * can assert the exact server query the repository issued.
+ *
+ * @param {number} count
+ */
+export function limit(count) {
+  return { kind: "limit", count };
+}
+
 /** Unwraps timestamp sentinels so ordered comparisons stay sane. */
 function sortable(value) {
   if (
@@ -354,6 +386,14 @@ function collectionSnapshot(ref, constraints = []) {
     });
   }
 
+  // Firestore applies `limit` after the filters and the ordering.
+  const limits = constraints.filter(
+    (constraint) => constraint.kind === "limit"
+  );
+  if (limits.length > 0) {
+    results = results.slice(0, Math.min(...limits.map((entry) => entry.count)));
+  }
+
   const docs = results.map(({ id, path, data }) => ({
     id,
     path,
@@ -428,9 +468,23 @@ export async function addDoc(collectionRef, data) {
   return { id, path, ref: { kind: "doc", path, id } };
 }
 
-export async function setDoc(ref, data) {
-  storeFor(ref.path).set(ref.path, { ...data });
-  writes.push({ type: "set", path: ref.path });
+export async function setDoc(ref, data, options = {}) {
+  const merge = options !== null && options.merge === true;
+
+  if (merge) {
+    // Firestore `set(..., { merge: true })` patches the document
+    // instead of replacing it, so untouched fields survive (the
+    // `imageUrl` of a cached artist, AC-REPO-01-b).
+    const bucket = storeFor(ref.path);
+    const current = bucket.get(ref.path);
+    bucket.set(ref.path, { ...(current === undefined ? {} : current), ...data });
+  } else {
+    storeFor(ref.path).set(ref.path, { ...data });
+  }
+
+  writes.push(
+    merge ? { type: "set", path: ref.path, merge: true } : { type: "set", path: ref.path }
+  );
 }
 
 export async function updateDoc(ref, patch) {
@@ -510,6 +564,7 @@ export async function loadRepository() {
         query,
         where,
         orderBy,
+        limit,
         serverTimestamp,
         writeBatch,
       },
@@ -619,4 +674,57 @@ export function countCategoryDocs() {
 /** Number of documents directly under the current user's experiences. */
 export function countExperienceDocs() {
   return countUserDocs(currentUid(), "experiences");
+}
+
+// -------------------------------------------------------------
+// Flat root collections (DB-CACHE-01: `recent_artists/{artistId}`)
+// -------------------------------------------------------------
+
+/**
+ * Number of documents directly under a flat root collection such as
+ * `recent_artists`, across every owner — lets a test prove an upsert
+ * never duplicated a document (AC-REPO-01-b).
+ *
+ * @param {string} collectionName
+ */
+export function countRootDocs(collectionName) {
+  const bucket = stores.get(FLAT_BUCKET);
+  if (bucket === undefined) return 0;
+
+  const prefix = `${collectionName}/`;
+  let total = 0;
+  for (const path of bucket.keys()) {
+    if (!path.startsWith(prefix)) continue;
+    if (path.slice(prefix.length).includes("/")) continue;
+    total += 1;
+  }
+  return total;
+}
+
+/**
+ * Reads a flat root document straight from the store (no read traffic,
+ * no counters) so field-level assertions bypass the repository mapping.
+ *
+ * @param {string} collectionName
+ * @param {string} id
+ * @returns {Record<string, unknown>}
+ */
+export function getRootDoc(collectionName, id) {
+  const path = `${collectionName}/${id}`;
+  const bucket = stores.get(FLAT_BUCKET);
+  const data = bucket === undefined ? undefined : bucket.get(path);
+  if (data === undefined) {
+    throw new Error(`Root document not found in the store: ${path}`);
+  }
+  return { ...data };
+}
+
+/**
+ * @param {string} collectionName
+ * @param {string} id
+ * @returns {boolean}
+ */
+export function hasRootDoc(collectionName, id) {
+  const bucket = stores.get(FLAT_BUCKET);
+  return bucket !== undefined && bucket.has(`${collectionName}/${id}`);
 }

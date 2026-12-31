@@ -890,10 +890,15 @@ test("AC-DBQ01-2 - payload con sourceType 'podcast' rechazado", () => {
 });
 
 /* ================================================================== */
-/* AC-F2-Q1 - baseline de 31 match previos + quotes anidado           */
+/* AC-F2-Q1 - baseline de 32 match previos + quotes anidado           */
 /* ================================================================== */
 
-/** Baseline congelada de la especificacion (31 rutas resueltas, sin quotes). */
+/**
+ * Baseline congelada: las 31 rutas resueltas de la especificacion (sin
+ * quotes) + `recent_artists/{artistId}` (ruta plana raiz, ownerId como
+ * campo) que anade change experiences-deezer-artists-cache por encima de
+ * las 31 previas -> 32 rutas.
+ */
 const BASELINE = [
   "databases/{database}/documents",
   "databases/{database}/documents/allowedUsers/{allowedEmail}",
@@ -926,6 +931,7 @@ const BASELINE = [
   "users/{userId}/experiences/{itemId}",
   "users/{userId}/experience_categories/{categoryId}",
   "users/{userId}/notifications/{notifId}",
+  "databases/{database}/documents/recent_artists/{artistId}",
 ];
 
 /**
@@ -949,18 +955,24 @@ function specNotation(p) {
   return out;
 }
 
-test("AC-F2-Q1 - firestore.rules conserva la baseline de 31 match y anade quotes/{quoteId} anidado", () => {
+test("AC-F2-Q1 - firestore.rules conserva la baseline de 32 match y anade quotes/{quoteId} anidado", () => {
   const paths = extractMatchPaths(RULES).map(specNotation);
 
   // Exactamente la baseline (orden y contenido) + la nueva: nada eliminado,
-  // reordenado ni modificado.
+  // reordenado ni modificado. En firestore.rules el match anidado
+  // /quotes/{quoteId} se declara antes que la ruta plana
+  // /recent_artists/{artistId}, asi que quotes va justo antes que ella.
   assert.deepEqual(
     paths,
-    [...BASELINE, "users/{userId}/quotes/{quoteId}"],
+    [
+      ...BASELINE.slice(0, -1),
+      "users/{userId}/quotes/{quoteId}",
+      ...BASELINE.slice(-1),
+    ],
     "las rutas resueltas no coinciden con la baseline + quotes"
   );
-  assert.equal(BASELINE.length, 31, "la baseline congelada tiene 31 rutas");
-  assert.equal(paths.length, 32, "deben ser 31 previas + 1 nueva");
+  assert.equal(BASELINE.length, 32, "la baseline congelada tiene 32 rutas");
+  assert.equal(paths.length, 33, "deben ser 32 previas + 1 nueva");
 
   // La literal de linea es el match anidado, nunca la ruta resuelta.
   assert.ok(

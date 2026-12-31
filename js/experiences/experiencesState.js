@@ -19,6 +19,9 @@
 //     alimentan mapa, banderas y modal de país.
 //   - ALG-E09: `computeRoulettePool` y `pickRandomExperience` (con
 //     `random` inyectable) alimentan el Modo Ruleta.
+//   - ALG-NORM-01 / REQ-MATCH-01: `normalizeName` y
+//     `matchVinylsByArtistName` emparejan artista y vinilos en tiempo de
+//     lectura sin persistir `artistId` ni migrar datos.
 //   - D-E09: el dinero viaja como número en EUR; la vista lo formatea.
 //   - DB-E03: los documentos con campos nulos o parciales se toleran en
 //     lectura y nunca bloquean.
@@ -1072,4 +1075,89 @@ export function pickRandomExperience(pool, random = Math.random) {
   );
 
   return pool[index];
+}
+
+// -------------------------------------------------------------
+// ALG-NORM-01 / REQ-MATCH-01 — Emparejamiento por nombre
+// -------------------------------------------------------------
+
+/**
+ * Normaliza un nombre de artista para compararlo (ALG-NORM-01).
+ *
+ * 1) `trim`; 2) NFD y se quitan diacríticos (`/\p{Diacritic}/gu`);
+ * 3) `toLowerCase`; 4) se colapsan las secuencias de espacios internos
+ * a un solo espacio y se recorta el final. Los símbolos no se tocan:
+ * `"AC/DC"` ⇒ `"ac/dc"`; `"Man eskin"` ⇒ `"man eskin"`.
+ *
+ * @param {unknown} raw
+ * @returns {string}
+ */
+export function normalizeName(raw) {
+  const text = typeof raw === "string" ? raw : "";
+  return text
+    .trim()
+    .normalize("NFD")
+    .replace(/\p{Diacritic}/gu, "")
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Empareja vinilos con un artista por nombre normalizado (REQ-MATCH-01).
+ *
+ * Comparación pura en tiempo de lectura: `normalizeName(vinyl.artist)`
+ * frente a `normalizeName(artist.name)`. **No** escribe `artistId` en
+ * vinilos ni migra datos (AC-MATCH-01-d). Los vinilos sin campo
+ * `artist` o con `artist` vacío se omiten sin lanzar
+ * (AC-MATCH-01-c).
+ *
+ * `relatedExperiences` son las experiencias cuyo campo `vinylId`
+ * (vínculo obligatorio Experience<->Vinyl) referencia alguno de los
+ * vinilos emparejados.
+ *
+ * @param {{ name?: string }} artist
+ * @param {Array<Record<string, unknown>>} vinyls
+ * @param {Array<Record<string, unknown>>} experiences
+ * @returns {{
+ *   artist: { name?: string },
+ *   vinyls: Array<Record<string, unknown>>,
+ *   relatedExperiences: Array<Record<string, unknown>>
+ * }}
+ */
+export function matchVinylsByArtistName(artist, vinyls, experiences) {
+  const target = normalizeName(isPlainObject(artist) ? artist.name : "");
+  const vinylList = Array.isArray(vinyls) ? vinyls : [];
+  const experienceList = Array.isArray(experiences) ? experiences : [];
+
+  const matched = [];
+  const matchedIds = new Set();
+
+  if (target !== "") {
+    for (const vinyl of vinylList) {
+      if (!isPlainObject(vinyl)) continue;
+      const vinylArtist = normalizeName(vinyl.artist);
+      if (vinylArtist === "" || vinylArtist !== target) continue;
+      matched.push(vinyl);
+      const id = normalizeId(vinyl.id);
+      if (id !== "") matchedIds.add(id);
+    }
+  }
+
+  const relatedExperiences = [];
+  if (matchedIds.size > 0) {
+    for (const experience of experienceList) {
+      if (!isPlainObject(experience)) continue;
+      const vinylId = normalizeId(experience.vinylId);
+      if (vinylId !== "" && matchedIds.has(vinylId)) {
+        relatedExperiences.push(experience);
+      }
+    }
+  }
+
+  return {
+    artist,
+    vinyls: matched,
+    relatedExperiences,
+  };
 }

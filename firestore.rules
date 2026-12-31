@@ -452,5 +452,47 @@ service cloud.firestore {
         allow delete: if isAllowedUser() && isOwner(userId);
       }
     }
+
+    // Cache de artistas Deezer (change experiences-deezer-artists-cache;
+    // SEC-CACHE-01, DB-CACHE-01, AC-SEC-01-a..c): colección PLANA raíz
+    // recent_artists/{artistId} con ownerId como campo (no anidada bajo
+    // users/{userId}). Por eso el owner se resuelve desde el propio
+    // documento — solicitud literal de la spec: `if isOwner()` con ownerId
+    // de campo; el helper isOwner(userId) queda intacto porque está definido
+    // contra la ruta anidada, así que aquí se usa su equivalencia inline:
+    // request.auth.uid == resource.data.ownerId (read/delete) y
+    // request.auth.uid == request.resource.data.ownerId (create/update).
+    // `update` pasa OBLIGATORIAMENTE solo por la rama validada: si figurara
+    // en un primer allow sin validación, Firestore uniría ambas sentencias
+    // con OR y anularía la validación de campos (AC-SEC-01-c). Puramente
+    // aditivo: ningún match ni helper previo se modifica, relaja ni reordena.
+    // NOTE (patrón T-G14): publicación MANUAL — Firebase console → Firestore
+    // Database → Reglas. `firebase deploy --only firestore:rules --dry-run`
+    // exento (waived): sin proyecto activo; llaves balanceadas y sintaxis
+    // chequeada localmente.
+    match /recent_artists/{artistId} {
+      allow read, delete: if request.auth != null
+        && request.auth.uid == resource.data.ownerId;
+      // FIX AUDITORIA (ronda 1, CRITICAL): `update` exige ADEMAS que el doc
+      // PREEXISTENTE pertenezca al mismo owner (resource.data.ownerId ==
+      // request.auth.uid), porque artistId es id compartido entre owners y
+      // sin esa cláusula el usuario B podría apropiarse del doc cacheado de
+      // A reasignando ownerId. La cláusula va al final, tras TODAS las
+      // validaciones de campo (siguen unidas con &&, intactas): no es un OR
+      // que anule la validacion, solo una guarda de la preimagen que no
+      // afecta a `create` (en un create el pre-doc no existe y no tiene
+      // ownerId, igual que en el mock de tests: resource.data == {}). Dos
+      // sentencias allow, sin `allow update` pelado fuera de la rama
+      // validada (SEC-CACHE-01, AC-SEC-01-c).
+      allow create, update: if request.auth != null
+        && request.auth.uid == request.resource.data.ownerId
+        && request.resource.data.artistId == artistId
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.normalizedName is string
+        && request.resource.data.usedAt is timestamp
+        && (!("ownerId" in resource.data)
+          || resource.data.ownerId == request.auth.uid);
+    }
   }
 }

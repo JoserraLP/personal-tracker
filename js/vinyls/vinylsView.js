@@ -90,6 +90,11 @@ import {
 
 import * as vinylsRepository from "./vinylsRepository.js";
 
+// Shared state of the experiences (REQ-UI-03, AC-UI-03-c): the artist
+// and its vinyls are matched with the same pure function that
+// `experiencesView.js` uses, so both views read the same data.
+import { matchVinylsByArtistName } from "../experiences/experiencesState.js";
+
 import { showToast } from "../ui/toast.js";
 
 import { validateCoverUrl, resolveCoverUrl } from "../ui/urlCover.js";
@@ -561,6 +566,46 @@ const EDIT_TRACKS_EMPTY_MESSAGE =
 const EDIT_TRACKS_ADDED_MESSAGE = "Canciones añadidas al listado.";
 
 /* ------------------------------------------------------------------ */
+/* Artist profile (REQ-UI-03, AC-UI-03-a, AC-UI-03-b, AC-UI-03-c)      */
+/* ------------------------------------------------------------------ */
+
+/** Accessible title of the dialog of the profile of an artist. */
+const ARTIST_PROFILE_TITLE = "Perfil del artista";
+
+/** Label of the close button of the profile. */
+const ARTIST_PROFILE_CLOSE_LABEL = "Cerrar";
+
+/** Placeholder shown when the artist has no image (AC-UI-03-b). */
+const ARTIST_PROFILE_NO_IMAGE_LABEL = "Sin imagen";
+
+/** Title of the section of the matched vinyls. */
+const ARTIST_PROFILE_VINYLS_TITLE = "Vinilos";
+
+/** Title of the section of the related experiences. */
+const ARTIST_PROFILE_EXPERIENCES_TITLE = "Experiencias relacionadas";
+
+/** Empty state of an artist without matched vinyls (AC-UI-03-a). */
+const ARTIST_PROFILE_EMPTY_VINYLS_MESSAGE = "Sin vinilos emparejados.";
+
+/** Empty state of an artist without related experiences (AC-UI-03-a). */
+const ARTIST_PROFILE_EMPTY_EXPERIENCES_MESSAGE = "Sin experiencias relacionadas.";
+
+/** Message shown while the experiences of the profile are read. */
+const ARTIST_PROFILE_LOADING_MESSAGE = "Cargando experiencias…";
+
+/** Label of a matched vinyl without title. */
+const ARTIST_PROFILE_UNTITLED_VINYL_MESSAGE = "Vinilo sin título";
+
+/** Label of a related experience without title. */
+const ARTIST_PROFILE_UNTITLED_EXPERIENCE_MESSAGE = "Experiencia sin título";
+
+/**
+ * Accessible name of the artist line of a card (REQ-UI-03): the line
+ * opens the profile of the artist.
+ */
+const ARTIST_PROFILE_TRIGGER_LABEL = "Ver perfil de";
+
+/* ------------------------------------------------------------------ */
 /* Repository contract (T-V06, written in parallel)                    */
 /* ------------------------------------------------------------------ */
 
@@ -939,6 +984,52 @@ let editorState = createEditorState();
  * vinyl, the answer of the file that is being read is discarded.
  */
 let editorToken = 0;
+
+/**
+ * `<dialog>` of the profile of an artist (REQ-UI-03, AC-UI-03-c). It
+ * is created on the fly and it never lives twice in the DOM: a second
+ * open rebuilds its content.
+ * @type {HTMLDialogElement|null}
+ */
+let artistProfileDialog = null;
+
+/**
+ * Listeners of the content of the profile of an artist (REQ-UI-03).
+ * @type {Array<() => void>}
+ */
+let artistProfileScope = [];
+
+/**
+ * Listeners of the `<dialog>` of the profile of an artist (REQ-UI-03).
+ * @type {Array<() => void>}
+ */
+let artistProfileDialogScope = [];
+
+/**
+ * List of the related experiences of the profile of an artist
+ * (REQ-UI-03). It is filled when the experiences are read.
+ * @type {HTMLElement|null}
+ */
+let artistProfileExperiencesList = null;
+
+/**
+ * Guard token of the profile of an artist (REQ-UI-03). It invalidates
+ * the answers that arrive after another profile was opened or after
+ * the view was unmounted.
+ */
+let artistProfileToken = 0;
+
+/**
+ * Provider of the data of the profile of an artist (REQ-APP-01).
+ *
+ * The view never reads the repository of the experiences by itself: the
+ * shell injects the provider (`app.js`), which resolves the vinyls and
+ * the experiences of the artist. The view only consumes the
+ * `experiences` part of that data.
+ *
+ * @type {null | ((artist: { name?: string }) => Promise<{ vinyls?: Array<Record<string, unknown>>, experiences?: Array<Record<string, unknown>> }>)}
+ */
+let vinylsArtistProfileExperiencesProvider = null;
 
 /* ------------------------------------------------------------------ */
 /* DOM helpers                                                         */
@@ -1843,6 +1934,22 @@ function createVinylCard(item, mode) {
   const addElement = findRole(root, "add");
   const favoriteElement = findRole(root, "favorite");
 
+  // The artist line is born inside the main button of the card. It is
+  // moved next to it (same order, same look) so it can be a control
+  // of its own: a control inside a button is invalid, and the click
+  // would activate the card instead of the profile (REQ-UI-03).
+  if (
+    artistElement &&
+    openElement &&
+    artistElement.parentElement === openElement &&
+    openElement.parentElement
+  ) {
+    openElement.parentElement.insertBefore(
+      artistElement,
+      openElement.nextSibling
+    );
+  }
+
   // Personal data of the library for the cards of the catalog
   // (REQ-CSM-3, AC-CSM-5): the merge happens ONCE, when the model of
   // the card is built, and never per repaint (C-1).
@@ -1857,7 +1964,15 @@ function createVinylCard(item, mode) {
       ? String(source.releaseYear)
       : EMPTY_VALUE;
 
-  if (artistElement) setText(artistElement, artist);
+  if (artistElement) {
+    setText(artistElement, artist);
+    // The artist line opens the profile of the artist (REQ-UI-03): it
+    // is a button-like element with its accessible name, and its
+    // listener belongs to the scope of the card.
+    if (artist !== "") {
+      setupArtistProfileTrigger(artistElement, artist, source, scope);
+    }
+  }
   if (titleElement) setText(titleElement, title);
   if (yearElement) setText(yearElement, releaseYear);
 
@@ -6537,6 +6652,544 @@ function setupEditor() {
 }
 
 /* ------------------------------------------------------------------ */
+/* Artist profile (REQ-UI-03, AC-UI-03-a, AC-UI-03-b, AC-UI-03-c)      */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Injects the provider of the data of the profile of an artist
+ * (REQ-APP-01).
+ *
+ * The provider receives the artist and resolves its vinyls and its
+ * experiences; this view only consumes the `experiences` part. The
+ * shell (`app.js`) wires it, so the view never imports the repository
+ * of the experiences.
+ *
+ * @param {null | ((artist: { name?: string }) => Promise<{ vinyls?: Array<Record<string, unknown>>, experiences?: Array<Record<string, unknown>> }>)} fn
+ * @returns {void}
+ */
+export function setVinylsArtistProfileDataProvider(fn) {
+  vinylsArtistProfileExperiencesProvider = typeof fn === "function" ? fn : null;
+}
+
+/**
+ * Reads the experiences of the user for the profile of an artist.
+ *
+ * The read never breaks the profile: a failure (no provider, no
+ * session, no network, …) is registered with `console.warn` and the
+ * profile shows its empty state (AC-UI-03-b).
+ *
+ * @param {{ name?: string }} [artist] Artista cuyo perfil se abre.
+ * @returns {Promise<Array<Record<string, unknown>>>}
+ */
+async function loadArtistProfileExperiences(artist) {
+  const provider = vinylsArtistProfileExperiencesProvider;
+  // Sin proveedor (el shell todavía no lo ha registrado) el perfil
+  // muestra su estado vacío de experiencias (AC-UI-03-a).
+  if (!provider) return [];
+  try {
+    const result = await provider(artist ?? {});
+    // El proveedor compartido resuelve `{ vinyls, experiences }`: la
+    // vista solo consume la parte `experiences` (REQ-APP-01).
+    if (Array.isArray(result)) return result;
+    const data = isPlainObject(result) ? result : {};
+    const experiences = data.experiences;
+    return Array.isArray(experiences) ? experiences : [];
+  } catch (error) {
+    console.warn(
+      "[vinyls] No se pudieron cargar las experiencias del perfil del artista.",
+      error
+    );
+    return [];
+  }
+}
+
+/**
+ * Key of a vinyl of the profile: its document id (the fallback is its
+ * title and its artist), so every vinyl is shown once (AC-UI-03-a).
+ * @param {Record<string, unknown>} vinyl
+ * @returns {string}
+ */
+function artistProfileVinylKey(vinyl) {
+  const source = isPlainObject(vinyl) ? vinyl : {};
+  const id =
+    trimmedText(source.id) || trimmedText(source.docId) || trimmedText(source.vinylId);
+  if (id !== "") return `id:${id}`;
+  return `t:${trimmedText(source.title)}|${trimmedText(source.artist)}`;
+}
+
+/**
+ * Key of an experience of the profile: its document id (the fallback is
+ * its title and its date), so every experience is shown once
+ * (AC-UI-03-a).
+ * @param {Record<string, unknown>} experience
+ * @returns {string}
+ */
+function artistProfileExperienceKey(experience) {
+  const source = isPlainObject(experience) ? experience : {};
+  const id = trimmedText(source.id);
+  if (id !== "") return `id:${id}`;
+  return `t:${trimmedText(source.title)}|${trimmedText(source.startDate)}`;
+}
+
+/**
+ * Removes the repeated documents of a list (AC-UI-03-a).
+ * @template {Record<string, unknown>} T
+ * @param {T[]} list
+ * @param {(item: T) => string} keyOf
+ * @returns {T[]}
+ */
+function dedupeByKey(list, keyOf) {
+  const seen = new Set();
+  const result = [];
+  for (const item of Array.isArray(list) ? list : []) {
+    if (!isPlainObject(item)) continue;
+    const key = keyOf(item);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(item);
+  }
+  return result;
+}
+
+/**
+ * Resolves the image of the artist of the profile (AC-UI-03-b): the
+ * cached image wins over the remote one. An empty result means that
+ * the profile shows the text placeholder.
+ * @param {Record<string, unknown>} artist
+ * @returns {string}
+ */
+function resolveArtistProfileImageUrl(artist) {
+  const source = isPlainObject(artist) ? artist : {};
+  const cached = trimmedText(source.cacheImageUrl);
+  if (cached !== "") return cached;
+  return trimmedText(source.imageUrl);
+}
+
+/**
+ * Creates the image of the artist of the profile (AC-UI-03-b).
+ *
+ * When there is no image (or it fails to load) a text placeholder is
+ * shown: a broken icon is never shown.
+ * @param {Record<string, unknown>} artist
+ * @param {string} name
+ * @returns {HTMLElement}
+ */
+function createArtistProfileImage(artist, name) {
+  const wrapper = document.createElement("div");
+  wrapper.className = "vinyls-artist-profile__image";
+
+  const placeholder = createTextElement(
+    "span",
+    ARTIST_PROFILE_NO_IMAGE_LABEL,
+    "vinyls-artist-profile__placeholder"
+  );
+  placeholder.hidden = true;
+  wrapper.appendChild(placeholder);
+
+  const url = resolveArtistProfileImageUrl(artist);
+  if (url === "") {
+    placeholder.hidden = false;
+    return wrapper;
+  }
+
+  const image = document.createElement("img");
+  image.className = "vinyls-artist-profile__photo";
+  image.alt = name;
+  image.loading = "lazy";
+  on(
+    image,
+    "error",
+    () => {
+      // A broken image is never shown: the placeholder takes its place.
+      image.hidden = true;
+      placeholder.hidden = false;
+    },
+    artistProfileScope
+  );
+  image.src = url;
+  wrapper.appendChild(image);
+
+  return wrapper;
+}
+
+/**
+ * Creates a section of the profile: its title and its (still empty)
+ * list.
+ * @param {string} titleText
+ * @param {string} className
+ * @returns {{ section: HTMLElement, list: HTMLElement }}
+ */
+function createArtistProfileSection(titleText, className) {
+  const section = document.createElement("section");
+  section.className = `vinyls-artist-profile__section ${className}`;
+
+  const heading = document.createElement("h3");
+  heading.className = "vinyls-artist-profile__subtitle";
+  heading.textContent = titleText;
+  section.appendChild(heading);
+
+  const list = document.createElement("ul");
+  list.className = "vinyls-artist-profile__list";
+  section.appendChild(list);
+
+  return { section, list };
+}
+
+/**
+ * Paints the items of a list of the profile (or its empty message).
+ * @param {HTMLElement|null} list
+ * @param {Array<{ title: string, meta: string }>} items
+ * @param {string} emptyText
+ * @returns {void}
+ */
+function fillArtistProfileList(list, items, emptyText) {
+  if (!list) return;
+  clearNode(list);
+
+  if (items.length === 0) {
+    list.appendChild(
+      createTextElement("li", emptyText, "vinyls-artist-profile__empty")
+    );
+    return;
+  }
+
+  for (const item of items) {
+    const row = document.createElement("li");
+    row.className = "vinyls-artist-profile__item";
+
+    const title = document.createElement("span");
+    title.className = "vinyls-artist-profile__item-title";
+    title.textContent = item.title;
+    row.appendChild(title);
+
+    if (item.meta !== "") {
+      const meta = document.createElement("span");
+      meta.className = "vinyls-artist-profile__item-meta";
+      meta.textContent = item.meta;
+      row.appendChild(meta);
+    }
+
+    list.appendChild(row);
+  }
+}
+
+/**
+ * Date of an experience of the profile, formatted the `es-ES` way.
+ * @param {Record<string, unknown>} experience
+ * @returns {string}
+ */
+function artistProfileExperienceDate(experience) {
+  const source = isPlainObject(experience) ? experience : {};
+  const start = trimmedText(source.startDate);
+  const end = trimmedText(source.endDate);
+  const raw = start !== "" ? start : end;
+  if (raw === "") return "";
+
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
+  if (match === null) return raw;
+
+  const date = new Date(
+    Number(match[1]),
+    Number(match[2]) - 1,
+    Number(match[3])
+  );
+  if (Number.isNaN(date.getTime())) return raw;
+
+  return new Intl.DateTimeFormat("es-ES", { dateStyle: "medium" }).format(date);
+}
+
+/**
+ * Creates (or reuses) the `<dialog>` of the profile of an artist.
+ *
+ * The dialog lives in the section of the vinyls and it is never
+ * duplicated: a second open rebuilds its content (AC-UI-03-c).
+ *
+ * @param {HTMLElement} root
+ * @returns {HTMLDialogElement}
+ */
+function ensureArtistProfileDialog(root) {
+  if (artistProfileDialog && artistProfileDialog.isConnected) {
+    return artistProfileDialog;
+  }
+
+  disposeScope(artistProfileDialogScope);
+  artistProfileDialogScope = [];
+
+  const dialog = document.createElement("dialog");
+  dialog.className = "vinyls-artist-profile";
+  dialog.setAttribute("aria-label", ARTIST_PROFILE_TITLE);
+  root.appendChild(dialog);
+  artistProfileDialog = dialog;
+
+  // The native dialog closes itself with the keyboard (Escape): the
+  // "close" event removes it from the DOM.
+  on(dialog, "close", () => removeArtistProfileDialog(), artistProfileDialogScope);
+
+  // Without a native dialog the keyboard does not close it.
+  on(
+    dialog,
+    "keydown",
+    (event) => {
+      if (!event || event.key !== "Escape") return;
+      if (typeof dialog.showModal === "function") return;
+      event.preventDefault();
+      closeArtistProfile();
+    },
+    artistProfileDialogScope
+  );
+
+  return dialog;
+}
+
+/**
+ * Opens the native `<dialog>` of the profile of an artist.
+ * @param {HTMLDialogElement|null} dialog
+ * @returns {void}
+ */
+function openArtistProfileDialog(dialog) {
+  if (!dialog) return;
+  if (dialog.open) return;
+  if (typeof dialog.showModal === "function") {
+    dialog.showModal();
+    return;
+  }
+  dialog.setAttribute("open", "");
+}
+
+/**
+ * Paints the profile of an artist inside its `<dialog>`
+ * (REQ-UI-03).
+ *
+ * The dialog is reused: it never lives twice in the DOM and its content
+ * is rebuilt on every open (no double render, AC-UI-03-c).
+ *
+ * @param {Record<string, unknown>} artist
+ * @param {{ vinyls: Array<Record<string, unknown>> }} match
+ * @returns {void}
+ */
+function renderArtistProfile(artist, match) {
+  const root = els.root;
+  if (!root) return;
+
+  disposeScope(artistProfileScope);
+  artistProfileScope = [];
+
+  const dialog = ensureArtistProfileDialog(root);
+  clearNode(dialog);
+
+  const name = trimmedText(artist.name);
+
+  // Header: the image of the artist, its name and the close button.
+  const header = document.createElement("div");
+  header.className = "vinyls-artist-profile__header";
+  header.appendChild(createArtistProfileImage(artist, name));
+
+  const title = document.createElement("h2");
+  title.className = "vinyls-artist-profile__title";
+  title.textContent = name;
+  header.appendChild(title);
+
+  const close = document.createElement("button");
+  close.type = "button";
+  close.className = "vinyls-artist-profile__close btn btn--secondary";
+  close.textContent = ARTIST_PROFILE_CLOSE_LABEL;
+  close.setAttribute("aria-label", `${ARTIST_PROFILE_CLOSE_LABEL}: ${name}`);
+  on(close, "click", () => closeArtistProfile(), artistProfileScope);
+  header.appendChild(close);
+  dialog.appendChild(header);
+
+  // The matched vinyls (the snapshot of the library of this view).
+  const vinyls = dedupeByKey(match.vinyls, artistProfileVinylKey).map((vinyl) => ({
+    title:
+      trimmedText(vinyl.title) !== ""
+        ? trimmedText(vinyl.title)
+        : ARTIST_PROFILE_UNTITLED_VINYL_MESSAGE,
+    meta: trimmedText(vinyl.artist),
+  }));
+
+  const vinylsSection = createArtistProfileSection(
+    ARTIST_PROFILE_VINYLS_TITLE,
+    "vinyls-artist-profile__vinyls"
+  );
+  fillArtistProfileList(
+    vinylsSection.list,
+    vinyls,
+    ARTIST_PROFILE_EMPTY_VINYLS_MESSAGE
+  );
+  dialog.appendChild(vinylsSection.section);
+
+  // The related experiences: they are read after the dialog is opened.
+  const experiencesSection = createArtistProfileSection(
+    ARTIST_PROFILE_EXPERIENCES_TITLE,
+    "vinyls-artist-profile__experiences"
+  );
+  fillArtistProfileList(
+    experiencesSection.list,
+    [],
+    ARTIST_PROFILE_LOADING_MESSAGE
+  );
+  dialog.appendChild(experiencesSection.section);
+  artistProfileExperiencesList = experiencesSection.list;
+
+  openArtistProfileDialog(dialog);
+}
+
+/**
+ * Paints the experiences related to the vinyls of the profile
+ * (REQ-UI-03, AC-UI-03-a).
+ * @param {Array<Record<string, unknown>>} experiences
+ * @returns {void}
+ */
+function renderArtistProfileExperiences(experiences) {
+  const list = artistProfileExperiencesList;
+  if (!list) return;
+
+  const items = dedupeByKey(experiences, artistProfileExperienceKey).map(
+    (experience) => ({
+      title:
+        trimmedText(experience.title) !== ""
+          ? trimmedText(experience.title)
+          : ARTIST_PROFILE_UNTITLED_EXPERIENCE_MESSAGE,
+      meta: artistProfileExperienceDate(experience),
+    })
+  );
+
+  fillArtistProfileList(
+    list,
+    items,
+    ARTIST_PROFILE_EMPTY_EXPERIENCES_MESSAGE
+  );
+}
+
+/**
+ * Opens the profile of an artist (REQ-UI-03, AC-UI-03-a, AC-UI-03-b,
+ * AC-UI-03-c).
+ *
+ * The vinyls come from the snapshot of the library of this view and the
+ * related experiences from the provider that the shell injects
+ * (REQ-APP-01). Both are
+ * resolved with `matchVinylsByArtistName` (the shared state of
+ * `experiencesState.js`), so the data of the two views come from the
+ * same source (AC-UI-03-c).
+ *
+ * @param {{ name?: string, imageUrl?: string, cacheImageUrl?: string }} artist
+ * @returns {Promise<void>}
+ */
+export async function openArtistProfileVinyls(artist) {
+  const source = isPlainObject(artist) ? artist : {};
+  const name = trimmedText(source.name);
+  if (name === "") return;
+
+  const token = ++artistProfileToken;
+
+  // The vinyls of the artist are the ones of the library of this view
+  // that match by name (REQ-MATCH-01).
+  const match = matchVinylsByArtistName({ name }, library, []);
+  renderArtistProfile(source, match);
+
+  const experiences = await loadArtistProfileExperiences(source);
+
+  // The view was unmounted (or another profile was opened) while the
+  // experiences were read: the answer never paints over the next state.
+  if (token !== artistProfileToken) return;
+  if (!artistProfileDialog || !artistProfileDialog.isConnected) return;
+
+  // The experiences related to the vinyls of the profile are the ones
+  // whose `vinylId` points to a matched vinyl (REQ-UI-03).
+  const full = matchVinylsByArtistName({ name }, library, experiences);
+  renderArtistProfileExperiences(full.relatedExperiences);
+}
+
+/**
+ * Closes the profile of an artist and removes it from the DOM.
+ * @returns {void}
+ */
+function closeArtistProfile() {
+  const dialog = artistProfileDialog;
+  if (!dialog) {
+    removeArtistProfileDialog();
+    return;
+  }
+
+  try {
+    if (typeof dialog.close === "function" && dialog.open) dialog.close();
+  } catch (error) {
+    // A dialog that cannot be closed is removed anyway.
+  }
+
+  removeArtistProfileDialog();
+}
+
+/**
+ * Removes the dialog of the profile and every listener it owns.
+ * @returns {void}
+ */
+function removeArtistProfileDialog() {
+  disposeScope(artistProfileScope);
+  artistProfileScope = [];
+  disposeScope(artistProfileDialogScope);
+  artistProfileDialogScope = [];
+
+  const dialog = artistProfileDialog;
+  artistProfileDialog = null;
+  artistProfileExperiencesList = null;
+  if (dialog && dialog.isConnected) dialog.remove();
+}
+
+/**
+ * Makes the artist line of a card the entry point of the profile of
+ * the artist (REQ-UI-03).
+ *
+ * The line stays where it is (the layout of the card never changes):
+ * it becomes a button-like element with its accessible name and its
+ * listeners belong to the scope of the card, so they are removed when
+ * the card is replaced and when the view is unmounted.
+ *
+ * @param {HTMLElement} element
+ * @param {string} artistName
+ * @param {Record<string, unknown>} source
+ * @param {Array<() => void>} scope
+ * @returns {void}
+ */
+function setupArtistProfileTrigger(element, artistName, source, scope) {
+  element.setAttribute("role", "button");
+  element.setAttribute("tabindex", "0");
+  element.setAttribute(
+    "aria-label",
+    `${ARTIST_PROFILE_TRIGGER_LABEL} ${artistName}`
+  );
+  // The line is a flex item of the card since it lives next to the
+  // main button: it keeps its own height and its own width.
+  element.style.flex = "0 0 auto";
+  element.style.cursor = "pointer";
+
+  const open = (event) => {
+    // The click must not reach the card (it would open the detail of
+    // the vinyl instead of the profile of the artist).
+    if (event) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+    void openArtistProfileVinyls({
+      name: artistName,
+      imageUrl:
+        trimmedText(source.artistImageUrl) || trimmedText(source.coverUrl),
+    });
+  };
+
+  on(element, "click", open, scope);
+  on(
+    element,
+    "keydown",
+    (event) => {
+      if (!event || (event.key !== "Enter" && event.key !== " ")) return;
+      open(event);
+    },
+    scope
+  );
+}
+
+/* ------------------------------------------------------------------ */
 /* Public API                                                          */
 /* ------------------------------------------------------------------ */
 
@@ -6567,6 +7220,12 @@ export function mountVinyls() {
   shelves = [];
   collectionsState = createCollectionsState();
   editorState = createEditorState();
+  // The profile of an artist never survives a mount: the dialog of the
+  // previous one is removed and the pending read is invalidated, so
+  // the next mount never shows the profile of another artist
+  // (REQ-UI-03).
+  artistProfileToken += 1;
+  removeArtistProfileDialog();
   // The button «Añadir a biblioteca» of the header is created again
   // by the next mount (UI-CX02).
   detailAddItem = null;
@@ -6678,4 +7337,9 @@ export function unmountVinyls() {
   collectionToken += 1;
   shelvesToken += 1;
   invalidateCatalogRequests();
+  // The profile of an artist is closed and removed, so the next mount
+  // never shows the profile of another artist (REQ-UI-03).
+  artistProfileToken += 1;
+  closeArtistProfile();
+  removeArtistProfileDialog();
 }

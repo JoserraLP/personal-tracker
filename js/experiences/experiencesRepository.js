@@ -41,6 +41,7 @@ import {
   query,
   where,
   orderBy,
+  limit,
   serverTimestamp,
   writeBatch,
 } from "../firebase.js";
@@ -1659,4 +1660,220 @@ export async function migrateLegacyExperiences() {
 
   await commitOperations(operations, MAX_BATCH_OPERATIONS);
   return { migrated: operations.length };
+}
+
+// =============================================================
+// Recent artists cache (DB-CACHE-01, REQ-REPO-01)
+// =============================================================
+//
+// Rules for this block:
+//   - The collection is flat: `recent_artists` with one document per
+//     artist (`artistId` as document id) and `ownerId` as a field.
+//   - Every query is scoped with `where("ownerId", "==", uid)` and the
+//     writes carry `ownerId`; without a session the repository throws
+//     SESSION_EXPIRED (SEC-V03 pattern).
+//   - `upsertRecentArtist` uses `set(..., { merge: true })` on the
+//     `artistId` document so a repeated artist refreshes `usedAt` and
+//     the identity fields without creating a second document.
+
+const MAX_RECENT_ARTISTS_LIMIT = 100;
+
+/**
+ * @typedef {object} RecentArtistRecord
+ * @property {string} artistId
+ * @property {string} name
+ * @property {string} normalizedName
+ * @property {string} [imageUrl]
+ * @property {unknown} usedAt Firestore Timestamp
+ * @property {"remote"|"manual"} source
+ */
+
+const RECENT_ARTIST_SOURCE_VALUES = new Set(["remote", "manual"]);
+
+function recentArtistsCollectionRef() {
+  return collection(db, "recent_artists");
+}
+
+/**
+ * @param {unknown} artistId
+ * @returns {string}
+ */
+function requireArtistId(artistId) {
+  if (typeof artistId !== "string" && typeof artistId !== "number") {
+    throw new ExperiencesRepositoryError(
+      "VALIDATION",
+      "El identificador del artista no es válido."
+    );
+  }
+  const id = String(artistId).trim();
+  if (id === "" || id.includes("/")) {
+    throw new ExperiencesRepositoryError(
+      "VALIDATION",
+      "El identificador del artista no es válido."
+    );
+  }
+  return id;
+}
+
+/**
+ * @param {string} uid
+ * @param {unknown} rawLimit
+ * @returns {number}
+ */
+function requireRecentArtistsLimit(rawLimit) {
+  if (rawLimit === null || rawLimit === undefined) return 10;
+  if (
+    typeof rawLimit !== "number" ||
+    !Number.isInteger(rawLimit) ||
+    rawLimit < 1
+  ) {
+    throw new ExperiencesRepositoryError(
+      "VALIDATION",
+      "El límite de artistas recientes no es válido."
+    );
+  }
+  return Math.min(rawLimit, MAX_RECENT_ARTISTS_LIMIT);
+}
+
+/**
+ * Ensures the requested uid matches the authenticated session so no
+ * caller can read or write another owner's cache (SEC-E03, SEC-V03).
+ *
+ * @param {unknown} uid
+ * @returns {string}
+ */
+function requireCacheOwner(uid) {
+  const sessionUid = requireSession();
+  if (typeof uid !== "string" || uid.trim() === "") {
+    throw new ExperiencesRepositoryError(
+      "VALIDATION",
+      "El identificador del usuario no es válido."
+    );
+  }
+  if (uid.trim() !== sessionUid) {
+    throw new ExperiencesRepositoryError(
+      "SESSION_EXPIRED",
+      "La sesión ha caducado. Vuelve a iniciar sesión."
+    );
+  }
+  return sessionUid;
+}
+
+/**
+ * Lists the most recently used artists for the owner, newest first
+ * (DB-CACHE-01, REQ-REPO-01, AC-REPO-01-a).
+ *
+ * @param {string} uid
+ * @param {number} [maxResults]
+ * @returns {Promise<RecentArtistRecord[]>}
+ */
+export async function getRecentArtists(uid, maxResults = 10) {
+  const ownerId = requireCacheOwner(uid);
+  const count = requireRecentArtistsLimit(maxResults);
+
+  const snapshot = await getDocs(
+    query(
+      recentArtistsCollectionRef(),
+      where("ownerId", "==", ownerId),
+      orderBy("usedAt", "desc"),
+      limit(count)
+    )
+  );
+
+  return snapshot.docs.map((item) => {
+    const data = item.data() || {};
+    /** @type {RecentArtistRecord} */
+    const record = {
+      artistId:
+        typeof data.artistId === "string" && data.artistId.trim() !== ""
+          ? data.artistId
+          : item.id,
+      name: typeof data.name === "string" ? data.name : "",
+      normalizedName:
+        typeof data.normalizedName === "string" ? data.normalizedName : "",
+      usedAt: data.usedAt,
+      source: data.source === "manual" ? "manual" : "remote",
+    };
+    if (typeof data.imageUrl === "string" && data.imageUrl.trim() !== "") {
+      record.imageUrl = data.imageUrl;
+    }
+    return record;
+  });
+}
+
+/**
+ * Creates or refreshes a cached artist at `recent_artists/{artistId}`
+ * with `set(..., { merge: true })`. `usedAt` and the identity fields
+ * (`name`, `normalizedName`, `imageUrl` when present) are refreshed on
+ * every call without duplicating documents (AC-REPO-01-b).
+ *
+ * @param {string} uid
+ * @param {{ artistId: string|number, name: string, normalizedName: string, imageUrl?: string|null, source?: "remote"|"manual" }} artist
+ * @param {unknown} now Firestore Timestamp or compatible value.
+ * @returns {Promise<void>}
+ */
+export async function upsertRecentArtist(uid, artist, now) {
+  const ownerId = requireCacheOwner(uid);
+  const payload = requireObject(
+    artist,
+    "Los datos del artista no son válidos."
+  );
+
+  const artistId = requireArtistId(payload.artistId);
+  if (typeof payload.name !== "string" || payload.name.trim() === "") {
+    throw new ExperiencesRepositoryError(
+      "VALIDATION",
+      "El nombre del artista es obligatorio."
+    );
+  }
+  if (typeof payload.normalizedName !== "string") {
+    throw new ExperiencesRepositoryError(
+      "VALIDATION",
+      "El nombre normalizado del artista no es válido."
+    );
+  }
+  if (now === null || now === undefined) {
+    throw new ExperiencesRepositoryError(
+      "VALIDATION",
+      "La fecha de uso del artista no es válida."
+    );
+  }
+
+  const source =
+    typeof payload.source === "string" &&
+    RECENT_ARTIST_SOURCE_VALUES.has(payload.source)
+      ? payload.source
+      : "remote";
+
+  /** @type {Record<string, unknown>} */
+  const data = {
+    ownerId,
+    artistId,
+    name: payload.name,
+    normalizedName: payload.normalizedName,
+    usedAt: now,
+    source,
+  };
+
+  if (
+    typeof payload.imageUrl === "string" &&
+    payload.imageUrl.trim() !== ""
+  ) {
+    data.imageUrl = payload.imageUrl.trim();
+  }
+
+  await setDoc(doc(db, "recent_artists", artistId), data, { merge: true });
+}
+
+/**
+ * Deletes a cached artist document by its id (AC-REPO-01-c).
+ *
+ * @param {string} uid
+ * @param {string|number} artistId
+ * @returns {Promise<void>}
+ */
+export async function deleteRecentArtist(uid, artistId) {
+  requireCacheOwner(uid);
+  const id = requireArtistId(artistId);
+  await deleteDoc(doc(db, "recent_artists", id));
 }

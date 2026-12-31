@@ -462,6 +462,7 @@ const calls = {
   upsertExperienceCategory: [],
   renameExperienceCategory: [],
   deleteExperienceCategory: [],
+  upsertRecentArtist: [],
 };
 
 function resetCalls() {
@@ -476,9 +477,11 @@ function resetCalls() {
   calls.upsertExperienceCategory = [];
   calls.renameExperienceCategory = [];
   calls.deleteExperienceCategory = [];
+  calls.upsertRecentArtist = [];
+  store.recentArtists = [];
 }
 
-const store = { categories: [], experiences: [] };
+const store = { categories: [], experiences: [], recentArtists: [] };
 
 function cloneExperience(raw) {
   return {
@@ -582,6 +585,12 @@ mock.module(REPO_URL, {
         }
       }
     },
+    // Cache of recent artists (REQ-UI-01): the view only reads it and
+    // refreshes it on selection, so a plain in-memory list is enough.
+    getRecentArtists: async () => store.recentArtists.map((entry) => ({ ...entry })),
+    upsertRecentArtist: async (uid, entry) => {
+      calls.upsertRecentArtist.push({ uid, entry: { ...entry } });
+    },
   },
 });
 
@@ -591,7 +600,7 @@ mock.module(API_URL, {
   namedExports: {
     GEOCODING_UNAVAILABLE: "GEOCODING_UNAVAILABLE",
     searchCities: async () => [],
-    searchArtists: async () => [],
+    searchArtists: async () => ({ ok: true, kind: "success", artists: [] }),
     isGeocodingUnavailable: () => false,
     buildManualArtist: (name) => ({
       id: null,

@@ -258,7 +258,14 @@ let wishlistMounted = false;
  * Funciones de la vista de experiencias. Se rellenan en diferido:
  * `js/experiences/experiencesView.js` todavía no existe (T-E08) y el
  * shell no puede depender de un módulo ausente (REQ-E09, AC-E13).
- * @type {null | { mountExperiences: () => void, unmountExperiences: () => void }}
+ *
+ * `setArtistProfileDataProvider` es opcional: el shell solo lo usa si el
+ * módulo lo expone (REQ-APP-01).
+ * @type {null | {
+ *   mountExperiences: (uid?: string | null) => void,
+ *   unmountExperiences: () => void,
+ *   setArtistProfileDataProvider?: (provider: ArtistProfileDataProvider) => void,
+ * }}
  */
 let experiencesView = null;
 
@@ -534,6 +541,9 @@ function loadExperiencesView() {
     experiencesViewLoading = import("./experiences/experiencesView.js")
       .then((module) => {
         experiencesView = module;
+        // REQ-APP-01: el proveedor del perfil de artista se registra
+        // una sola vez, con el módulo ya cargado (import diferido).
+        registerArtistProfileDataProvider();
         return true;
       })
       .catch(() => {
@@ -549,6 +559,11 @@ function loadExperiencesView() {
 /**
  * Monta la vista de experiencias. Solo se llama cuando su módulo ya
  * está cargado (`experiencesView`).
+ *
+ * La vista recibe el `uid` de la sesión (REQ-APP-01): lo usa para el
+ * autocomplete de artistas en cache. Sin sesión (`null`) la vista
+ * degrada a solo remoto y lo avisa por consola.
+ *
  * @returns {void}
  */
 function mountExperiencesView() {
@@ -558,7 +573,7 @@ function mountExperiencesView() {
   ) {
     throw new Error("La vista de experiencias no está cargada.");
   }
-  experiencesView.mountExperiences();
+  experiencesView.mountExperiences(currentUserUid || null);
 }
 
 /**
@@ -574,6 +589,151 @@ function unmountExperiencesView() {
     return;
   }
   experiencesView.unmountExperiences();
+}
+
+/* ------------------------------------------------------------------ */
+/* Proveedor de datos del perfil de artista (REQ-APP-01, REQ-UI-03)  */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Proveedor de los datos del perfil de un artista (REQ-UI-03).
+ *
+ * Recibe el artista y resuelve sus vinilos y sus experiencias.
+ *
+ * @typedef {(artist: { name?: string }) => Promise<{ vinyls: Array<Record<string, unknown>>, experiences: Array<Record<string, unknown>> }>}
+ */
+
+/**
+ * True cuando el proveedor ya se ha registrado en la vista de
+ * experiencias: se registra una sola vez (REQ-APP-01).
+ * @type {boolean}
+ */
+let artistProfileProviderRegistered = false;
+
+/**
+ * True cuando el proveedor ya se ha registrado en la vista de
+ * vinilos: se registra una sola vez (REQ-APP-01).
+ * @type {boolean}
+ */
+let vinylsArtistProfileProviderRegistered = false;
+
+/**
+ * Registra en la vista de experiencias el proveedor de los datos del
+ * perfil de un artista (REQ-APP-01, REQ-UI-03).
+ *
+ * La vista nunca lee por sí misma el repositorio de los otros módulos:
+ * el shell le inyecta el proveedor. El registro es idempotente y usa
+ * el módulo ya cargado en diferido (`loadExperiencesView`), así que el
+ * shell no depende de un módulo ausente (T-E08, REQ-E09).
+ *
+ * @returns {void}
+ */
+function registerArtistProfileDataProvider() {
+  if (artistProfileProviderRegistered) return;
+  const setter =
+    experiencesView && experiencesView.setArtistProfileDataProvider;
+  // Un módulo que no expone el registro (una versión anterior) no es un
+  // fallo: el shell sigue funcionando y no ensucia la consola.
+  if (typeof setter !== "function") return;
+
+  artistProfileProviderRegistered = true;
+  setter(artistProfileDataProvider);
+}
+
+/**
+ * Registra en la vista de vinilos el proveedor de los datos del perfil
+ * de un artista (REQ-APP-01, REQ-UI-03).
+ *
+ * Es el mismo proveedor que se inyecta en la vista de experiencias: la
+ * vista de vinilos no lee por sí misma el repositorio de las
+ * experiencias (REQ-APP-01). El módulo se resuelve con un `import()`
+ * dinámico —igual que el resto de vistas en diferido— para no añadir
+ * un import estático de `js/vinyls/*` al shell, y el registro es
+ * idempotente: si el módulo no expone el registro (una versión
+ * anterior), el shell sigue funcionando sin ensuciar la consola.
+ *
+ * @returns {Promise<void>}
+ */
+async function registerVinylsArtistProfileDataProvider() {
+  if (vinylsArtistProfileProviderRegistered) return;
+  try {
+    const module = await import("./vinyls/vinylsView.js");
+    const setter = module.setVinylsArtistProfileDataProvider;
+    if (typeof setter !== "function") return;
+
+    vinylsArtistProfileProviderRegistered = true;
+    setter(artistProfileDataProvider);
+  } catch (error) {
+    console.warn(
+      "[experiencias] No se pudo registrar el proveedor del perfil del artista en los vinilos.",
+      error
+    );
+  }
+}
+
+/**
+ * Lee los vinilos de la biblioteca para el perfil de un artista.
+ *
+ * @returns {Promise<Array<Record<string, unknown>>>}
+ */
+async function readVinylsForArtistProfile() {
+  try {
+    const { listVinyls } = await import("./vinyls/vinylsRepository.js");
+    const vinyls = await listVinyls();
+    return Array.isArray(vinyls) ? vinyls : [];
+  } catch (error) {
+    console.warn(
+      "[experiencias] No se pudieron leer los vinilos del artista.",
+      error,
+    );
+    return [];
+  }
+}
+
+/**
+ * Lee las experiencias para el perfil de un artista.
+ *
+ * @returns {Promise<Array<Record<string, unknown>>>}
+ */
+async function readExperiencesForArtistProfile() {
+  try {
+    const { listExperiences } = await import(
+      "./experiences/experiencesRepository.js"
+    );
+    const experiences = await listExperiences();
+    return Array.isArray(experiences) ? experiences : [];
+  } catch (error) {
+    console.warn(
+      "[experiencias] No se pudieron leer las experiencias del artista.",
+      error,
+    );
+    return [];
+  }
+}
+
+/**
+ * Proveedor de los datos del perfil de un artista (REQ-APP-01).
+ *
+ * Nunca rechaza: como mucho resuelve con las listas vacías, para que
+ * el perfil se abra siempre (AC-APP-01-a).
+ *
+ * @param {{ name?: string }} artist Artista cuyo perfil se abre.
+ * @returns {Promise<{ vinyls: Array<Record<string, unknown>>, experiences: Array<Record<string, unknown>> }>}
+ */
+async function artistProfileDataProvider(artist) {
+  try {
+    const [vinyls, experiences] = await Promise.all([
+      readVinylsForArtistProfile(),
+      readExperiencesForArtistProfile(),
+    ]);
+    return { vinyls, experiences };
+  } catch (error) {
+    console.warn(
+      "[experiencias] No se pudieron obtener los datos del artista.",
+      error,
+    );
+    return { vinyls: [], experiences: [] };
+  }
 }
 
 /**
@@ -735,6 +895,9 @@ function mountSection(kind) {
     } else if (kind === "books") {
       mountBooks();
     } else if (kind === "vinyls") {
+      // REQ-APP-01: la vista de vinilos recibe el mismo proveedor del
+      // perfil de artista que la vista de experiencias.
+      void registerVinylsArtistProfileDataProvider();
       mountVinyls();
     } else if (kind === "wishlist") {
       mountWishlistView();

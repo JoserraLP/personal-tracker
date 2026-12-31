@@ -4,15 +4,17 @@
 // openspec/changes/fix-experiences-vinyls-artists/specs-delta.md §2).
 //
 // AC-EFX-04: input and button are released exactly once via `finally`
-//            on the success, empty and error outcomes (no orphan
+//            on the success, empty and provider outcomes (no orphan
 //            `loading` state).
-// AC-EFX-05: `ok:false` paints the error phase with the client message
-//            and «Reintentar»; `MESSAGES.artistEmpty` is not shown.
-// AC-EFX-06: `ok:true` with `[]` paints `MESSAGES.artistEmpty` with no
-//            error banner.
+// AC-EFX-05: `ok:false` with `kind:"not_available"` paints the
+//            non-intrusive `MESSAGES.artistProviderUnavailable` notice
+//            (phase `provider_unavailable`) without the empty text and
+//            without swallowing the client message (console.warn).
+// AC-EFX-06: `ok:true, kind:"success"` with `[]` paints
+//            `MESSAGES.artistEmpty` with no error banner.
 // AC-EFX-12: a client defect (a throw despite D-EFX-01) is caught by
-//            the defensive `catch`: error phase with the `NETWORK`
-//            code, controls released and no unhandled rejection.
+//            the defensive `catch`: phase `provider_unavailable`, the
+//            controls are released and no unhandled rejection.
 // AC-EFX-07: with `debouncedArtistSearch === null` the scheduler
 //            lazy-inits the debounce and the search really runs (no
 //            silent no-op).
@@ -648,12 +650,22 @@ mock.module(REPO_URL, {
     }),
     renameExperienceCategory: async () => {},
     deleteExperienceCategory: async () => ({ reassigned: 0 }),
+    // Cache of recent artists (REQ-UI-01): the view reads it before
+    // the proxy answers; the view-level double keeps it empty unless a
+    // test seeds `recentArtists`.
+    getRecentArtists: async () =>
+      store.recentArtists.map((entry) => ({ ...entry })),
+    upsertRecentArtist: async (uid, entry) => {
+      upsertCalls.push({ uid, entry: { ...entry } });
+    },
   },
 });
 
 /** Artist search behaviour each test can swap; every call is recorded. */
-let searchImpl = async () => ({ ok: true, artists: [] });
+let searchImpl = async () => ({ ok: true, kind: "success", artists: [] });
 const searchCalls = [];
+/** Every `upsertRecentArtist` written by the view (REQ-UI-01). */
+const upsertCalls = [];
 
 // The Discogs proxy is never reached: `searchArtists` resolves from
 // this double with the discriminated contract of REQ-EFX-01 (Q-E03).
@@ -696,6 +708,10 @@ const { mountExperiences, unmountExperiences } = await import(
 
 const ARTIST_EMPTY = "No hay artistas que coincidan con la búsqueda.";
 const ARTIST_SEARCH_ERROR = "No se pudo buscar el artista. Inténtalo de nuevo.";
+const ARTIST_PROVIDER_UNAVAILABLE =
+  "Proveedor de artistas no disponible. Mostrando resultados guardados.";
+const ARTIST_RATE_LIMITED =
+  "Límite de búsquedas alcanzado. Reintentamos en unos segundos.";
 const MIGRATION_FAILED =
   "No se pudieron importar tus datos guardados. El resto de la pestaña sigue funcionando.";
 const MIGRATION_LOG = "No se pudieron migrar las experiencias heredadas.";
@@ -710,7 +726,9 @@ let mounted = false;
 
 beforeEach(() => {
   searchCalls.length = 0;
-  searchImpl = async () => ({ ok: true, artists: [] });
+  upsertCalls.length = 0;
+  store.recentArtists = [];
+  searchImpl = async () => ({ ok: true, kind: "success", artists: [] });
   seedImpl = async () => {};
   migrateImpl = async () => ({ migrated: 0 });
   listCategoriesImpl = async () =>
@@ -737,7 +755,7 @@ after(() => {
   mounted = false;
 });
 
-const store = { categories: [], experiences: [] };
+const store = { categories: [], experiences: [], recentArtists: [] };
 
 /* ------------------------------------------------------------------ */
 /* Assertion helpers                                                    */
@@ -853,6 +871,9 @@ test("AC-EFX-04 · input and button are re-enabled exactly once via finally on s
   searchImpl = () => pending.promise;
   typeArtistQuery(controls.input, "Nina Simone");
   t.mock.timers.tick(300);
+  // La cache se lee antes de lanzar el proxy (REQ-UI-01): el buscador
+  // se registra en el primer turno de microtareas.
+  await flush();
 
   assert.equal(searchCalls.length, 1, "the debounced search ran");
   assert.equal(controls.input.disabled, true, "disabled during the search");
@@ -866,7 +887,10 @@ test("AC-EFX-04 · input and button are re-enabled exactly once via finally on s
 
   pending.resolve({
     ok: true,
-    artists: [{ id: "1", name: "Nina Simone", thumbUrl: null }],
+    kind: "success",
+    artists: [
+      { artistId: "1", name: "Nina Simone", normalizedName: "nina simone", source: "remote" },
+    ],
   });
   await flush();
 
@@ -886,10 +910,11 @@ test("AC-EFX-04 · input and button are re-enabled exactly once via finally on s
   searchImpl = () => pending.promise;
   typeArtistQuery(controls.input, "Miles Davis");
   t.mock.timers.tick(300);
+  await flush();
 
   assert.equal(controls.input.disabled, true, "busy again");
   assert.equal(inputLog.disabledTimes, 2);
-  pending.resolve({ ok: true, artists: [] });
+  pending.resolve({ ok: true, kind: "success", artists: [] });
   await flush();
 
   assert.equal(controls.input.disabled, false);
@@ -901,14 +926,19 @@ test("AC-EFX-04 · input and button are re-enabled exactly once via finally on s
   assert.equal(addLog.enabledTimes, 2);
   assert.equal(controls.feedback.dataset.phase, "empty");
 
-  // (c) error outcome.
+  // (c) provider outcome (`kind: "not_available"`).
   pending = deferred();
   searchImpl = () => pending.promise;
   typeArtistQuery(controls.input, "Bad Bunny");
   t.mock.timers.tick(300);
+  await flush();
 
   assert.equal(controls.input.disabled, true, "busy again");
-  pending.resolve({ ok: false, error: "NETWORK", message: NETWORK_MESSAGE });
+  pending.resolve({
+    ok: false,
+    kind: "not_available",
+    message: NETWORK_MESSAGE,
+  });
   await flush();
 
   assert.equal(controls.input.disabled, false);
@@ -919,7 +949,11 @@ test("AC-EFX-04 · input and button are re-enabled exactly once via finally on s
     "one release per search on every outcome"
   );
   assert.equal(addLog.enabledTimes, 3);
-  assert.equal(controls.feedback.dataset.phase, "error");
+  assert.equal(
+    controls.feedback.dataset.phase,
+    "provider_unavailable",
+    "la caída del proveedor pinta la fase nueva, no «error»"
+  );
   assert.equal(
     inputLog.enabledTimes,
     inputLog.disabledTimes,
@@ -927,13 +961,14 @@ test("AC-EFX-04 · input and button are re-enabled exactly once via finally on s
   );
 });
 
-test("AC-EFX-05 · ok:false NETWORK shows the client message and Reintentar without the empty text", async (t) => {
+test("AC-EFX-05 · ok:false not_available paints the provider notice (no empty text, no silent failure)", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
+  const warn = t.mock.method(console, "warn", () => {});
   await mountView();
   const controls = openConcertForm();
   searchImpl = async () => ({
     ok: false,
-    error: "NETWORK",
+    kind: "not_available",
     message: NETWORK_MESSAGE,
   });
 
@@ -941,28 +976,39 @@ test("AC-EFX-05 · ok:false NETWORK shows the client message and Reintentar with
   t.mock.timers.tick(300);
   await flush();
 
-  assert.equal(controls.feedback.dataset.phase, "error", "phase: error");
+  assert.equal(
+    controls.feedback.dataset.phase,
+    "provider_unavailable",
+    "phase: provider_unavailable (el contrato discriminado)"
+  );
   assert.equal(
     controls.message.textContent,
-    NETWORK_MESSAGE,
-    "the es-ES message of the client is shown"
+    ARTIST_PROVIDER_UNAVAILABLE,
+    "el aviso no intrusivo del proveedor se muestra"
   );
-  assert.equal(controls.message.hidden, false);
-  assert.equal(
-    controls.retry.hidden,
-    false,
-    "el botón Reintentar es visible"
-  );
+  assert.equal(controls.message.hidden, false, "el aviso es visible");
   assert.equal(
     controls.message.textContent.includes(ARTIST_EMPTY),
     false,
-    "MESSAGES.artistEmpty is not shown on an error"
+    "MESSAGES.artistEmpty is not shown on a provider failure"
   );
-  assert.equal(controls.suggestions.children.length, 0, "no results painted");
   assert.equal(
-    controls.input.disabled,
+    controls.message.textContent.includes("No se pudo"),
     false,
-    "el input sigue editable (NFR-EFX-01)"
+    "sin texto de error intrusivo"
+  );
+  // El mensaje original del cliente no se traga: queda en la consola.
+  assert.ok(
+    warn.mock.calls.some((call) =>
+      String(call.arguments[0]).includes(NETWORK_MESSAGE)
+    ),
+    "console.warn registra el mensaje del cliente (nada en silencio)"
+  );
+  assert.equal(controls.input.disabled, false, "el input sigue editable (NFR-EFX-01)");
+  assert.equal(
+    controls.retry.hidden,
+    true,
+    "el aviso sustituye al botón Reintentar de la fase «error»"
   );
 });
 
@@ -970,7 +1016,7 @@ test("AC-EFX-06 · ok:true with [] shows MESSAGES.artistEmpty with no error bann
   t.mock.timers.enable({ apis: ["setTimeout"] });
   await mountView();
   const controls = openConcertForm();
-  searchImpl = async () => ({ ok: true, artists: [] });
+  searchImpl = async () => ({ ok: true, kind: "success", artists: [] });
 
   typeArtistQuery(controls.input, "artista inexistente");
   t.mock.timers.tick(300);
@@ -996,7 +1042,7 @@ test("AC-EFX-06 · ok:true with [] shows MESSAGES.artistEmpty with no error bann
   assert.equal(controls.input.disabled, false);
 });
 
-test("AC-EFX-12 · a client defect paints the error phase with NETWORK and releases the controls", async (t) => {
+test("AC-EFX-12 · a client defect paints provider_unavailable and releases the controls", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   await mountView();
   const controls = openConcertForm();
@@ -1019,15 +1065,20 @@ test("AC-EFX-12 · a client defect paints the error phase with NETWORK and relea
     assert.equal(searchCalls.length, 1, "the defective client was invoked");
     assert.equal(
       controls.feedback.dataset.phase,
-      "error",
-      "the defensive catch paints phase: error"
+      "provider_unavailable",
+      "the defensive catch paints the degraded phase, never a silent no-op"
     );
     assert.equal(
       controls.message.textContent,
-      ARTIST_SEARCH_ERROR,
-      "the generic NETWORK message of the view"
+      ARTIST_PROVIDER_UNAVAILABLE,
+      "el aviso no intrusivo del proveedor"
     );
-    assert.equal(controls.retry.hidden, false, "Reintentar is visible");
+    assert.equal(
+      controls.message.textContent.includes(ARTIST_SEARCH_ERROR),
+      false,
+      "el texto genérico de error ya no se pinta en esta fase"
+    );
+    assert.equal(controls.retry.hidden, true, "sin banner de error");
     assert.equal(controls.input.disabled, false, "released by finally");
     assert.equal(controls.add.disabled, false, "released by finally");
     assert.equal(inputLog.enabledTimes, 1, "exactly one release");
@@ -1067,6 +1118,7 @@ test("AC-EFX-07 · with debouncedArtistSearch null the scheduler lazy-inits and 
   );
 
   t.mock.timers.tick(300);
+  await flush();
   assert.equal(
     searchCalls.length,
     1,
@@ -1086,6 +1138,7 @@ test("AC-EFX-08 · two scheduleArtistSearch calls inside the window run a single
 
   typeArtistQuery(controls.input, "Miles Davis");
   t.mock.timers.tick(300);
+  await flush();
 
   assert.equal(
     searchCalls.length,
