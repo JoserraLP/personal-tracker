@@ -680,9 +680,14 @@ test("AC-SEC-01-c · una escritura con artistId=99 sobre el doc {artistId:13} qu
 /* ================================================================== */
 
 test("SEC-CACHE-01 · update pasa solo por la rama validada: la primera allow no lo incluye y no contiene ||", () => {
-  assert.equal(ALLOWS.length, 2, "exactamente dos sentencias allow en el bloque");
+  assert.equal(ALLOWS.length, 3, "exactamente tres sentencias allow en el bloque (3-allow baseline)");
   assert.deepEqual(ALLOWS[0].ops, ["read", "delete"], "la primera allow es read, delete");
-  assert.deepEqual(ALLOWS[1].ops, ["create", "update"], "la segunda allow es create, update");
+  assert.deepEqual(ALLOWS[1].ops, ["create"], "la segunda allow es create (sin resource)");
+  assert.deepEqual(ALLOWS[2].ops, ["update"], "la tercera allow es update (solo rama validada)");
+  assert.ok(
+    !/(?<!request\.)\bresource\./.test(ALLOWS[1].cond),
+    "la allow de create no debe referenciar resource (es NULL en create)"
+  );
 
   const unvalidated = ALLOWS[0].cond;
   assert.ok(
@@ -693,9 +698,15 @@ test("SEC-CACHE-01 · update pasa solo por la rama validada: la primera allow no
     !/\bupdate\b/.test(ALLOWS[0].ops.join(",")),
     "update no puede figurar en la allow sin validar"
   );
+  const bareBlock = BLOCK.replace(/\/\/[^\n]*/g, "");
+  assert.equal(
+    (bareBlock.match(/allow\s+update\b/g) || []).length,
+    1,
+    "exactamente una allow de update en el bloque (3-allow baseline)"
+  );
   assert.ok(
-    !/allow\s+update\b/.test(BLOCK.replace(/\/\/[^\n]*/g, "")),
-    "ninguna allow de update fuera de la rama validada"
+    !ALLOWS.slice(0, 2).some((entry) => entry.ops.includes("update")),
+    "update no puede figurar en allow anteriores a la rama validada"
   );
 
   // La rama que sí gestiona update lleva TODAS las validaciones de campo.

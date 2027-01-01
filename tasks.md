@@ -1939,6 +1939,20 @@ incompatibilidad Windows/Node 24 de la forma de directorio).
   de despliegue registradas en el cuerpo de la PR: T13 Worker pendiente
   (cache-only hasta entonces) y publicación manual de reglas/índices en
   Firebase console si procede.
+- Post-despliegue (01/01/2027), fix de runtime verificado por el usuario:
+  guardado de artista reciente fallaba con `Missing or insufficient
+  permissions` con las reglas ya publicadas. Causa (ronda 2 de fixes de
+  T-final, la última permitida): en reglas de Firestore `resource` es NULL
+  en `create` y el guard anti-toma de control de la ronda 1
+  (`!("ownerId" in resource.data) || ...`) producía un error de evaluación
+  que denegaba TODO create (el mock de tests trataba `resource.data` como
+  `{}` y lo enmascaraba). Fix: `allow create` (solo campos) y
+  `allow update` (campos + preimagen `resource.data.ownerId ==
+  request.auth.uid`) separados en `firestore.rules`; baseline del test
+  estructural actualizado a 3 allows (creación sin `resource.`,
+  update con guard al final); suites ac-dz-recent-artists 5/5,
+  quotes.rules 11/11, glob experiences 143/143. Requiere redeploy manual
+  de `firestore.rules` por el usuario.
 
 ### Orden de ejecucion
 
