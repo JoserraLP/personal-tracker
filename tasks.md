@@ -1934,6 +1934,11 @@ incompatibilidad Windows/Node 24 de la forma de directorio).
   fichero; BOM 0.
 - T13 (#385) permanece abierta: deploy externo del Worker, pendiente por
   diseno; no bloquea el cierre del delta (AC-APP-01-a cache-only).
+- Despliegue (01/01/2027): PR #386 (dev → main) creada y fusionada con
+  merge regular (commit `84d12b6` en `main`; rama `dev` preservada). Notas
+  de despliegue registradas en el cuerpo de la PR: T13 Worker pendiente
+  (cache-only hasta entonces) y publicación manual de reglas/índices en
+  Firebase console si procede.
 
 ### Orden de ejecucion
 
