@@ -1877,3 +1877,74 @@ dependencia.
   1 MAJOR (gate del fallback < 2 caracteres) corregido en 1 ronda de fix y
   re-verificado por QA (caso nuevo AC-SBC-6(d)); sin otros hallazgos.
   Commit en `dev` con mensaje ASCII; issues cerradas.
+
+## Cambio «experiences-deezer-artists-cache» (cache de artistas Deezer + emparejamiento por nombre) — delta aprobado
+
+Fuente de verdad:
+`openspec/changes/experiences-deezer-artists-cache/specs-delta.md` (namespace
+`DZ`; REQ-PROV-01..03, DB-CACHE-01, SEC-CACHE-01, REQ-REPO-01, ALG-NORM-01,
+REQ-MATCH-01, ALG-DEDUP-01, REQ-UI-01..03, REQ-APP-01, REQ-CSP-01,
+REQ-TEST-01, AC-PROV/SEC/REPO/NORM/MATCH/DEDUP/UI/APP/CSP/TEST-*). Agrupado
+por fichero, un solo propietario por fichero. Reflejo de
+`openspec/changes/experiences-deezer-artists-cache/tasks.md`
+(T1..T13 + T-final). Specs citadas por ID
+(`rg "REQ-PROV-01" openspec/changes/experiences-deezer-artists-cache/`).
+Resolución de rutas del delta a ficheros reales: `experiencesApiClient.js` →
+`js/experiences/experiencesApiClient.js`; `experiencesRepository.js` →
+`js/experiences/experiencesRepository.js`; `experiencesState.js` →
+`js/experiences/experiencesState.js`; `experiencesView.js` →
+`js/experiences/experiencesView.js`; `vinylsView.js` →
+`js/vinyls/vinylsView.js`; `app.js` → `js/app.js`; `index.html` → `index.html`;
+tests en `tests/experiences/`. Dependencia clave declarada en la auditoría
+(fix 7): **T2 depende de T4** (`normalizeName` compartido, definido en
+`experiencesState.js`). T13 es tarea externa (deploy del Proxy Worker),
+pendiente por diseno: sin ella la app corre en cache-only (comportamiento
+especificado en AC-APP-01-a). Ejecución de suites:
+`node --test --experimental-test-module-mocks "tests/**/*.test.mjs"` (glob,
+incompatibilidad Windows/Node 24 de la forma de directorio).
+
+| ID | Owner | Ficheros | Spec IDs | Dep | Tarea / Done when (resumen BDD) | Estado |
+|---|---|---|---|---|---|---|
+| T1 | devops | `firestore.rules` | SEC-CACHE-01, DB-CACHE-01, AC-SEC-01-a..c | — | Match plano `recent_artists/{artistId}` owner-only: `allow read, delete: if isOwner();` y `allow create, update` solo por la rama validada (sin OR que anule la validacion: fix 2) con `ownerId == request.auth.uid`, `artistId == artistId`, `name` string no vacio, `normalizedName` string y `usedAt` timestamp; matches y funciones previos intactos; UTF-8 sin BOM | done (match `recent_artists/{artistId}` owner-only añadido; read/delete via ownerId==resource.data.ownerId, create/update solo por la rama validada; guard de update `resource.data.ownerId == request.auth.uid` anti-toma de control entre propietarios (fix CRITICAL de la auditoria); llaves equilibradas, BOM 0; waiver dry-run sin proyecto activo, patron T-G14; baseline de reglas de quotes 31→32 rutas; issue #372) |
+| T2 | dev-backend | `js/experiences/experiencesApiClient.js` | REQ-PROV-01..03, API-PROV-01, AC-PROV-01-a/b, AC-PROV-02-a..d, AC-PROV-03-a | T4 | Cliente del proxy Deezer: unica ruta `{PROXY_URL}/deezer/search/artist` (sin `api.deezer.com` ejecutable, solo comentario de alternativa futura); normalizacion a `ArtistSearchResult` discriminado (`ok`/`kind`); 429→`rate_limited` con `Retry-After`→ms, 5xx→`http_error`, red/abort→`not_available`/`aborted`, payload no-array→`invalid_payload`; descarte de elementos sin `id`/`name`; `normalizedName` via `normalizeName` importada de `experiencesState.js` (T4); `console.warn` en errores; sin reintento automatico (propaga `retryAfterMs`) | done (searchArtists via {PROXY_URL}/deezer/search/artist exclusiva; contrato discriminado ok/kind; 429→rate_limited con Retry-After→ms, 5xx→http_error, red/abort→not_available/aborted, payload no-array→invalid_payload; descarte de elementos invalidos; normalizedName compartida de T4; console.warn; sin reintento; searchCities intacto; node --check OK, BOM 0; issue #377) |
+| T3 | dev-backend | `js/experiences/experiencesRepository.js` | DB-CACHE-01, REQ-REPO-01, AC-REPO-01-a..c | T1, T2 | CRUD de cache `recent_artists`: `getRecentArtists(uid, limit=10)` con `where ownerId` + `orderBy usedAt desc`; `upsertRecentArtist(uid, artist, now)` con `set merge` sobre doc `artistId` refrescando `usedAt`/identidad sin duplicar doc; `deleteRecentArtist(uid, artistId)`; todos los metodos con filtro `ownerId`; `SESSION_EXPIRED` sin sesion (patron SEC-V03) | done (getRecentArtists with ownerId+orderBy usedAt desc+limit; upsertRecentArtist set merge sin duplicar doc refrescando usedAt/identidad; deleteRecentArtist; filtro ownerId en todos; SESSION_EXPIRED; node --check OK, BOM 0; issue #373) |
+| T4 | tech-lead | `js/experiences/experiencesState.js` | ALG-NORM-01, REQ-MATCH-01, AC-NORM-01-a/b, AC-MATCH-01-a..e | — | `normalizeName` compartida (trim, NFD sin diacriticos, lowercase, colapso de espacios internos a uno; "AC/DC"→"ac/dc" sin tocar simbolos); `matchVinylsByArtistName` puro en tiempo de lectura comparando `normalizedName`; sin escritura de `artistId` en vinilos ni migracion/backfill (fuera de alcance); vinilos sin artista valido se omiten sin error | done (normalizeName trim+NFD+lowercase+colapso de espacios, simbolos intactos; matchVinylsByArtistName puro por normalizedName con relatedExperiences via vinylId; sin escritura de artistId ni backfill; exports previos intactos; node --check OK, BOM 0; issue #379) |
+| T5 | dev-frontend | `js/experiences/experiencesView.js` | REQ-UI-01..03, ALG-DEDUP-01, UI-AUTOCOMPLETE, AC-UI-01-a..c, AC-UI-02-a, AC-UI-03-a/b | T2, T3, T4 | Autocompletado: opciones de cache (`normalizedName.includes(q-normalizado)`) inmediatas + fusion remota con `mergeArtists` (dedup por `artistId`, cache-first); `upsertRecentArtist` al seleccionar; estados `AutocompleteState` con aviso no intrusivo de proveedor no disponible (`console.warn`) y de `rate_limited` con bloqueo ~`retryAfterMs`; perfil de artista (imagen/placeholder, vinilos, experiencias) sin duplicados | done (mergeArtists exportada cache-first por String(artistId) con cap y sin mutacion; cache options inmediatas + fusion remota; upsertRecentArtist al seleccionar (fire-and-forget con catch); fases provider_unavailable/rate_limited con aviso no intrusivo, console.warn y bloqueo ~retryAfterMs con timer limpiado en unmount; perfil de artista dialogo dinamico con imagen/placeholder y hook de datos setArtistProfileDataProvider; node --check OK, BOM 0; issues #376) |
+| T6 | dev-frontend | `js/vinyls/vinylsView.js` | REQ-UI-03, AC-UI-03-a/c | T4, T5 | Deduplicacion de artistas y render del perfil de artista desde el estado compartido (`experiencesState`): mismos datos que `experiencesView`, sin doble render ni vinilos duplicados; imagen con fallback/placeholder | done (perfil de artista desde el estado compartido via matchVinylsByArtistName importada de experiencesState; dialogo dinamico dedup por doc id, imagen con placeholder y teardown en mount/unmount; proveedor inyectado setVinylsArtistProfileDataProvider registrado por app.js — sin import directo del repositorio de experiences (fix MAJOR de la auditoria); artist label clickable con aria-label; node --check OK, BOM 0; issue #374) |
+| T7 | dev-frontend | `js/app.js` | REQ-APP-01, AC-APP-01-a | T2, T3, T5 | Orquestacion: init del repositorio de cache, flujo autocompletado, construccion del perfil de artista, propagacion del estado de error del proveedor a la UI (sin `catch` silenciosos ni promesas sin manejar); degradacion a cache-only si el Worker no esta desplegado con aviso visible | done (mountExperiences(currentUserUid || null); registro idempotente de setArtistProfileDataProvider y setVinylsArtistProfileDataProvider via import dinamico feature-detected con try/catch + console.warn es; proveedor nunca rechaza; resto del fichero intacto; ac-e13 7/7 y ac-e18 9/9; node --check OK, BOM 0; issue #380) |
+| T8 | devops | `index.html` (solo verificacion) | REQ-CSP-01, AC-CSP-01-a | — | Verificacion sin edicion de codigo: confirmar que `connect-src` permite `*.workers.dev` / dominio de `{PROXY_URL}`; registrar hallazgo si falta | done (PASS: connect-src en index.html:9 ya permite https://*.workers.dev; sin edicion de codigo; registrado en issues #375 y en el Estado) |
+| T9 | qa-engineer | `tests/experiences/*.test.mjs` (cliente) | REQ-PROV-01..03, AC-PROV-01-a/b, AC-PROV-02-a..d, AC-TEST-01-a | T2 | Tests de cliente: stub de `fetch` (modulo mock; falla si se llama con URL no stubbed) para 200 valido (descarte de elementos invalidos), 429 con `Retry-After`, 503, red, payload invalido; verificacion de que la URL usada es la del proxy; sin red real | done (suites ac-dz-apiclient 10/10 y experiencesApiClient 13/13 con fetch stub estricto que falla con URL no stubbed; 200 valido con descarte, 429 Retry-After→7000, 503, red, abort, payload invalido; URL exacta del proxy y api.deezer.com solo en comentarios; sin red real; issue #378) |
+| T10 | qa-engineer | `tests/experiences/*.test.mjs` (repo+reglas) | REQ-REPO-01, SEC-CACHE-01, AC-REPO-01-a..c, AC-SEC-01-a..c | T1, T3 | Tests de repositorio y reglas: CRUD `recent_artists` (get ordenado/limitado, upsert merge actualizando `usedAt` sin duplicar doc, delete) y simulacion de reglas owner-only (permitido al owner; denegado a otro uid; denegado si `artistId` != docId) | done (experiencesRepository.test.mjs + ac-dz-recent-artists.test.mjs 21/21: CRUD ordenado/limitado, upsert merge sin duplicar, delete, SESSION_EXPIRED; reglas owner-only owner permitido / otro uid denegado / artistId mismatch denegado / update solo rama validada; helpers.mjs ampliado con limit y rutas planas; issue #382) |
+| T11 | qa-engineer | `tests/experiences/*.test.mjs` (estado) | ALG-NORM-01, REQ-MATCH-01, AC-NORM-01-a/b, AC-MATCH-01-a..e | T4 | Tests de estado: `normalizeName` (acentos, espacios, homonimos parciales), `matchVinylsByArtistName` (empareja acentos/espacios, no empareja "man eskin" vs "maneskin", omite vinilos sin artista, simbolos como "AC/DC"), ausencia de escritura/migracion de `artistId` | done (ac-dz-state.test.mjs 11/11: normalizeName acentos/espacios/homonimos, matchVinylsByArtistName empareja y no empareja man eskin vs maneskin, omite sin artista, ac/dc solo con ac/dc, sin escritura/migracion de artistId; issue #384) |
+| T12 | qa-engineer | `tests/experiences/*.test.mjs` (fusion+UI) | ALG-DEDUP-01, REQ-UI-01..03, REQ-APP-01, AC-DEDUP-01-a/b, AC-UI-01-a..c, AC-UI-02-a, AC-UI-03-a/b/c, AC-APP-01-a, AC-TEST-01-a | T5, T6, T7 | Tests de fusion y UI: `mergeArtists` (dedup por `artistId`, cache-first, limite), autocompletado cache-only ante proveedor caido con aviso y `console.warn`, bloqueo por `rate_limited` con `retryAfterMs`, `upsertRecentArtist` al seleccionar, perfil sin duplicados, 0 `unhandledrejection` en cache-only | done (ac-dz-merge, ac-dz-autocomplete + suites de vista adaptadas al contrato nuevo: 143/143 en el glob de tests/experiences; mergeArtists dedup/cache-first/limite, cache-only con aviso y console.warn, bloqueo rate_limited ~7700 ms con timers falsos, upsert al seleccionar, perfil sin duplicados, AC-UI-03-c por asercion de fuente, 0 unhandledrejection; issue #381) |
+| T13 | (externo) | (fuera del repo: deploy del Proxy Worker) | Riesgo R1 (proposal.md), AC-APP-01-a | — | Deploy del Proxy Worker con ruta `/deezer/search/artist` y `{PROXY_URL}` accesible; sin ella la app corre en modo cache-only (comportamiento especificado); pendiente por diseno | todo (externa, pendiente por diseno; issue #385 abierta) |
+| T-final | code-reviewer | (solo lectura) `openspec/changes/experiences-deezer-artists-cache/*.md` + `git diff` | todos los IDs del delta | T1..T13 | Auditoria unica limitada a defectos bloqueantes (CRITICAL/MAJOR); resultado de la auditoria de la delta: 7 hallazgos (3 CRITICAL, 4 MAJOR) ya corregidos en `proposal.md`/`specs-delta.md`/`tasks.md` en la misma sesion (fixes 1-7) | done (APPROVED en 1 ronda unica con fixes: ronda 1 — 2 CRITICAL corregidos (guard de update resource.data.ownerId==auth.uid anti-toma de control entre propietarios en firestore.rules; indice compuesto recent_artists ownerId ASC + usedAt DESC en firestore.indexes.json, DB-CACHE-01) y 1 MAJOR corregido (vinylsView sin import directo del repositorio de experiences; proveedor inyectado setVinylsArtistProfileDataProvider registrado desde app.js); veredicto de cierre APPROVED con BOM 0 en los 7 ficheros del delta y aserciones reales; waiver: redaccion de proposal.md:67 aplazada por restriccion de permisos, patron T-E21; issue #383) |
+
+### Bateria completa y cierre
+
+- Bateria completa `node --test --experimental-test-module-mocks
+  "tests/**/*.test.mjs"`: **852/852** en verde, 0 skip (incluido el fix del
+  baseline de `tests/quotes/quotes.rules.test.mjs` 31→32 rutas por el match
+  nuevo `recent_artists`).
+- T8 (verificacion CSP, AC-CSP-01-a): PASS — `connect-src` ya permite
+  `https://*.workers.dev` en `index.html:9`; sin edicion de codigo.
+- Alcance del diff verificado: solo ficheros del delta + `tasks.md` +
+  `tests/experiences/*` + `tests/quotes/quotes.rules.test.mjs` +
+  `firestore.indexes.json`; `index.html` y `css/` intactos; un escritor por
+  fichero; BOM 0.
+- T13 (#385) permanece abierta: deploy externo del Worker, pendiente por
+  diseno; no bloquea el cierre del delta (AC-APP-01-a cache-only).
+
+### Orden de ejecucion
+
+`T8` (verificacion) ∥ `T1` ∥ `T4` → `T2` (depende de T4) → `T3` → `T5` → `T6` →
+`T7` → `T9` → `T10` → `T11` → `T12` → `T13` (externa, pendiente por diseno) →
+`T-final` (auditoria unica).
+
+### Issues
+
+Mapa de issues (cambio `experiences-deezer-artists-cache`, prefijo `[DZ-*]`):
+T1=#372, T2=#377, T3=#373, T4=#379, T5=#376, T6=#374, T7=#380, T8=#375,
+T9=#378, T10=#382, T11=#384, T12=#381, T13=#385, T-final=#383. Estado al
+cierre: #372-#384 cerradas tras verificacion y commit; #385 (T13, deploy
+externo del Worker) permanece abierta `blocked` por diseno.

@@ -9,39 +9,55 @@
 //         shorter than 2 chars never touch the network; any rejection,
 //         HTTP error or the 8 s timeout raises the typed
 //         GEOCODING_UNAVAILABLE error that drives the manual fallback.
-// AC-E05 / REQ-EFX-01: searchArtists keeps only `type === "artist"`
-//         records deduped by id inside a discriminated result: a dead
-//         proxy reports `{ok:false, error:"NETWORK"}` (never an empty
-//         list), an unconfigured proxy reports
-//         `{ok:false, error:"NOT_CONFIGURED"}` without any request and a
-//         query shorter than 2 chars resolves `{ok:true, artists: []}`
-//         without any request; buildManualArtist returns
-//         `source: "manual"` with a null id.
-// Q-E01: the client reuses `discogsBaseUrl()` / `isDiscogsConfigured()`
-//         from js/vinyls/vinylsApiClient.js and never reaches
-//         api.discogs.com directly.
+// DZ-T9 / AC-E05 (migrated from the old T-EFX contract to the Deezer
+//         proxy contract, REQ-PROV-01..03): searchArtists returns the
+//         discriminated ArtistSearchResult — a valid 200 payload
+//         resolves `{ok:true, kind:"success"}` with the records
+//         normalized (entries without a numeric `id` or without a
+//         non-empty `name` discarded), a dead proxy resolves
+//         `{ok:false, kind:"not_available"}`, an HTTP 503 resolves
+//         `{ok:false, kind:"http_error"}` with a non-empty `message` and
+//         a `console.warn`, and a query shorter than 2 chars resolves
+//         `{ok:true, kind:"success", artists:[]}` without any request;
+//         buildManualArtist returns `source: "manual"` with a null id.
+// Q-E01: the artist URL is built from `PROXY_URL` of js/config.js as
+//         `{PROXY_URL}/deezer/search/artist` and never reaches
+//         api.deezer.com directly.
 // Q-E03: no real network and no real timers — `globalThis.fetch` is a
-//         stub saved/restored around the suite, the 8 s AbortSignal is
-//         captured from the fetch init and the timeout runs on
-//         `t.mock.timers`.
-//
-// The vinyls client is replaced via `mock.module` with a mutable double so
-// a single load of the experiences client covers both the configured and
-// the unconfigured proxy states (the experiences client imports it with a
-// fixed specifier, so it cannot be cache-busted from here).
+//         stub saved/restored around the suite that THROWS on any URL
+//         which is neither the geocoding route nor the proxy Deezer
+//         route (AC-TEST-01-a), the AbortSignal is captured from the
+//         fetch init and the timeout runs on `t.mock.timers`.
 // =============================================================
 
 import assert from "node:assert/strict";
-import test, { beforeEach, mock } from "node:test";
+import test, { mock } from "node:test";
+
+import { PROXY_URL } from "../../js/config.js";
 
 /** Pristine `fetch` captured once so restore never chains mocks (Q-E03). */
 const originalFetch = globalThis.fetch;
 const installedFetches = [];
 
 /**
+ * Only the geocoding route and the Proxy Worker Deezer route are
+ * allowed: any other URL makes the stub throw, so a real network call
+ * can never happen silently (AC-TEST-01-a).
+ * @param {string} url
+ */
+function assertStubbedUrl(url) {
+  const allowed =
+    url.startsWith("https://geocoding-api.open-meteo.com/v1/search?") ||
+    url.startsWith(`${PROXY_URL.trim()}/deezer/search/artist?`);
+  if (allowed) return;
+  throw new Error(`AC-TEST-01-a · fetch called with an unstubbed URL: ${url}`);
+}
+
+/**
  * Replaces `globalThis.fetch` with a stub recording `{ url, init }`.
  * `payload` may be a body, a full response (`{ ok, status, json }`) or a
- * function receiving `(url, entry)` that returns/throws. The returned
+ * function receiving `(url, entry)` that returns/throws. Unstubbed URLs
+ * throw instead of reaching the network (AC-TEST-01-a). The returned
  * array carries `restore()`; every install is tracked so `test.after`
  * puts the pristine `fetch` back (no leaked mocks, no real network).
  *
@@ -53,6 +69,7 @@ function installFetch(payload) {
   globalThis.fetch = async (url, init = {}) => {
     const entry = { url: String(url), init };
     calls.push(entry);
+    assertStubbedUrl(entry.url);
 
     const body =
       typeof payload === "function" ? await payload(entry.url, entry) : payload;
@@ -71,43 +88,7 @@ function installFetch(payload) {
   return calls;
 }
 
-// -------------------------------------------------------------
-// Module double: the vinyls signatures reused by the client (Q-E01)
-// -------------------------------------------------------------
-
-const VINYLS_MODULE_URL = new URL(
-  "../../js/vinyls/vinylsApiClient.js",
-  import.meta.url
-).href;
-
-const discogsDouble = {
-  configured: true,
-  baseUrl: "https://proxy.test.example/discogs",
-  configuredCalls: 0,
-  baseUrlCalls: 0,
-};
-
-mock.module(VINYLS_MODULE_URL, {
-  namedExports: {
-    isDiscogsConfigured: () => {
-      discogsDouble.configuredCalls += 1;
-      return discogsDouble.configured;
-    },
-    discogsBaseUrl: () => {
-      discogsDouble.baseUrlCalls += 1;
-      return discogsDouble.baseUrl;
-    },
-  },
-});
-
 const client = await import("../../js/experiences/experiencesApiClient.js");
-
-beforeEach(() => {
-  discogsDouble.configured = true;
-  discogsDouble.baseUrl = "https://proxy.test.example/discogs";
-  discogsDouble.configuredCalls = 0;
-  discogsDouble.baseUrlCalls = 0;
-});
 
 test.after(() => {
   mock.restoreAll();
@@ -357,72 +338,73 @@ test("AC-E04 · toTravelData trims transport, maps empty transport to null and d
 });
 
 // -------------------------------------------------------------
-// AC-E05 — Discogs artist search through the proxy
+// REQ-PROV-01..02 — Deezer artist search through the Proxy Worker
+// (migrated from the old T-EFX `{ok, error, message}` contract)
 // -------------------------------------------------------------
 
-test("AC-E05 · searchArtists keeps only type artist results and dedupes by id", async () => {
+test("AC-PROV-02-a · searchArtists normalizes a valid Deezer payload, discards invalid records and calls only the proxy route", async () => {
   const calls = installFetch({
-    results: [
-      {
-        id: 111,
-        type: "artist",
-        title: "Rosalía",
-        thumb: "https://img.test/111.jpg",
-      },
-      { id: 111, type: "artist", title: "Rosalía duplicate" },
-      { id: 222, type: "label", title: "Fake Label" },
-      {
-        id: 333,
-        type: "artist",
-        title: "Bad Bunny",
-        cover_image: "https://img.test/333.jpg",
-      },
-      { type: "artist", title: "Missing Id" },
-      { id: 444, type: "artist", title: "" },
-      { id: 555, type: "release", title: "Album" },
-      { id: 666, type: "artist", title: "Named Artist" },
+    data: [
+      { id: 13, name: "Eminem", picture_medium: "u" },
+      { id: "x", name: "Sin id numérico" },
+      { id: 14, name: "" },
+      { id: 15, name: "Bad Bunny", picture_medium: "https://img.test/15.jpg" },
     ],
   });
 
-  // REQ-EFX-01: the success branch is discriminated (`ok: true`) and the
-  // items are normalized to `{id, name, thumbUrl}`. The label/release
-  // records are dropped, the duplicate id is deduped (first wins) and the
-  // id-less artist keeps a stable slug id.
-  const result = await client.searchArtists("Rosalía");
+  const result = await client.searchArtists("Eminem");
 
   assert.equal(calls.length, 1);
-  const url = new URL(calls[0].url);
   assert.equal(
-    calls[0].url.startsWith(`${discogsDouble.baseUrl}/database/search`),
-    true,
-    "the URL is built from discogsBaseUrl() (Q-E01)"
+    calls[0].url,
+    `${PROXY_URL.trim()}/deezer/search/artist?q=Eminem&limit=8`,
+    "the request goes to the Proxy Worker Deezer route (AC-PROV-01-a)"
   );
-  assert.equal(url.searchParams.get("type"), "artist");
-  assert.equal(url.searchParams.get("q"), "Rosalía");
-  assert.equal(calls[0].url.includes("api.discogs.com"), false);
-  assert.equal(calls[0].init.headers.Authorization, undefined);
+  assert.equal(calls[0].url.includes("api.deezer.com"), false);
+  assert.equal(calls[0].init.method, "GET");
 
+  // REQ-PROV-02: the success branch is discriminated (`ok`/`kind`) and
+  // the records are normalized to NormalizedArtist; the entries without
+  // a numeric id or without a non-empty name are discarded.
   assert.equal(result.ok, true, "a successful search resolves ok:true");
-  assert.deepEqual(result.artists, [
-    { id: "111", name: "Rosalía", thumbUrl: "https://img.test/111.jpg" },
-    { id: "333", name: "Bad Bunny", thumbUrl: "https://img.test/333.jpg" },
-    { id: "missing-id", name: "Missing Id", thumbUrl: null },
-    { id: "666", name: "Named Artist", thumbUrl: null },
-  ]);
+  assert.equal(result.kind, "success");
+  assert.equal(result.artists.length, 2, "invalid records are discarded");
+  assert.deepEqual(result.artists[0], {
+    artistId: "13",
+    name: "Eminem",
+    normalizedName: "eminem",
+    imageUrl: "u",
+    source: "remote",
+  });
+  assert.deepEqual(result.artists[1], {
+    artistId: "15",
+    name: "Bad Bunny",
+    normalizedName: "bad bunny",
+    imageUrl: "https://img.test/15.jpg",
+    source: "remote",
+  });
 });
 
-test("AC-E05 · searchArtists reports a dead proxy as ok:false NETWORK, never as an empty list", async () => {
+test("AC-PROV-02-c · a dead proxy resolves not_available and an HTTP 503 resolves http_error, both logged and never as an empty list", async (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
+
   const rejectionCalls = installFetch(() => {
     throw new TypeError("fetch failed");
   });
   const rejected = await client.searchArtists("Rosalía");
   assert.equal(rejected.ok, false, "a network drop is never an empty list");
-  assert.equal(rejected.error, "NETWORK");
+  assert.equal(rejected.kind, "not_available");
   assert.ok(
     typeof rejected.message === "string" && rejected.message.length > 0,
     "the failure carries an actionable es-ES message"
   );
   assert.equal(rejectionCalls.length, 1);
+  assert.equal(
+    rejectionCalls[0].url.startsWith(
+      `${PROXY_URL.trim()}/deezer/search/artist?`
+    ),
+    true
+  );
 
   const httpCalls = installFetch({
     ok: false,
@@ -431,32 +413,49 @@ test("AC-E05 · searchArtists reports a dead proxy as ok:false NETWORK, never as
   });
   const failed = await client.searchArtists("Rosalía");
   assert.equal(failed.ok, false);
-  assert.equal(
-    failed.error,
-    "NETWORK",
-    "any unlisted status collapses into NETWORK (ALG-EFX-01)"
+  assert.equal(failed.kind, "http_error");
+  assert.equal(failed.status, 503);
+  assert.ok(
+    typeof failed.message === "string" && failed.message.length > 0,
+    "HTTP failures are never silent (REQ-PROV-02)"
   );
-  assert.ok(failed.message.length > 0);
   assert.equal(httpCalls.length, 1);
+
+  assert.ok(
+    warn.mock.callCount() >= 1,
+    "console.warn is registered on every failure (sin silencios)"
+  );
 });
 
-test("AC-E05 · isDiscogsConfigured() false means no request at all", async () => {
-  discogsDouble.configured = false;
-  const calls = installFetch({ results: [] });
+test("AC-PROV-03-a · a rate_limited response ends searchArtists with a single HTTP request (no automatic retry)", async (t) => {
+  t.mock.method(console, "warn", () => {});
 
-  const result = await client.searchArtists("Rosalía");
-  assert.equal(result.ok, false, "an unconfigured proxy is a typed failure");
-  assert.equal(result.error, "NOT_CONFIGURED");
-  assert.ok(
-    typeof result.message === "string" && result.message.length > 0,
-    "the failure carries an actionable es-ES message"
+  const calls = installFetch({
+    ok: false,
+    status: 429,
+    headers: { "Retry-After": "7" },
+    json: async () => ({ error: { type: "quota" } }),
+  });
+
+  const result = await client.searchArtists("Eminem");
+
+  assert.equal(result.ok, false);
+  assert.equal(result.kind, "rate_limited");
+  assert.equal(result.status, 429);
+  assert.equal(result.retryAfterMs, 7000, "Retry-After seconds → ms");
+  assert.ok(result.message.length > 0);
+
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(
+    calls.length,
+    1,
+    "no second HTTP request inside the same cycle (the UI decides the delay)"
   );
-
-  assert.equal(calls.length, 0, "no request without a configured proxy");
 });
 
 test("AC-E05 · an artist query shorter than 2 chars resolves to ok:true [] without any request", async () => {
-  const calls = installFetch({ results: [] });
+  const calls = installFetch({ data: [] });
 
   for (const query of ["", "   ", "r"]) {
     const result = await client.searchArtists(query);
@@ -465,6 +464,7 @@ test("AC-E05 · an artist query shorter than 2 chars resolves to ok:true [] with
       true,
       "a short query is a real empty result, not a failure"
     );
+    assert.equal(result.kind, "success");
     assert.deepEqual(result.artists, []);
   }
 
@@ -487,36 +487,26 @@ test("AC-E05 · buildManualArtist returns source manual with a null id", () => {
 });
 
 // -------------------------------------------------------------
-// Q-E01 — signatures reused from js/vinyls/vinylsApiClient.js
+// Q-E01 — the artist route is built from config.PROXY_URL
 // -------------------------------------------------------------
 
-test("Q-E01 · the client reuses discogsBaseUrl() and isDiscogsConfigured() from the vinyls library", async () => {
-  const realVinyls = await import(
-    new URL("../../js/vinyls/vinylsApiClient.js?q-e01=1", import.meta.url).href
-  );
+test("Q-E01 · the artist URL is built from config.PROXY_URL as {PROXY_URL}/deezer/search/artist", async () => {
   const config = await import("../../js/config.js");
+  const calls = installFetch({ data: [] });
 
-  assert.equal(typeof realVinyls.isDiscogsConfigured, "function");
-  assert.equal(typeof realVinyls.discogsBaseUrl, "function");
-  assert.equal(
-    realVinyls.isDiscogsConfigured(),
-    true,
-    "the repo PROXY_URL has content (js/config.js:59)"
-  );
-  assert.equal(
-    realVinyls.discogsBaseUrl(),
-    `${config.PROXY_URL.trim()}/discogs`
-  );
-
-  discogsDouble.configuredCalls = 0;
-  discogsDouble.baseUrlCalls = 0;
-  const calls = installFetch({ results: [] });
-
-  await client.searchArtists("Rosalía");
+  const result = await client.searchArtists("Rosalía");
 
   assert.equal(calls.length, 1);
-  assert.ok(discogsDouble.configuredCalls >= 1, "isDiscogsConfigured() consulted");
-  assert.ok(discogsDouble.baseUrlCalls >= 1, "discogsBaseUrl() builds the URL");
+  assert.equal(
+    calls[0].url,
+    `${config.PROXY_URL.trim()}/deezer/search/artist?q=Rosal%C3%ADa&limit=8`,
+    "the URL comes from js/config.js PROXY_URL (REQ-PROV-01)"
+  );
+  assert.equal(calls[0].url.includes("api.deezer.com"), false);
+  assert.equal(calls[0].url.includes("api.discogs.com"), false);
+  assert.equal(result.ok, true);
+  assert.equal(result.kind, "success");
+  assert.deepEqual(result.artists, []);
 });
 
 // -------------------------------------------------------------
@@ -524,7 +514,7 @@ test("Q-E01 · the client reuses discogsBaseUrl() and isDiscogsConfigured() from
 // -------------------------------------------------------------
 
 test("Q-E03 · every call goes through the stubbed globalThis.fetch with a captured AbortSignal", async () => {
-  const calls = installFetch({ results: [] });
+  const calls = installFetch({ data: [] });
 
   assert.notEqual(globalThis.fetch, originalFetch, "fetch is stubbed");
 
@@ -546,9 +536,9 @@ test("Q-E03 · every call goes through the stubbed globalThis.fetch with a captu
     /^https:\/\/geocoding-api\.open-meteo\.com\/v1\/search\?/u
   );
   assert.equal(
-    new URL(calls[1].url).searchParams.get("type"),
-    "artist",
-    "Discogs goes through the proxy only, never directly"
+    calls[1].url,
+    `${PROXY_URL.trim()}/deezer/search/artist?q=Rosal%C3%ADa&limit=8`,
+    "Deezer goes through the proxy only, never api.deezer.com"
   );
-  assert.equal(calls[1].url.includes("api.discogs.com"), false);
+  assert.equal(calls[1].url.includes("api.deezer.com"), false);
 });

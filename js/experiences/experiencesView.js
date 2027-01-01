@@ -64,8 +64,10 @@ import {
   filterExperiences,
   getVisitedCountryCodes,
   isValidCategorySlug,
+  matchVinylsByArtistName,
   normalizeExperience,
   normalizeExperienceCategory,
+  normalizeName,
   pickRandomExperience,
   sortExperiences,
 } from "./experiencesState.js";
@@ -84,6 +86,7 @@ import {
   addExperience,
   deleteExperience,
   deleteExperienceCategory,
+  getRecentArtists,
   listExperienceCategories,
   listExperiences,
   migrateLegacyExperiences,
@@ -92,6 +95,7 @@ import {
   setExperienceStatus,
   updateExperience,
   upsertExperienceCategory,
+  upsertRecentArtist,
 } from "./experiencesRepository.js";
 
 import {
@@ -116,19 +120,24 @@ import {
 
 /**
  * @typedef {Object} ArtistDraft
- * @property {string|null} id Discogs id (`null` for a manual artist).
+ * @property {string|null} id Deezer id (`null` for a manual artist).
  * @property {string} name
- * @property {"discogs"|"manual"} source
+ * @property {"remote"|"manual"} source
  * @property {string|null} imageUrl
  */
 
 /**
- * Artist of the search of the concert form (REQ-EFX-01).
+ * Suggestion of the artist search: a cached artist (with its `usedAt`)
+ * or an artist of the Deezer proxy (REQ-UI-01, REQ-UI-02,
+ * UI-AUTOCOMPLETE).
  *
- * @typedef {Object} ArtistSearchItem
- * @property {string} id Stable id (Discogs id or derived slug).
+ * @typedef {Object} ArtistSuggestion
+ * @property {string} artistId
  * @property {string} name
- * @property {string|null} thumbUrl
+ * @property {string} normalizedName
+ * @property {string} [imageUrl]
+ * @property {number} [usedAt]
+ * @property {"remote"|"manual"} source
  */
 
 /**
@@ -142,7 +151,33 @@ import {
  *   | { phase: "loading"; query: string }
  *   | { phase: "empty"; query: string }
  *   | { phase: "error"; query: string; error: string; message: string }
- *   | { phase: "results"; query: string; artists: ArtistSearchItem[] }} ArtistSearchState
+ *   | { phase: "provider_unavailable"; query: string; artists: ArtistSuggestion[] }
+ *   | { phase: "rate_limited"; query: string; artists: ArtistSuggestion[] }
+ *   | { phase: "results"; query: string; artists: ArtistSuggestion[] }} ArtistSearchState
+ */
+
+/**
+ * Artist whose profile is opened (REQ-UI-03).
+ *
+ * It accepts the draft shape of the concert form (`id`, `name`,
+ * `imageUrl`) and the normalized shape of the search (`artistId`,
+ * `name`, `imageUrl`).
+ *
+ * @typedef {Object} ArtistProfileRequest
+ * @property {string} [artistId]
+ * @property {string} [id]
+ * @property {string} name
+ * @property {string} [imageUrl]
+ * @property {string} [cacheImageUrl]
+ */
+
+/**
+ * Data of the profile of an artist (REQ-UI-03).
+ *
+ * @typedef {Object} ArtistProfileData
+ * @property {Array<Record<string, unknown>>} vinyls
+ * @property {Array<Record<string, unknown>>} experiences
+ * @property {Record<string, unknown>} [artist]
  */
 
 /**
@@ -203,6 +238,18 @@ const COUNTRY_BY_CODE = new Map(
 
 /** Minimum length of a free-text query (ALG-E02, ALG-E03). */
 const MIN_QUERY_LENGTH = 2;
+
+/**
+ * Maximum number of suggestions of the artist search (UI-AUTOCOMPLETE,
+ * REQ-UI-01).
+ */
+const AUTOCOMPLETE_LIMIT = 10;
+
+/**
+ * Maximum number of cached artists read from the repository
+ * (REQ-UI-01, AC-UI-01-a).
+ */
+const RECENT_ARTISTS_LIMIT = 10;
 
 /** Value of the filters and the orders that do not restrict (ALG-E05). */
 const ALL_FILTER_VALUE = "all";
@@ -367,9 +414,27 @@ const MESSAGES = Object.freeze({
   artistSearching: "Buscando…",
   artistRetry: "Reintentar",
   artistSearchError: "No se pudo buscar el artista. Inténtalo de nuevo.",
+  artistProviderUnavailable:
+    "Proveedor de artistas no disponible. Mostrando resultados guardados.",
+  artistRateLimited:
+    "Límite de búsquedas alcanzado. Reintentamos en unos segundos.",
   artistChipRemove: "Quitar",
   artistAdded: "Artista añadido.",
   artistRemoved: "Artista eliminado.",
+
+  // Artist profile (REQ-UI-03, AC-UI-03-a, AC-UI-03-b).
+  artistProfileButton: "Ver perfil",
+  artistProfileTitle: "Perfil del artista",
+  artistProfileClose: "Cerrar",
+  artistProfileNoImage: "Sin imagen",
+  artistProfileVinylsTitle: "Vinilos",
+  artistProfileExperiencesTitle: "Experiencias relacionadas",
+  artistProfileEmptyVinyls: "Sin vinilos emparejados.",
+  artistProfileEmptyExperiences: "Sin experiencias relacionadas.",
+  artistProfileUntitledVinyl: "Vinilo sin título",
+  artistProfileUntitledExperience: "Experiencia sin título",
+  artistProfileDataError:
+    "No se pudieron cargar los datos del perfil del artista.",
 
   // Categories (UI-E05, ALG-E04).
   categoryNewName: "Nombre de la categoría",
@@ -456,6 +521,46 @@ let artistScope = [];
 let artistChipScope = [];
 
 /**
+ * Provider of the data of the artist profile (REQ-UI-03).
+ *
+ * The view never reads the repository of the other modules by itself:
+ * `app.js` injects the provider with `setArtistProfileDataProvider`.
+ * The provider receives the artist and returns (or resolves to) its
+ * vinilos and its experiences.
+ *
+ * @type {null | ((artist: ArtistProfileRequest) => ArtistProfileData|Promise<ArtistProfileData>)}
+ */
+let artistProfileDataProvider = null;
+
+/**
+ * Listeners of the profile dialog of an artist (REQ-UI-03).
+ * @type {Array<() => void>}
+ */
+let artistProfileScope = [];
+
+/**
+ * Listeners of the `<dialog>` of the profile of an artist.
+ *
+ * They belong to the dialog itself (not to its content), so they
+ * survive a re-render and they are disposed with the dialog.
+ * @type {Array<() => void>}
+ */
+let artistProfileDialogScope = [];
+
+/**
+ * `<dialog>` of the profile of an artist (`null` when it is closed).
+ * @type {HTMLDialogElement|null}
+ */
+let artistProfileDialog = null;
+
+/**
+ * Guard token of the profile: it invalidates the answers that arrive
+ * after an unmount, so an in-flight load never paints over the next
+ * mount (pattern of `viewToken`).
+ */
+let artistProfileToken = 0;
+
+/**
  * Listeners of the migration notice. They are not disposed on unmount:
  * the notice lives in the section and must stay dismissable (UI-EFX-02).
  * @type {Array<() => void>}
@@ -470,6 +575,28 @@ let artistSearchState = { phase: "idle" };
 
 /** Last query of the artist search (the «Reintentar» button reuses it). */
 let lastArtistQuery = "";
+
+/**
+ * Id of the user that owns the view (`null` when it is unknown).
+ *
+ * It is the owner of the cached artists of the autocomplete
+ * (REQ-UI-01, REQ-UI-02).
+ * @type {string|null}
+ */
+let viewUid = null;
+
+/**
+ * Timestamp (ms) until which the artist proxy is rate limited
+ * (AC-UI-02-a).
+ */
+let artistRateLimitUntil = 0;
+
+/**
+ * Timer that closes the rate-limit window of the artist proxy
+ * (AC-UI-02-a).
+ * @type {ReturnType<typeof setTimeout>|null}
+ */
+let artistRateLimitTimer = null;
 
 /**
  * `true` when the notice of the migration was dismissed: it never
@@ -2406,7 +2533,7 @@ function draftFromExperience(experience) {
       ? concert.artists.map((artist) => ({
           id: artist.id || null,
           name: artist.name || "",
-          source: artist.source === "discogs" ? "discogs" : "manual",
+          source: artist.source === "manual" ? "manual" : "remote",
           imageUrl: artist.imageUrl || null,
         }))
       : [],
@@ -3267,17 +3394,22 @@ function scheduleArtistSearch() {
 }
 
 /**
- * Searches artists over the Discogs proxy and paints the state of the
+ * Searches artists over the Deezer proxy and paints the state of the
  * search.
  *
- * Explicit state machine (UI-EFX-01, REQ-EFX-02, ALG-EFX-02):
+ * Explicit state machine (UI-EFX-01, REQ-EFX-02, ALG-EFX-02,
+ * REQ-UI-01, REQ-UI-02, ALG-DEDUP-01):
  *
- * 1. `setArtistSearchLoading(true)` paints the `loading` phase.
+ * 1. The cached artists of the user are read and painted first, so the
+ *    local options appear before the proxy answers (AC-UI-01-a).
  * 2. The client resolves a discriminated result: `ok: true` paints
- *    `results` or `empty`; `ok: false` paints `error` with its message.
- * 3. An unexpected rejection paints `error` with the `NETWORK` code
- *    (the client promises never to throw, but the view never assumes it:
- *    AC-EFX-12).
+ *    `results` with the merged list (cache + proxy, deduplicated by
+ *    `String(artistId)`); `ok: false` paints `provider_unavailable`
+ *    (the cached options stay visible, AC-UI-01-c) or `rate_limited`
+ *    (AC-UI-02-a).
+ * 3. An unexpected rejection paints `provider_unavailable` (the client
+ *    promises never to throw, but the view never assumes it:
+ *    AC-EFX-12, AC-UI-01-c).
  * 4. The `finally` block always releases the controls (AC-EFX-04).
  *
  * @param {string} [queryOverride] Query to reuse (the «Reintentar» button).
@@ -3296,39 +3428,65 @@ async function runArtistSearch(queryOverride = "") {
   }
 
   lastArtistQuery = query;
+
+  // The proxy is rate limited: the request is not sent and the cached
+  // artists are painted with the notice of the limit (AC-UI-02-a).
+  if (Date.now() < artistRateLimitUntil) {
+    const limited = await loadCachedArtists(query);
+    if (token !== artistToken) return;
+    artistSearchState = { phase: "rate_limited", query, artists: limited };
+    renderArtistSearchState();
+    return;
+  }
+
   artistSearchState = { phase: "loading", query };
   setArtistSearchLoading(true);
   renderArtistSearchState();
 
+  // The cached artists are read before the proxy answers: they are
+  // painted as soon as they arrive (AC-UI-01-a).
+  let cached = [];
+
   try {
+    cached = await loadCachedArtists(query);
+    if (token !== artistToken) return;
+    artistSearchState = { phase: "results", query, artists: cached };
+    renderArtistSearchState();
+
     const result = await searchArtists(query);
     if (token !== artistToken) return;
 
     if (result && result.ok === true) {
-      const artists = Array.isArray(result.artists) ? result.artists : [];
+      const remote = Array.isArray(result.artists) ? result.artists : [];
+      const merged = mergeArtists(cached, remote, AUTOCOMPLETE_LIMIT);
       artistSearchState =
-        artists.length === 0
+        merged.length === 0
           ? { phase: "empty", query }
-          : { phase: "results", query, artists };
+          : { phase: "results", query, artists: merged };
+    } else if (result && result.kind === "rate_limited") {
+      applyArtistRateLimit(result);
+      warnArtistProvider(result.message);
+      artistSearchState = { phase: "rate_limited", query, artists: cached };
     } else {
-      const error =
-        result && typeof result.error === "string" ? result.error : "NETWORK";
-      const message =
-        result && typeof result.message === "string" && result.message !== ""
-          ? result.message
-          : MESSAGES.artistSearchError;
-      artistSearchState = { phase: "error", query, error, message };
+      // `not_available`, `aborted`, `http_error` and `invalid_payload`:
+      // the cached artists stay visible (AC-UI-01-c).
+      warnArtistProvider(result ? result.message : "");
+      artistSearchState = {
+        phase: "provider_unavailable",
+        query,
+        artists: cached,
+      };
     }
     renderArtistSearchState();
-  } catch {
+  } catch (error) {
     // Defensive path: the client never throws (D-EFX-01), but the view
-    // never assumes it (AC-EFX-12).
+    // never assumes it (AC-EFX-12, AC-UI-01-c).
     if (token !== artistToken) return;
+    warnArtistProvider(error && error.message ? error.message : "");
     artistSearchState = {
-      phase: "error",
+      phase: "provider_unavailable",
       query,
-      error: "NETWORK",
-      message: MESSAGES.artistSearchError,
+      artists: cached,
     };
     renderArtistSearchState();
   } finally {
@@ -3336,6 +3494,180 @@ async function runArtistSearch(queryOverride = "") {
     // (ALG-EFX-02, AC-EFX-04).
     if (token === artistToken) setArtistSearchLoading(false);
   }
+}
+
+/**
+ * Reads the cached artists of the user that match the query
+ * (REQ-UI-01, AC-UI-01-a).
+ *
+ * A failure never breaks the search: the cached list is simply empty
+ * and the problem is written in the console.
+ * @param {string} query
+ * @returns {Promise<Array<ArtistSuggestion>>}
+ */
+async function loadCachedArtists(query) {
+  if (!viewUid) return [];
+
+  let needle = "";
+  try {
+    needle = normalizeName(query);
+  } catch {
+    needle = "";
+  }
+  if (needle === "") return [];
+
+  try {
+    const entries = await getRecentArtists(viewUid, RECENT_ARTISTS_LIMIT);
+    if (!Array.isArray(entries)) return [];
+
+    return entries.filter((entry) => {
+      if (!entry || typeof entry !== "object") return false;
+      const normalized =
+        typeof entry.normalizedName === "string" && entry.normalizedName !== ""
+          ? entry.normalizedName
+          : normalizeName(String(entry.name === undefined ? "" : entry.name));
+      return normalized.includes(needle);
+    });
+  } catch (error) {
+    console.warn(
+      "[experiences] No se pudieron leer los artistas recientes.",
+      error
+    );
+    return [];
+  }
+}
+
+/**
+ * Merges the cached artists with the ones of the proxy
+ * (ALG-DEDUP-01).
+ *
+ * The cached artists come first (the most recently used first) and the
+ * ones of the proxy follow in arrival order. The key of the
+ * deduplication is `String(artistId)`: a proxy artist whose id is
+ * already cached never repeats an entry, but it can complete the image
+ * of the cached one. The inputs are never mutated.
+ *
+ * @param {Array<ArtistSuggestion>} cache Cached artists (with `usedAt`).
+ * @param {Array<ArtistSuggestion>} remote Artists of the proxy.
+ * @param {number} limit Maximum number of suggestions.
+ * @returns {Array<ArtistSuggestion>}
+ */
+export function mergeArtists(cache, remote, limit) {
+  const max = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 0;
+  if (max === 0) return [];
+
+  /** @type {Array<ArtistSuggestion>} */
+  const merged = [];
+  /** @type {Map<string, ArtistSuggestion>} */
+  const byKey = new Map();
+  /** @type {Set<string>} */
+  const cachedKeys = new Set();
+
+  const cached = Array.isArray(cache) ? [...cache] : [];
+  cached.sort((a, b) => usedAtOf(b) - usedAtOf(a));
+
+  for (const entry of cached) {
+    if (merged.length >= max) break;
+    if (!entry || typeof entry !== "object") continue;
+    const key = artistKey(entry);
+    if (key === "" || byKey.has(key)) continue;
+    const copy = { ...entry };
+    byKey.set(key, copy);
+    cachedKeys.add(key);
+    merged.push(copy);
+  }
+
+  const remoteList = Array.isArray(remote) ? remote : [];
+  for (const artist of remoteList) {
+    if (merged.length >= max) break;
+    if (!artist || typeof artist !== "object") continue;
+    const key = artistKey(artist);
+    if (key === "") continue;
+
+    const cachedCopy = byKey.get(key);
+    if (cachedCopy) {
+      // The cached artist wins, but the proxy can complete its image
+      // (ALG-DEDUP-01).
+      if (cachedKeys.has(key) && !cachedCopy.imageUrl && artist.imageUrl) {
+        cachedCopy.imageUrl = artist.imageUrl;
+      }
+      continue;
+    }
+
+    const copy = { ...artist };
+    byKey.set(key, copy);
+    merged.push(copy);
+  }
+
+  return merged;
+}
+
+/**
+ * Deduplication key of an artist (`String(artistId)`).
+ * @param {ArtistSuggestion} entry
+ * @returns {string}
+ */
+function artistKey(entry) {
+  if (!entry || typeof entry !== "object") return "";
+  const id = entry.artistId;
+  if (id === undefined || id === null) return "";
+  return String(id).trim();
+}
+
+/**
+ * Timestamp of the last use of a cached artist (0 when it is unknown).
+ * @param {ArtistSuggestion} entry
+ * @returns {number}
+ */
+function usedAtOf(entry) {
+  const usedAt = entry && entry.usedAt;
+  if (typeof usedAt === "number" && Number.isFinite(usedAt)) return usedAt;
+  if (usedAt instanceof Date) return usedAt.getTime();
+  if (typeof usedAt === "string") {
+    const parsed = Date.parse(usedAt);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return 0;
+}
+
+/**
+ * Closes the rate-limit window of the artist proxy (AC-UI-02-a).
+ * @param {{ retryAfterMs?: number }} result
+ * @returns {void}
+ */
+function applyArtistRateLimit(result) {
+  const retryAfterMs =
+    typeof result?.retryAfterMs === "number" &&
+    Number.isFinite(result.retryAfterMs)
+      ? Math.max(0, result.retryAfterMs)
+      : 0;
+
+  artistRateLimitUntil = Date.now() + retryAfterMs;
+
+  if (artistRateLimitTimer) {
+    clearTimeout(artistRateLimitTimer);
+    artistRateLimitTimer = null;
+  }
+
+  if (retryAfterMs > 0) {
+    artistRateLimitTimer = setTimeout(() => {
+      artistRateLimitUntil = 0;
+      artistRateLimitTimer = null;
+    }, retryAfterMs * 1.1);
+  }
+}
+
+/**
+ * Writes a warning about a degraded provider (never silent).
+ * @param {unknown} message
+ * @returns {void}
+ */
+function warnArtistProvider(message) {
+  const text =
+    typeof message === "string" && message !== ""
+      ? message
+      : MESSAGES.artistProviderUnavailable;
+  console.warn(`[experiences] ${text}`);
 }
 
 /**
@@ -3369,6 +3701,10 @@ function setArtistSearchLoading(loading) {
  * The feedback container shows exactly one state: the loading text, the
  * empty text, the error message with its «Reintentar» button or the list
  * of results. The error never shows the empty message (AC-EFX-05).
+ *
+ * The suggestions stay visible when the provider degrades: the cached
+ * artists are shown with the notice of the provider (AC-UI-01-c) or of
+ * the rate limit (AC-UI-02-a).
  */
 function renderArtistSearchState() {
   const state = artistSearchState;
@@ -3383,6 +3719,10 @@ function renderArtistSearchState() {
     text = MESSAGES.artistEmpty;
   } else if (state.phase === "error") {
     text = state.message;
+  } else if (state.phase === "provider_unavailable") {
+    text = MESSAGES.artistProviderUnavailable;
+  } else if (state.phase === "rate_limited") {
+    text = MESSAGES.artistRateLimited;
   }
 
   if (message) {
@@ -3392,12 +3732,20 @@ function renderArtistSearchState() {
   if (retry) retry.hidden = state.phase !== "error";
   if (feedback) feedback.dataset.phase = state.phase;
 
-  renderArtistSuggestions(state.phase === "results" ? state.artists : []);
+  const showsSuggestions =
+    state.phase === "results" ||
+    state.phase === "provider_unavailable" ||
+    state.phase === "rate_limited";
+  renderArtistSuggestions(showsSuggestions ? state.artists : []);
 }
 
 /**
  * Paints the suggestions of the artist search.
- * @param {Array<ArtistSearchItem>} artists
+ *
+ * A suggestion is a cached artist or an artist of the proxy: both are
+ * mapped to the same draft shape before they are added (REQ-UI-01,
+ * UI-AUTOCOMPLETE).
+ * @param {Array<ArtistSuggestion>} artists
  */
 function renderArtistSuggestions(artists) {
   const list = byId("experience-artist-suggestions");
@@ -3408,6 +3756,7 @@ function renderArtistSuggestions(artists) {
   clearNode(list);
 
   for (const artist of artists) {
+    if (!artist || typeof artist !== "object") continue;
     const item = document.createElement("li");
     const button = createButton(
       "",
@@ -3419,17 +3768,75 @@ function renderArtistSuggestions(artists) {
       button,
       "click",
       () => {
-        addArtist({
-          id: artist.id === undefined ? null : artist.id,
-          name: trimmedText(artist.name),
-          source: "discogs",
-          imageUrl: artist.thumbUrl || null,
-        });
+        const picked = pickArtist(artist);
+        if (!picked) return;
+        addArtist(picked);
+        rememberArtist(picked);
       },
       artistScope
     );
     item.appendChild(button);
     list.appendChild(item);
+  }
+}
+
+/**
+ * Maps a suggestion (cached or remote) to the draft shape of an artist
+ * (REQ-UI-01, UI-AUTOCOMPLETE).
+ * @param {ArtistSuggestion} artist
+ * @returns {ArtistDraft|null}
+ */
+function pickArtist(artist) {
+  const id = artistKey(artist);
+  const name = trimmedText(artist.name);
+  if (id === "" || name === "") return null;
+
+  const isCached = Object.prototype.hasOwnProperty.call(artist, "usedAt");
+  const source = isCached
+    ? artist.source === "manual"
+      ? "manual"
+      : "remote"
+    : "remote";
+
+  return { id, name, source, imageUrl: artist.imageUrl || null };
+}
+
+/**
+ * Remembers the artist in the cache of the user (REQ-UI-01).
+ *
+ * The write is fire and forget: it never blocks the UI and its failure
+ * is only written in the console.
+ * @param {ArtistDraft} artist
+ * @returns {void}
+ */
+function rememberArtist(artist) {
+  if (!viewUid) return;
+
+  const id =
+    artist.id === null || artist.id === undefined ? "" : String(artist.id);
+  const name = trimmedText(artist.name);
+  if (id === "" || name === "") return;
+
+  const entry = {
+    artistId: id,
+    name,
+    normalizedName: normalizeName(name),
+    imageUrl: artist.imageUrl || undefined,
+    source: artist.source === "manual" ? "manual" : "remote",
+  };
+
+  try {
+    const pending = upsertRecentArtist(viewUid, entry, new Date());
+    if (pending && typeof pending.then === "function") {
+      pending.then(undefined, (error) => {
+        console.warn(
+          "[experiences] No se pudo guardar el artista reciente.",
+          error
+        );
+      });
+    }
+  } catch (error) {
+    console.warn("[experiences] No se pudo guardar el artista reciente.", error);
   }
 }
 
@@ -3469,6 +3876,31 @@ function renderArtistChips() {
       createTextElement("span", artist.name, "experiences-hint")
     );
 
+    // The profile of the artist (REQ-UI-03): a compact secondary
+    // button that opens the dialog of the artist.
+    const profile = createButton(
+      "",
+      MESSAGES.artistProfileButton,
+      "experiences-artist-chip__profile btn btn--secondary"
+    );
+    profile.removeAttribute("id");
+    profile.setAttribute(
+      "aria-label",
+      `${MESSAGES.artistProfileButton}: ${artist.name}`
+    );
+    on(
+      profile,
+      "click",
+      () => {
+        void openArtistProfile({
+          ...artist,
+          artistId: artist.id || undefined,
+        });
+      },
+      artistChipScope
+    );
+    item.appendChild(profile);
+
     const remove = createButton(
       "",
       MESSAGES.artistChipRemove,
@@ -3492,6 +3924,464 @@ function renderArtistChips() {
 
     list.appendChild(item);
   });
+}
+
+/* ------------------------------------------------------------------ */
+/* Artist profile (REQ-UI-03, AC-UI-03-a, AC-UI-03-b)                 */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Injects the provider of the data of the artist profile (REQ-UI-03).
+ *
+ * The provider receives the artist and returns (or resolves to) its
+ * vinilos and its experiences. `app.js` wires it (REQ-APP-01): the
+ * view never reads the repository of the other modules by itself.
+ *
+ * @param {null | ((artist: ArtistProfileRequest) => ArtistProfileData|Promise<ArtistProfileData>)} provider
+ * @returns {void}
+ */
+export function setArtistProfileDataProvider(provider) {
+  artistProfileDataProvider = typeof provider === "function" ? provider : null;
+}
+
+/**
+ * Reads the data of the profile of an artist from the provider.
+ *
+ * A failing provider never breaks the profile: it falls back to the
+ * empty lists and the failure is written in the console (a `catch` is
+ * never silent, AC-APP-01-a).
+ *
+ * @param {ArtistProfileRequest} artist
+ * @returns {Promise<{ vinyls: Array<Record<string, unknown>>, experiences: Array<Record<string, unknown>>, artist: Record<string, unknown>|null }>}
+ */
+async function resolveArtistProfileData(artist) {
+  const provider = artistProfileDataProvider;
+  if (!provider) {
+    return { vinyls: [], experiences: [], artist: null };
+  }
+
+  try {
+    const result = await provider(artist);
+    const data =
+      result && typeof result === "object"
+        ? /** @type {Partial<ArtistProfileData>} */ (result)
+        : {};
+    return {
+      vinyls: Array.isArray(data.vinyls) ? data.vinyls : [],
+      experiences: Array.isArray(data.experiences) ? data.experiences : [],
+      artist:
+        data.artist && typeof data.artist === "object"
+          ? data.artist
+          : null,
+    };
+  } catch (error) {
+    console.warn(`[experiences] ${MESSAGES.artistProfileDataError}`, error);
+    return { vinyls: [], experiences: [], artist: null };
+  }
+}
+
+/**
+ * Opens the profile of an artist (REQ-UI-03).
+ *
+ * The profile is a `<dialog>` created on the fly (the skeleton of the
+ * section never changes): it shows the image of the artist, the
+ * vinilos matched by name (REQ-MATCH-01) and the experiences related
+ * to them (the ones whose `vinylId` points to a matched vinilo).
+ *
+ * @param {ArtistProfileRequest} artist
+ * @returns {Promise<void>}
+ */
+export async function openArtistProfile(artist) {
+  const name = trimmedText(artist ? artist.name : "");
+  if (name === "") return;
+
+  const token = ++artistProfileToken;
+  const data = await resolveArtistProfileData(artist);
+
+  // The view was unmounted (or another profile was opened) while the
+  // provider answered: the answer never paints over the next mount.
+  if (token !== artistProfileToken) return;
+
+  const match = matchVinylsByArtistName(
+    { name },
+    data.vinyls,
+    data.experiences
+  );
+  renderArtistProfile(artist, match, data.artist);
+}
+
+/**
+ * Paints the profile of an artist inside its `<dialog>` (REQ-UI-03).
+ *
+ * The dialog is reused: it never lives twice in the DOM and its
+ * content is rebuilt on every open (no double render, AC-UI-03-c).
+ *
+ * @param {ArtistProfileRequest} artist
+ * @param {{ vinyls: Array<Record<string, unknown>>, relatedExperiences: Array<Record<string, unknown>> }} match
+ * @param {Record<string, unknown>|null} resolvedArtist
+ * @returns {void}
+ */
+function renderArtistProfile(artist, match, resolvedArtist) {
+  const root = els.root || byId("experiences-section");
+  if (!root) return;
+
+  disposeScope(artistProfileScope);
+  artistProfileScope = [];
+
+  const dialog = ensureArtistProfileDialog(root);
+  clearNode(dialog);
+
+  const name = trimmedText(artist.name);
+
+  // Header: the image of the artist, its name and the close button.
+  const header = document.createElement("div");
+  header.className = "experiences-artist-profile__header";
+  header.appendChild(createArtistProfileImage(artist, resolvedArtist, name));
+
+  const title = document.createElement("h2");
+  title.className = "experiences-artist-profile__title";
+  title.textContent = name;
+  header.appendChild(title);
+
+  const close = createButton(
+    "",
+    MESSAGES.artistProfileClose,
+    "experiences-artist-profile__close btn btn--secondary"
+  );
+  close.removeAttribute("id");
+  close.setAttribute("aria-label", `${MESSAGES.artistProfileClose}: ${name}`);
+  on(close, "click", () => closeArtistProfile(), artistProfileScope);
+  header.appendChild(close);
+  dialog.appendChild(header);
+
+  // The matched vinilos (title and artist of every vinilo).
+  const vinyls = dedupeBy(match.vinyls, vinylKey).map((vinyl) => ({
+    title:
+      trimmedText(vinyl.title) !== ""
+        ? trimmedText(vinyl.title)
+        : MESSAGES.artistProfileUntitledVinyl,
+    meta: trimmedText(vinyl.artist),
+  }));
+
+  // The related experiences (title and date of every experience).
+  const related = dedupeBy(match.relatedExperiences, experienceKey).map(
+    (experience) => ({
+      title:
+        trimmedText(experience.title) !== ""
+          ? trimmedText(experience.title)
+          : MESSAGES.artistProfileUntitledExperience,
+      meta: experienceDate(experience),
+    })
+  );
+
+  dialog.appendChild(
+    createArtistProfileSection(
+      MESSAGES.artistProfileVinylsTitle,
+      vinyls,
+      MESSAGES.artistProfileEmptyVinyls,
+      "experiences-artist-profile__vinyls"
+    )
+  );
+
+  dialog.appendChild(
+    createArtistProfileSection(
+      MESSAGES.artistProfileExperiencesTitle,
+      related,
+      MESSAGES.artistProfileEmptyExperiences,
+      "experiences-artist-profile__experiences"
+    )
+  );
+
+  openDialog(dialog);
+}
+
+/**
+ * Creates (or reuses) the `<dialog>` of the profile of an artist.
+ *
+ * The dialog lives in the section and it is never duplicated: a second
+ * open rebuilds its content (AC-UI-03-c).
+ *
+ * @param {HTMLElement} root
+ * @returns {HTMLDialogElement}
+ */
+function ensureArtistProfileDialog(root) {
+  if (artistProfileDialog && artistProfileDialog.isConnected) {
+    return artistProfileDialog;
+  }
+
+  disposeScope(artistProfileDialogScope);
+  artistProfileDialogScope = [];
+
+  const dialog = document.createElement("dialog");
+  dialog.className = "experiences-artist-profile";
+  dialog.setAttribute("aria-label", MESSAGES.artistProfileTitle);
+  root.appendChild(dialog);
+  artistProfileDialog = dialog;
+
+  // The native dialog closes itself with the keyboard (Escape): the
+  // "close" event removes it from the DOM.
+  on(
+    dialog,
+    "close",
+    () => removeArtistProfileDialog(),
+    artistProfileDialogScope
+  );
+
+  // Without a native dialog the keyboard does not close it.
+  on(
+    dialog,
+    "keydown",
+    (event) => {
+      if (!event || event.key !== "Escape") return;
+      if (typeof dialog.showModal === "function") return;
+      event.preventDefault();
+      closeArtistProfile();
+    },
+    artistProfileDialogScope
+  );
+
+  return dialog;
+}
+
+/**
+ * Creates the image of the artist (AC-UI-03-b).
+ *
+ * The image of the cache wins when the caller passes a cache-sourced
+ * artist. When no image exists (or it fails to load) a text
+ * placeholder is shown: never a broken icon.
+ *
+ * @param {ArtistProfileRequest} artist
+ * @param {Record<string, unknown>|null} resolvedArtist
+ * @param {string} name
+ * @returns {HTMLElement}
+ */
+function createArtistProfileImage(artist, resolvedArtist, name) {
+  const wrapper = document.createElement("div");
+  wrapper.className = "experiences-artist-profile__image";
+
+  const placeholder = createTextElement(
+    "span",
+    MESSAGES.artistProfileNoImage,
+    "experiences-artist-profile__placeholder"
+  );
+  placeholder.hidden = true;
+  wrapper.appendChild(placeholder);
+
+  const url = resolveArtistImageUrl(artist, resolvedArtist);
+  if (url === "") {
+    placeholder.hidden = false;
+    return wrapper;
+  }
+
+  const image = document.createElement("img");
+  image.className = "experiences-artist-profile__photo";
+  image.alt = name;
+  image.loading = "lazy";
+  on(
+    image,
+    "error",
+    () => {
+      // A broken image is never shown: the placeholder takes its place.
+      image.hidden = true;
+      placeholder.hidden = false;
+    },
+    artistProfileScope
+  );
+  image.src = url;
+  wrapper.appendChild(image);
+
+  return wrapper;
+}
+
+/**
+ * Resolves the image of the artist (AC-UI-03-b).
+ *
+ * The image of the cache wins when the caller passes a cache-sourced
+ * artist (`cacheImageUrl`); the remote image is the fallback.
+ *
+ * @param {ArtistProfileRequest} artist
+ * @param {Record<string, unknown>|null} resolvedArtist
+ * @returns {string}
+ */
+function resolveArtistImageUrl(artist, resolvedArtist) {
+  const sources = [artist, resolvedArtist];
+
+  for (const source of sources) {
+    if (!source || typeof source !== "object") continue;
+    const cached = trimmedText(
+      /** @type {{ cacheImageUrl?: unknown }} */ (source).cacheImageUrl
+    );
+    if (cached !== "") return cached;
+  }
+
+  for (const source of sources) {
+    if (!source || typeof source !== "object") continue;
+    const image = trimmedText(
+      /** @type {{ imageUrl?: unknown }} */ (source).imageUrl
+    );
+    if (image !== "") return image;
+  }
+
+  return "";
+}
+
+/**
+ * Creates a section of the profile: its title and its list (or its
+ * empty message).
+ *
+ * @param {string} titleText
+ * @param {Array<{ title: string, meta: string }>} items
+ * @param {string} emptyText
+ * @param {string} className
+ * @returns {HTMLElement}
+ */
+function createArtistProfileSection(titleText, items, emptyText, className) {
+  const section = document.createElement("section");
+  section.className = `experiences-artist-profile__section ${className}`;
+
+  const heading = document.createElement("h3");
+  heading.className = "experiences-artist-profile__subtitle";
+  heading.textContent = titleText;
+  section.appendChild(heading);
+
+  if (items.length === 0) {
+    section.appendChild(
+      createTextElement("p", emptyText, "experiences-artist-profile__empty")
+    );
+    return section;
+  }
+
+  const list = document.createElement("ul");
+  list.className = "experiences-artist-profile__list";
+
+  for (const item of items) {
+    const row = document.createElement("li");
+    row.className = "experiences-artist-profile__item";
+
+    const title = document.createElement("span");
+    title.className = "experiences-artist-profile__item-title";
+    title.textContent = item.title;
+    row.appendChild(title);
+
+    if (item.meta !== "") {
+      const meta = document.createElement("span");
+      meta.className = "experiences-artist-profile__item-meta";
+      meta.textContent = item.meta;
+      row.appendChild(meta);
+    }
+
+    list.appendChild(row);
+  }
+
+  section.appendChild(list);
+  return section;
+}
+
+/**
+ * Closes the profile of an artist and removes it from the DOM.
+ * @returns {void}
+ */
+function closeArtistProfile() {
+  const dialog = artistProfileDialog;
+  if (!dialog) {
+    removeArtistProfileDialog();
+    return;
+  }
+
+  try {
+    if (typeof dialog.close === "function" && dialog.open) dialog.close();
+  } catch (error) {
+    // A dialog that cannot be closed is removed anyway.
+  }
+
+  removeArtistProfileDialog();
+}
+
+/**
+ * Removes the dialog of the profile and every listener it owns.
+ * @returns {void}
+ */
+function removeArtistProfileDialog() {
+  disposeScope(artistProfileScope);
+  artistProfileScope = [];
+  disposeScope(artistProfileDialogScope);
+  artistProfileDialogScope = [];
+
+  const dialog = artistProfileDialog;
+  artistProfileDialog = null;
+  if (dialog && dialog.isConnected) dialog.remove();
+}
+
+/**
+ * Removes the repeated documents of a list (AC-UI-03-a: every vinilo
+ * and every experience appears once).
+ *
+ * @template {Record<string, unknown>} T
+ * @param {T[]} list
+ * @param {(item: T) => string} keyOf
+ * @returns {T[]}
+ */
+function dedupeBy(list, keyOf) {
+  const seen = new Set();
+  const result = [];
+
+  for (const item of Array.isArray(list) ? list : []) {
+    if (!item || typeof item !== "object") continue;
+    const key = keyOf(item);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(item);
+  }
+
+  return result;
+}
+
+/**
+ * Identifier of a document (its doc id), as a string.
+ * @param {unknown} value
+ * @returns {string}
+ */
+function documentId(value) {
+  if (typeof value === "string") return value.trim();
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  return "";
+}
+
+/**
+ * Key of a vinilo: its document id (the fallback is its title and its
+ * artist).
+ * @param {Record<string, unknown>} vinyl
+ * @returns {string}
+ */
+function vinylKey(vinyl) {
+  const id = documentId(vinyl.id);
+  if (id !== "") return `id:${id}`;
+  return `t:${trimmedText(vinyl.title)}|${trimmedText(vinyl.artist)}`;
+}
+
+/**
+ * Key of an experience: its document id (the fallback is its title and
+ * its date).
+ * @param {Record<string, unknown>} experience
+ * @returns {string}
+ */
+function experienceKey(experience) {
+  const id = documentId(experience.id);
+  if (id !== "") return `id:${id}`;
+  return `t:${trimmedText(experience.title)}|${trimmedText(experience.startDate)}`;
+}
+
+/**
+ * Date of an experience, formatted the `es-ES` way.
+ * @param {Record<string, unknown>} experience
+ * @returns {string}
+ */
+function experienceDate(experience) {
+  const start = trimmedText(experience.startDate);
+  if (start !== "") return formatDate(start);
+  const end = trimmedText(experience.endDate);
+  if (end !== "") return formatDate(end);
+  return "";
 }
 
 /* ------------------------------------------------------------------ */
@@ -3659,7 +4549,7 @@ function collectPayload() {
       artists: draft.artists.map((artist) => ({
         id: artist.id || null,
         name: trimmedText(artist.name),
-        source: artist.source === "discogs" ? "discogs" : "manual",
+        source: artist.source === "manual" ? "manual" : "remote",
         imageUrl: artist.imageUrl || null,
       })),
       venue: trimmedText(draft.venue) || null,
@@ -3714,7 +4604,7 @@ function snapshotFromExperience(experience) {
               ? concert.artists.map((artist) => ({
                   id: artist.id || null,
                   name: artist.name || "",
-                  source: artist.source === "manual" ? "manual" : "discogs",
+                  source: artist.source === "manual" ? "manual" : "remote",
                   imageUrl: artist.imageUrl || null,
                 }))
               : [],
@@ -4757,9 +5647,13 @@ function setupActions() {
  *
  * The mount invalidates the answers of the previous one: an in-flight
  * load never paints over a fresh mount (the `viewToken` guard).
+ *
+ * @param {string|null} [uid] Id of the user that owns the view: it is
+ * the owner of the cached artists of the autocomplete (REQ-UI-01).
  * @returns {void}
  */
-export function mountExperiences() {
+export function mountExperiences(uid = null) {
+  viewUid = typeof uid === "string" && uid !== "" ? uid : null;
   cacheElements();
   if (!els.root) return;
 
@@ -4770,6 +5664,9 @@ export function mountExperiences() {
   artistChipScope = [];
   categoryScope = [];
   categoryRows = new Map();
+
+  // A remount starts without any profile dialog (REQ-UI-03).
+  removeArtistProfileDialog();
 
   experiences = [];
   categories = [];
@@ -4855,6 +5752,14 @@ export function unmountExperiences() {
   // The pending spin of the roulette is cancelled: its timer never
   // survives the unmount (UI-E09, AC-E12).
   cancelRouletteSpin();
+
+  // The rate-limit window of the artist proxy is closed: its timer never
+  // survives the unmount (AC-UI-02-a).
+  if (artistRateLimitTimer) {
+    clearTimeout(artistRateLimitTimer);
+    artistRateLimitTimer = null;
+  }
+  artistRateLimitUntil = 0;
 
   if (debouncedSearch && typeof debouncedSearch.cancel === "function") {
     debouncedSearch.cancel();
@@ -4946,4 +5851,9 @@ export function unmountExperiences() {
   closeDialog(els.categoryDialog);
   closeDialog(els.countryDialog);
   closeDialog(els.rouletteDialog);
+
+  // The profile of an artist is removed with the section: its dialog
+  // and its listeners never survive the unmount (REQ-UI-03).
+  artistProfileToken += 1;
+  removeArtistProfileDialog();
 }

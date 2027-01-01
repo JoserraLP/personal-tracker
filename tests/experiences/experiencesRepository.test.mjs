@@ -58,6 +58,9 @@ import {
   countCategoryDocs,
   countExperienceDocs,
   countUserDocs,
+  countRootDocs,
+  getRootDoc,
+  hasRootDoc,
   isServerTimestamp,
   getDocCalls,
   getDocsCalls,
@@ -888,5 +891,191 @@ test("AC-E15 · every route stays under users/{uid}/ and all entry points reject
       writesBefore,
       `no writes without a session (${kind})`
     );
+  }
+});
+
+// -------------------------------------------------------------
+// Recent artists cache — REQ-REPO-01, DB-CACHE-01
+// -------------------------------------------------------------
+
+/** Fixed millisecond instants standing in for Firestore Timestamps. */
+function ts(millis) {
+  return { toMillis: () => millis };
+}
+
+const T1 = 1_700_000_000_000;
+const T2 = 1_700_000_600_000;
+const T3 = 1_700_001_200_000;
+
+/** `NormalizedArtist`-shaped payload (experiencesApiClient contract). */
+function cachedArtist(overrides = {}) {
+  return {
+    artistId: "13",
+    name: "Beyoncé",
+    normalizedName: "beyonce",
+    source: "remote",
+    ...overrides,
+  };
+}
+
+/** The constraint of `kind` issued by the latest `getDocs` call. */
+function lastQueryConstraint(kind) {
+  const call = getDocsCalls[getDocsCalls.length - 1];
+  assert.ok(call, "no getDocs query was recorded");
+  const found = call.constraints.find((entry) => entry.kind === kind);
+  assert.ok(found, `the query has no ${kind} constraint`);
+  return found;
+}
+
+// -------------------------------------------------------------
+// AC-REPO-01-a — ownerId filter + usedAt desc + limit
+// -------------------------------------------------------------
+
+test("AC-REPO-01-a · getRecentArtists queries ownerId, orders usedAt desc and applies the limit", async () => {
+  await repo.upsertRecentArtist(UID, cachedArtist({ artistId: "101" }), ts(T1));
+  await repo.upsertRecentArtist(UID, cachedArtist({ artistId: "202" }), ts(T2));
+  await repo.upsertRecentArtist(UID, cachedArtist({ artistId: "303" }), ts(T3));
+
+  const all = await repo.getRecentArtists(UID);
+
+  // Exact server query: ownerId filter, usedAt desc, default limit 10.
+  assert.equal(getDocsCalls[getDocsCalls.length - 1].path, "recent_artists");
+  const ownerFilter = lastQueryConstraint("where");
+  assert.deepEqual(
+    { field: ownerFilter.field, op: ownerFilter.op, value: ownerFilter.value },
+    { field: "ownerId", op: "==", value: UID },
+    "every cache read is scoped by ownerId"
+  );
+  const order = lastQueryConstraint("orderBy");
+  assert.deepEqual(
+    { field: order.field, direction: order.direction },
+    { field: "usedAt", direction: "desc" }
+  );
+  assert.equal(lastQueryConstraint("limit").count, 10, "default limit 10");
+
+  assert.deepEqual(
+    all.map((row) => row.artistId),
+    ["303", "202", "101"],
+    "newest usedAt first"
+  );
+  assert.deepEqual(
+    all.map((row) => row.usedAt.toMillis()),
+    [T3, T2, T1]
+  );
+
+  // Explicit limit slices the newest rows only.
+  const two = await repo.getRecentArtists(UID, 2);
+  assert.equal(lastQueryConstraint("limit").count, 2);
+  assert.deepEqual(
+    two.map((row) => row.artistId),
+    ["303", "202"],
+    "limit applied after the desc ordering"
+  );
+
+  // Another owner never sees this cache: the filter, not the session,
+  // is what empties the result (the flat store holds all owners).
+  setUser("other-uid");
+  assert.deepEqual(await repo.getRecentArtists("other-uid"), []);
+  assert.equal(countRootDocs("recent_artists"), 3, "foreign docs are still there");
+  setUser(UID);
+});
+
+// -------------------------------------------------------------
+// AC-REPO-01-b — upsert refreshes the same document (set merge)
+// -------------------------------------------------------------
+
+test("AC-REPO-01-b · a later upsert refreshes usedAt and identity fields in the SAME doc without duplicating", async () => {
+  await repo.upsertRecentArtist(
+    UID,
+    cachedArtist({ artistId: "13", imageUrl: "https://img.test/beyonce.jpg" }),
+    ts(T1)
+  );
+
+  assert.equal(countRootDocs("recent_artists"), 1, "one document after the first write");
+  const first = getRootDoc("recent_artists", "13");
+  assert.equal(first.ownerId, UID, "the owner travels as a field");
+  assert.equal(first.usedAt.toMillis(), T1);
+  assert.equal(first.name, "Beyoncé");
+  assert.equal(first.imageUrl, "https://img.test/beyonce.jpg");
+  assert.equal(writes[writes.length - 1].merge, true, "set(..., { merge: true })");
+
+  await repo.upsertRecentArtist(
+    UID,
+    cachedArtist({ artistId: "13", name: "Beyoncé feat. Jay-Z", normalizedName: "beyonce feat. jay-z" }),
+    ts(T2)
+  );
+
+  assert.equal(countRootDocs("recent_artists"), 1, "no duplicate document (AC-REPO-01-b)");
+  const second = getRootDoc("recent_artists", "13");
+  assert.equal(second.usedAt.toMillis(), T2, "usedAt advanced T1 → T2");
+  assert.equal(second.name, "Beyoncé feat. Jay-Z", "identity fields refreshed");
+  assert.equal(second.normalizedName, "beyonce feat. jay-z");
+  assert.equal(second.ownerId, UID);
+  assert.equal(
+    second.imageUrl,
+    "https://img.test/beyonce.jpg",
+    "merge keeps the fields the second payload omits"
+  );
+
+  const rows = await repo.getRecentArtists(UID);
+  assert.equal(rows.length, 1, "the read still returns a single row");
+  assert.equal(rows[0].usedAt.toMillis(), T2);
+});
+
+// -------------------------------------------------------------
+// AC-REPO-01-c — delete removes the document
+// -------------------------------------------------------------
+
+test("AC-REPO-01-c · deleteRecentArtist removes the doc and later reads no longer include it", async () => {
+  await repo.upsertRecentArtist(UID, cachedArtist({ artistId: "13" }), ts(T1));
+  await repo.upsertRecentArtist(UID, cachedArtist({ artistId: "202" }), ts(T2));
+  assert.equal(countRootDocs("recent_artists"), 2);
+
+  await repo.deleteRecentArtist(UID, "13");
+
+  assert.equal(hasRootDoc("recent_artists", "13"), false, "the doc is gone");
+  assert.equal(countRootDocs("recent_artists"), 1, "only the sibling doc remains");
+  assert.equal(writeCountOf("delete"), 1, "exactly one delete write");
+
+  const rows = await repo.getRecentArtists(UID);
+  assert.deepEqual(
+    rows.map((row) => row.artistId),
+    ["202"],
+    "the deleted artist disappears from subsequent reads"
+  );
+
+  // The owner scope still holds for the remaining doc.
+  setUser("other-uid");
+  assert.deepEqual(await repo.getRecentArtists("other-uid"), []);
+  setUser(UID);
+});
+
+// -------------------------------------------------------------
+// AC-REPO-01-a/b/c — SESSION_EXPIRED without a session (SEC-E03)
+// -------------------------------------------------------------
+
+test("AC-REPO-01-a/b/c · getRecentArtists, upsertRecentArtist and deleteRecentArtist reject with SESSION_EXPIRED without a session", async () => {
+  for (const kind of ["no-user", "no-uid", "blank-uid"]) {
+    simulateMissingSession(kind);
+    const writesBefore = writeCount();
+
+    await assert.rejects(
+      repo.getRecentArtists(UID, 10),
+      isRepoError("SESSION_EXPIRED", /sesión/),
+      `getRecentArtists must reject with SESSION_EXPIRED (${kind})`
+    );
+    await assert.rejects(
+      repo.upsertRecentArtist(UID, cachedArtist(), ts(T1)),
+      isRepoError("SESSION_EXPIRED", /sesión/),
+      `upsertRecentArtist must reject with SESSION_EXPIRED (${kind})`
+    );
+    await assert.rejects(
+      repo.deleteRecentArtist(UID, "13"),
+      isRepoError("SESSION_EXPIRED", /sesión/),
+      `deleteRecentArtist must reject with SESSION_EXPIRED (${kind})`
+    );
+
+    assert.equal(writeCount(), writesBefore, `no cache writes without a session (${kind})`);
+    assert.equal(countRootDocs("recent_artists"), 0, `nothing cached without a session (${kind})`);
   }
 });

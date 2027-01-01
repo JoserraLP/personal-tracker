@@ -4,26 +4,29 @@
 // artists/specs-delta.md, §1 REQ-EFX-01).
 //
 // AC-EFX-01: a dead proxy (network drop or HTTP 500) resolves
-//            `{ok:false, error:"NETWORK"}` with an actionable es-ES
-//            message — never `{ok:true, artists:[]}` and never a throw.
-// AC-EFX-02: an empty `PROXY_URL` resolves
-//            `{ok:false, error:"NOT_CONFIGURED"}` with zero fetch calls.
-// AC-EFX-03: valid JSON without results resolves `{ok:true, artists: []}`
-//            (a real empty, not a failure).
+//            `{ok:false, kind:"not_available" | "http_error"}` with an
+//            actionable es-ES message — never `{ok:true, artists:[]}`
+//            and never a throw.
+// AC-EFX-02: an empty `PROXY_URL` resolves `{ok:false, kind:"not_available"}`
+//            with zero fetch calls (see the sibling
+//            `ac-efx-artist-search-unconfigured.test.mjs`).
+// AC-EFX-03: a valid Deezer payload without results resolves
+//            `{ok:true, kind:"success", artists: []}` (a real empty,
+//            not a failure).
 //
 // Q-E03: no real network and no real timers — `globalThis.fetch` is a
-// stub saved/restored around the suite and the vinyls config predicates
-// (`isDiscogsConfigured` / `discogsBaseUrl`) are replaced with a mutable
-// `mock.module` double (flag `--experimental-test-module-mocks`), so a
-// single load of the client covers both the configured and the
-// unconfigured proxy states.
+// stub saved/restored around the suite and `js/config.js` (the
+// `PROXY_URL` of the Proxy Worker) is replaced with a `mock.module`
+// double (flag `--experimental-test-module-mocks`), so the client under
+// test never reaches the network and its URL never depends on the
+// environment (REQ-PROV-01).
 //
 // Code and identifiers are English; every asserted message is the
 // Spanish (es-ES) text rendered by the client. UTF-8 without BOM.
 // =============================================================
 
 import assert from "node:assert/strict";
-import test, { beforeEach, mock } from "node:test";
+import test, { mock } from "node:test";
 
 /** Pristine `fetch` captured once so restore never chains mocks (Q-E03). */
 const originalFetch = globalThis.fetch;
@@ -62,32 +65,34 @@ function installFetch(payload) {
 }
 
 // -------------------------------------------------------------
-// Module double: the vinyls signatures reused by the client (Q-E01)
+// Module double: `js/config.js` (PROXY_URL fijo del Proxy Worker)
 // -------------------------------------------------------------
 
-const VINYLS_MODULE_URL = new URL(
-  "../../js/vinyls/vinylsApiClient.js",
-  import.meta.url
-).href;
+// El cliente lee `PROXY_URL` de `js/config.js`: el módulo entero se
+// sustituye por un valor configurado, así la URL nunca depende del
+// entorno (REQ-PROV-01) y `fetch` sigue siendo el stub de arriba.
+// El estado sin configurar vive en `ac-efx-artist-search-unconfigured.test.mjs`
+// (el mock de módulos se registra una sola vez por fichero).
+const CONFIG_URL = new URL("../../js/config.js", import.meta.url).href;
 
-const discogsDouble = {
-  configured: true,
-  baseUrl: "https://proxy.test.example/discogs",
-};
-
-mock.module(VINYLS_MODULE_URL, {
+mock.module(CONFIG_URL, {
   namedExports: {
-    isDiscogsConfigured: () => discogsDouble.configured,
-    discogsBaseUrl: () => discogsDouble.baseUrl,
+    APP_VERSION: "test",
+    firebaseConfig: {},
+    TMDB_API_KEY: "",
+    RAWG_API_KEY: "",
+    GOOGLE_BOOKS_API_KEY: "",
+    PROXY_URL: "https://proxy.test.example/discogs",
+    STEAM_PROXY_URL: "https://proxy.test.example/discogs",
   },
 });
 
 const client = await import("../../js/experiences/experiencesApiClient.js");
 
-beforeEach(() => {
-  discogsDouble.configured = true;
-  discogsDouble.baseUrl = "https://proxy.test.example/discogs";
-});
+// Every failure logs a `console.warn` (REQ-PROV-02): the suite keeps
+// the runner output clean; the logging itself is asserted in
+// `ac-dz-apiclient.test.mjs`.
+mock.method(console, "warn", () => {});
 
 test.after(() => {
   mock.restoreAll();
@@ -112,7 +117,7 @@ function assertActionableEsMessage(message) {
 // AC-EFX-01 — a dead proxy is a typed failure, never an empty list
 // -------------------------------------------------------------
 
-test("AC-EFX-01 · a dropped connection resolves ok:false NETWORK with an es-ES message, never an empty list", async () => {
+test("AC-EFX-01 · a dropped connection resolves ok:false not_available with an es-ES message, never an empty list", async () => {
   const calls = installFetch(() => {
     throw new TypeError("fetch failed");
   });
@@ -121,7 +126,7 @@ test("AC-EFX-01 · a dropped connection resolves ok:false NETWORK with an es-ES 
   const result = await client.searchArtists("Nina Simone");
 
   assert.equal(result.ok, false, "a network drop is never an empty list");
-  assert.equal(result.error, "NETWORK");
+  assert.equal(result.kind, "not_available", "el contrato discriminado usa kind");
   assertActionableEsMessage(result.message);
   assert.equal(calls.length, 1, "the proxy was actually requested");
   assert.equal(
@@ -131,7 +136,7 @@ test("AC-EFX-01 · a dropped connection resolves ok:false NETWORK with an es-ES 
   );
 });
 
-test("AC-EFX-01 · a proxy HTTP 500 resolves ok:false NETWORK (unlisted status, ALG-EFX-01)", async () => {
+test("AC-EFX-01 · a proxy HTTP 500 resolves ok:false http_error with its status", async () => {
   const calls = installFetch({
     ok: false,
     status: 500,
@@ -142,58 +147,42 @@ test("AC-EFX-01 · a proxy HTTP 500 resolves ok:false NETWORK (unlisted status, 
 
   assert.equal(result.ok, false, "an HTTP 500 is never an empty list");
   assert.equal(
-    result.error,
-    "NETWORK",
-    "there is no HTTP_5XX code: 500 collapses into NETWORK"
+    result.kind,
+    "http_error",
+    "there is no NETWORK collapse: 500 keeps its kind and status"
   );
+  assert.equal(result.status, 500);
   assertActionableEsMessage(result.message);
   assert.equal(calls.length, 1);
 });
 
 // -------------------------------------------------------------
-// AC-EFX-02 — unconfigured proxy: typed failure without a request
+// AC-EFX-02 — unconfigured proxy
 // -------------------------------------------------------------
 
-test("AC-EFX-02 · an empty PROXY_URL resolves ok:false NOT_CONFIGURED with zero fetch calls", async () => {
-  discogsDouble.configured = false;
-  const calls = installFetch({ results: [] });
-
-  const result = await client.searchArtists("Nina Simone");
-
-  assert.equal(result.ok, false, "a missing proxy is a typed failure");
-  assert.equal(result.error, "NOT_CONFIGURED");
-  assertActionableEsMessage(result.message);
-  assert.equal(calls.length, 0, "no request without a configured proxy");
-
-  // The same typed failure covers a proxy URL blank after trim.
-  discogsDouble.configured = true;
-  discogsDouble.baseUrl = "   ";
-  const blankCalls = installFetch({ results: [] });
-  const blank = await client.searchArtists("Nina Simone");
-
-  assert.equal(blank.ok, false);
-  assert.equal(blank.error, "NOT_CONFIGURED");
-  assert.equal(blankCalls.length, 0, "still no request with a blank base URL");
-});
+// El estado sin configurar (`PROXY_URL` vacío ⇒ `not_available` con
+// cero `fetch`) vive en `ac-efx-artist-search-unconfigured.test.mjs`:
+// el mock de `js/config.js` se registra una sola vez por fichero y
+// aquí el Proxy Worker está configurado.
 
 // -------------------------------------------------------------
 // AC-EFX-03 — valid JSON without results: a real empty
 // -------------------------------------------------------------
 
-test("AC-EFX-03 · valid JSON without results resolves ok:true artists [] (a real empty, not an error)", async () => {
-  const calls = installFetch({ results: [] });
+test("AC-EFX-03 · a valid Deezer payload without artists resolves ok:true kind success [] (a real empty, not an error)", async () => {
+  const calls = installFetch({ data: [] });
 
   const result = await client.searchArtists("artista inexistente");
 
-  assert.deepEqual(result, { ok: true, artists: [] });
+  assert.deepEqual(result, { ok: true, kind: "success", artists: [] });
   assert.equal(calls.length, 1, "the proxy was requested");
 
   // A payload with only non-artist records is still a real empty.
   const labelCalls = installFetch({
-    results: [{ id: 7, type: "label", title: "Fake Label" }],
+    data: [{ id: 7, type: "label", title: "Fake Label" }],
   });
   const onlyLabels = await client.searchArtists("artista inexistente");
 
-  assert.deepEqual(onlyLabels, { ok: true, artists: [] });
+  assert.deepEqual(onlyLabels, { ok: true, kind: "success", artists: [] });
   assert.equal(labelCalls.length, 1);
 });
