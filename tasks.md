@@ -1953,6 +1953,9 @@ incompatibilidad Windows/Node 24 de la forma de directorio).
   update con guard al final); suites ac-dz-recent-artists 5/5,
   quotes.rules 11/11, glob experiences 143/143. Requiere redeploy manual
   de `firestore.rules` por el usuario.
+- Verificación del usuario (01/01/2027): tras el redeploy de reglas, el
+  guardado de artistas recientes funciona (sin errores). Fix de runtime
+  cerrado.
 
 ### Orden de ejecucion
 
