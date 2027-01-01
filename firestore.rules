@@ -473,26 +473,33 @@ service cloud.firestore {
     match /recent_artists/{artistId} {
       allow read, delete: if request.auth != null
         && request.auth.uid == resource.data.ownerId;
-      // FIX AUDITORIA (ronda 1, CRITICAL): `update` exige ADEMAS que el doc
-      // PREEXISTENTE pertenezca al mismo owner (resource.data.ownerId ==
-      // request.auth.uid), porque artistId es id compartido entre owners y
-      // sin esa cláusula el usuario B podría apropiarse del doc cacheado de
-      // A reasignando ownerId. La cláusula va al final, tras TODAS las
-      // validaciones de campo (siguen unidas con &&, intactas): no es un OR
-      // que anule la validacion, solo una guarda de la preimagen que no
-      // afecta a `create` (en un create el pre-doc no existe y no tiene
-      // ownerId, igual que en el mock de tests: resource.data == {}). Dos
-      // sentencias allow, sin `allow update` pelado fuera de la rama
-      // validada (SEC-CACHE-01, AC-SEC-01-c).
-      allow create, update: if request.auth != null
+      // FIX AUDITORIA (ronda 2, CRITICAL): en reglas reales de Firestore
+      // `resource` es NULL en un create, y acceder a resource.data ahí es un
+      // error de evaluación que hace fallar TODO el allow => create siempre
+      // denegado ("Missing or insufficient permissions"). El mock en memoria
+      // de los tests trataba resource.data == {} y enmascaraba el bug. Por
+      // eso se divide en DOS sentencias: la guarda de apropiación (takeover)
+      // vive SOLO en el allow de update, sobre la preimagen
+      // (resource.data.ownerId == request.auth.uid), que en update sí existe;
+      // `create` queda sin ninguna referencia a `resource`. Las validaciones
+      // de campo son idénticas en ambas y ninguna es un OR que las anule:
+      // update pasa OBLIGATORIAMENTE solo por la rama validada
+      // (SEC-CACHE-01, AC-SEC-01-c).
+      allow create: if request.auth != null
+        && request.auth.uid == request.resource.data.ownerId
+        && request.resource.data.artistId == artistId
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.normalizedName is string
+        && request.resource.data.usedAt is timestamp;
+      allow update: if request.auth != null
         && request.auth.uid == request.resource.data.ownerId
         && request.resource.data.artistId == artistId
         && request.resource.data.name is string
         && request.resource.data.name.size() > 0
         && request.resource.data.normalizedName is string
         && request.resource.data.usedAt is timestamp
-        && (!("ownerId" in resource.data)
-          || resource.data.ownerId == request.auth.uid);
+        && resource.data.ownerId == request.auth.uid;
     }
   }
 }
