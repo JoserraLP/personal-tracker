@@ -676,10 +676,10 @@ test("AC-SEC-01-c · una escritura con artistId=99 sobre el doc {artistId:13} qu
 });
 
 /* ================================================================== */
-/* SEC-CACHE-01 — update NO figura en la primera allow (sin OR)        */
+/* SEC-CACHE-01 — 3 allows: read,delete / create / update (ronda 2)    */
 /* ================================================================== */
 
-test("SEC-CACHE-01 · update pasa solo por la rama validada: la primera allow no lo incluye y no contiene ||", () => {
+test("SEC-CACHE-01 · tres allows: read,delete; create sin resource; update con preimagen al final", () => {
   assert.equal(ALLOWS.length, 3, "exactamente tres sentencias allow en el bloque (3-allow baseline)");
   assert.deepEqual(ALLOWS[0].ops, ["read", "delete"], "la primera allow es read, delete");
   assert.deepEqual(ALLOWS[1].ops, ["create"], "la segunda allow es create (sin resource)");
@@ -689,11 +689,13 @@ test("SEC-CACHE-01 · update pasa solo por la rama validada: la primera allow no
     "la allow de create no debe referenciar resource (es NULL en create)"
   );
 
-  const unvalidated = ALLOWS[0].cond;
-  assert.ok(
-    !unvalidated.includes("||"),
-    `la primera allow no debe contener || (anularía la validación): ${unvalidated}`
-  );
+  // Ninguna condición usa || (un OR anularía la validación de campos).
+  for (const [i, entry] of ALLOWS.entries()) {
+    assert.ok(
+      !entry.cond.includes("||"),
+      `allow #${i + 1} no debe contener || (anularía la validación): ${entry.cond}`
+    );
+  }
   assert.ok(
     !/\bupdate\b/.test(ALLOWS[0].ops.join(",")),
     "update no puede figurar en la allow sin validar"
@@ -721,6 +723,13 @@ test("SEC-CACHE-01 · update pasa solo por la rama validada: la primera allow no
   ]) {
     assert.match(updateCond, check, "falta una validación en la rama de update");
   }
+  // La guarda de apropiación (preimagen) va UNIDA con && como ÚLTIMA
+  // condición de la allow de update: no es un OR que anule la validación
+  // y solo afecta a `update` (create no toca `resource`).
+  assert.ok(
+    updateCond.endsWith("resource.data.ownerId == request.auth.uid"),
+    `la guarda de preimagen debe ser la última condición de update: ${updateCond}`
+  );
 
   // Si update colara en la primera allow, un payload inválido pasaría:
   // la simulación lo demuestra con el payload roto del escenario roto.
@@ -731,6 +740,23 @@ test("SEC-CACHE-01 · update pasa solo por la rama validada: la primera allow no
     requestData: validWrite({ artistId: "99", name: "", usedAt: "ayer" }),
   };
   assert.equal(allows("update", broken), false, "payload roto ⇒ denegado");
+
+  // Simulación de apropiación (preimagen): un SEGUNDO owner escribiendo
+  // el MISMO artistId con un payload válido queda DENIED en update: el
+  // doc preexistente es de uidA y resource.data.ownerId != uidB.
+  const takeover = {
+    auth: { uid: UID_B },
+    artistId: "13",
+    resourceData: existingDoc(), // preimagen: doc de uidA
+    requestData: validWrite({ ownerId: UID_B }), // payload válido de B
+  };
+  assert.equal(
+    allows("update", takeover),
+    false,
+    "update: uidB no puede apropiarse del doc de uidA (guarda de preimagen)"
+  );
+  assert.equal(allows("read", takeover), false, "read: uidB no lee el doc de uidA");
+  assert.equal(allows("delete", takeover), false, "delete: uidB no borra el doc de uidA");
 });
 
 /* ================================================================== */
